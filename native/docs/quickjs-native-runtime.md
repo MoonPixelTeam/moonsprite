@@ -16,7 +16,7 @@
 
 浏览器原先运行在独立iframe；原生每VM64MiB堆/512KiB栈，每次入口100ms、事件20ms中断，任务泵使用调用方时间预算，超时停止会话并清理宿主。不是旧版无期限脚本的时序等价保证。队列最大512项/出站20MiB、定时器最多4096，防止UI线程无界积压；消息大JSON解析/序列化仍同步。定时器仅接受函数，不执行字符串代码。
 
-原生 `dialog + component:form` 已接通独立 QuickJS 逻辑页与既有 FormWindow/WindowRouter，见下节。旧设置页的实际配置功能、覆盖层和非form窗口需按具体原生控件/API需求继续核对；通用HTML/DOM/浏览器环境不是迁移目标，不能把API方法名可查询当作窗口已能显示。状态差分 editor-event、输入捕获、30秒时钟和语言变更已接通。drawing/fill、画布采样结束和导出成功通知已接入实际完成分支；其他面板采样完成通知仍待接线；文件拖入已接通下面的原生入口；核心会话已有对应协议。入口文件读取与初始64MiB内存准入仍在UI启动阶段，不作全链路无阻塞声明。
+原生 `dialog + component:form` 已接通独立 QuickJS 逻辑页与既有 FormWindow/WindowRouter，见下节。旧设置页的实际配置功能、覆盖层和非form窗口需按具体原生控件/API需求继续核对；通用HTML/DOM/浏览器环境不是迁移目标，不能把API方法名可查询当作窗口已能显示。状态差分 editor-event、输入捕获、30秒时钟和语言变更已接通。drawing/fill、画布采样结束和导出成功通知已接入实际完成分支；调色板、颜色控件、预览和参考图采样通知已在后续面板阶段接线；文件拖入已接通下面的原生入口；核心会话已有对应协议。入口文件读取与初始64MiB内存准入仍在UI启动阶段，不作全链路无阻塞声明。
 
 ## 验收
 
@@ -58,8 +58,16 @@ files-dropped入站保持原始二进制，按每次泵的时间预算直接向Q
 
 继续上次中断的接线。复用 workspace-recording.ts 的 stroke 成功分支，普通笔画、Shift 连线、自由瓦片源连线、喷枪、平滑和液化在真实提交后发送 drawing.completed，并保留工具类别 detail.tool。桶填充及前景/背景填充命令沿用旧版独立 fill.completed 分支；未修改和取消不发送。普通形状和渐变不据工具名称额外推断 stroke。
 
-ExtensionRuntimeHost.tsx 监听的是采样 completed，而非每次 sampled。原生画布采样释放发送一次 color.sampled，跨画布 intent 点击直接完成；重复 finish、Escape 和失焦取消不发送，颜色更新继续复用已有逻辑。参考图、颜色/调色板面板的其他采样完成入口尚未覆盖，不将这批画布接线标记为全部采样迁移完成。
+ExtensionRuntimeHost.tsx 监听的是采样 completed，而非每次 sampled。原生画布采样释放发送一次 color.sampled，跨画布 intent 点击直接完成；重复 finish、Escape 和失焦取消不发送，颜色更新继续复用已有逻辑。本批原先未覆盖的参考图、颜色/调色板及预览入口，已在下文面板阶段补齐；本段原有验收仍仅代表画布范围。
 
 export-complete 沿用成功写入分支，覆盖静态图、动画、帧序列、图层/切片批量、精灵表文件、ASE/PSD 与脚本导出；取消和失败不发送。批量在捕获开始时记住源工程身份，脚本及 ASE/PSD 使用原有导出源身份；format 保留 png-auto/png-rgba/png-sprite-sheet 等旧版协议值。验收：正式 Release 构建成功；--script-entry-check --operation-events-only 和完整 --script-entry-check 均实际退出 0，覆盖真实 QuickJS 表单、事件落盘、普通笔画成功/无变化/取消、桶填充及前景填充、画布采样释放/重复结束/Escape、帧序列导出成功与取消、扩展停用及关闭生命周期。Ctest 的 extension-event-lifecycle、extension-runtime、extension-js、batch-export-task 四项通过。来源覆盖与架构边界检查另行通过；未逐一运行所有工具、导出格式或其他面板采样，不将接线覆盖解释为全功能迁移或完整界面图像验收。
 
 关闭生命周期核对：通知定向用例保留吸管意图到真实编辑器关闭，暴露 LegacyCursors 先于 Desktop/Editor 析构、采样注销又刷新光标的失效引用。Editor 析构入口先解除 refreshCursor_，再按旧顺序清理采样与窗口；不改变运行中的采样/命中行为。
+
+## 其他面板采样通知（2026-11-20）
+
+PalettePanel.tsx 的采样点击直接完成，ColorPanel.tsx 的颜色区域仅在采样激活且实际指针释放时完成；复用已有角色色与色板选择同步，不把采样改成普通选区或拖动排序。默认/自定义临时吸管快捷键及前景色入色板快捷键沿旧规则识别；颜色字段的焦点结束、滚轮和程序性 finishInteraction 不作为采样完成。
+
+PreviewPanel 与 ReferenceImagePanel 继续复用既有点击/拖动采样，独立 samplingCompleted 回调仅在采样释放分支触发，普通平移、失焦、捕获丢失、工程切换和重复释放不触发。参考图浮窗复用同一个 configureReferencePanel 接线。临时吸管状态变化时复用既有 Reference 局部刷新，防止 Alt 松开后面板残留吸管状态。
+
+新增独立验收单元仍由正式 QuickJS 订阅落盘检查，使用软件现有组件与正式颜色/事件逻辑；不复制虚假通知。首轮发现的色板选择断言按 workspace-commands-color.ts 修正；后续真实 Alt 状态残留通过局部同步修复。通知用例执行通过后曾在退出时出现堆损坏，异常栈定位 laf Windows 拖放适配器在 RevokeDragDrop 前已删除。MIT 生成副本改为持有独立 COM 引用、先注销再 Release，注册失败和 HWND 销毁保持引用平衡；上游缓存未修改。最终正式 Release 构建退出 0；正式主题/指针下 --script-entry-check --operation-events-only 实际退出 0（2.61 秒），覆盖真实扩展事件落盘及上述正向/取消用例。对同入口做一次异常跟踪，实际退出 0，未出现访问违规、堆损坏或 fail-fast；这不是通过多次绿色运行掩盖此前失败。来源覆盖 1059 项、638 源码编辑器边界及 diff 检查通过。没有新增整套核心测试、完整 Lua 回归或人工图像验收；整体功能迁移仍未完成。

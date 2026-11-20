@@ -126,7 +126,7 @@ bool NativeColorPicker::onProcessMessage(ui::Message* msg) {
   if((msg->type()==ui::kMouseMoveMessage || msg->type()==ui::kMouseUpMessage) && hasCapture()) {
     const auto mouse=static_cast<ui::MouseMessage*>(msg);
     if(msg->type()==ui::kMouseUpMessage && (role_==1?!mouse->right():!mouse->left())) return true;
-    sample(*mouse);if(msg->type()==ui::kMouseUpMessage) finishInteraction();return true;
+    sample(*mouse);if(msg->type()==ui::kMouseUpMessage){finishInteraction();if(pointerSamplingCompleted)pointerSamplingCompleted(*mouse);}return true;
   }
   if(msg->type()==ui::kMouseWheelMessage) {
     const auto mouse=static_cast<ui::MouseMessage*>(msg);if(zone_||externalPicker==this) return true;

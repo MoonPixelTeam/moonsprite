@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "native_extension_bridge.h"
 #include "native_canvas_color_sampling.h"
 #include "palette_layout.h"
 #include "composite_palette_extraction.h"
@@ -118,11 +119,26 @@ void Editor::updatePaletteGrowth(gfx::Point point){if(!paletteGrowth_)return;aut
 
 void Editor::finishPaletteGrowth(bool cancel){if(!paletteGrowth_)return;const auto g=std::move(*paletteGrowth_);paletteGrowth_.reset();if(hasCapture())releaseMouse();if(!cancel&&g.identity==currentDocument().identity()){if(!g.preview.removedIds.empty())currentDocument().deletePaletteColors(g.preview.removedIds);else if(g.preview.added){std::vector<std::size_t> indices;for(std::size_t i=g.base.size();i<g.preview.handleSlot;++i)indices.push_back(i);try{currentDocument().pastePaletteColors(std::vector<Pixel>(g.preview.added,0xff000000),indices,false,&g.base);}catch(const std::length_error&){status_=U"颜色编号超出当前支持范围";}}}updateNavigationCursor();refresh();}
 
+bool Editor::panelColorSamplingActive(const ui::Message& event)const{
+ if(currentTools().eyedropperTool||eyedropperHeld_||paletteSamplingHeld_)return true;
+ const auto held=shortcutHeldParts(event);for(const auto& binding:shortcuts::forId(shortcutBindings_,"tool.eyedropper.quick"))if(shortcuts::heldPartsMatch(binding,held))return true;return false;
+}
+void Editor::completePanelColorSampling(const ui::MouseMessage& mouse){
+ if(!panelColorSamplingActive(mouse))return;
+ if(mouse.left()&&paletteSamplingHeld_)currentDocument().addPaletteColor(currentDocument().palette().primary);
+ publishNativeOperation(*this,"color.sampled",currentDocument().identity());
+}
+
 void Editor::beginPalettePointer(std::size_t index,const ui::MouseMessage& mouse) {
 
     if(!mouse.left() && !mouse.right())return;
 
-    const auto beforeView=capturePaletteView();paletteFocusedSlot_=index;
+    paletteFocusedSlot_=index;
+    const int sampledId=index<paletteButtonIds_.size()?paletteButtonIds_[index]:EmptyPaletteSlot;
+    if(const auto entry=currentDocument().paletteEntry(sampledId);entry&&panelColorSamplingActive(mouse)){
+      paletteFocused_=true;requestFocus();const auto color=entry->color;setSharedColor(color,mouse.right());if(mouse.left()&&paletteSamplingHeld_)currentDocument().addPaletteColor(color);publishNativeOperation(*this,"color.sampled",currentDocument().identity());refresh();return;
+    }
+    const auto beforeView=capturePaletteView();
 
     bool outline=paletteSelectionOverlay_ && paletteSelectionOverlay_->isVisible() && paletteOutlineContains(mouse.position());
 

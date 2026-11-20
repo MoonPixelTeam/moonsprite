@@ -372,6 +372,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     pickerAdd_->iconSkin=&toolIcons_;pickerAdd_->icon="plus";
 
+    colorPicker_->pointerSamplingCompleted=[this](const ui::MouseMessage& mouse){completePanelColorSampling(mouse);};
     colorPicker_->interactionBegin=[this]{if(!gradientPending_)cancelStroke();paletteFocused_=false;};
 
     pickerColumns_[1]={colorPicker_,pickerRestore_,pickerScheme_,pickerPrimary_,pickerSecondary_,pickerAdd_,{}};
@@ -707,6 +708,7 @@ for(const auto& e:menus::catalog())if(!*e.parent){if(std::string(e.id)=="help"){
     createHistoryPanel();
     createTabletPanel();createTilesetPanel();createBrushLibraryPanel();initializeViewRotation();initializeQuickCommands();
     previewPanel_->configurePreviewSource([this]{const auto middle=canvasViewport().center();const auto at=canvasDocumentPoint(middle);return preview::Point{at.x,at.y};});
+    previewPanel_->samplingCompleted=[this]{publishNativeOperation(*this,"color.sampled",currentDocument().identity());};
     previewPanel_->sampled=[this](timeline::Pixel color,bool secondary){setSharedColor(color,secondary);refresh();};
     previewPanel_->context=[this]{showColumnContextMenu(Column::Preview);};
 
@@ -1201,6 +1203,7 @@ moonsprite.window.onMessage(async message=>{if(message.type==='close'){await moo
   runToolCommand("tool.eyedropper");pointer(ui::kMouseDownMessage,0);ui::KeyMessage cancelSample(ui::kKeyDownMessage,ui::kKeyEsc,ui::kKeyNoneModifier,0,0);onProcessMessage(&cancelSample);if(eyedropperGesture_.active())throw std::runtime_error("Sampling Escape fixture did not end gesture");pumpScripts();pumpScripts();if(operationCount(L"color.sampled")!=sampleBefore+1)throw std::runtime_error("Cancelled sampling emitted completion");
   if(operationCount(L"drawing.completed")!=drawingBefore+1||operationCount(L"fill.completed")!=fillBefore+2)throw std::runtime_error("No-op/cancel operation emitted completion");
   for(const auto& item:operationEvents()){auto event=item.GetObject();if(event.GetNamedString(L"name")==L"drawing.completed"&&(event.GetNamedObject(L"detail").GetNamedString(L"tool")!=L"pencil"||event.GetNamedString(L"projectId")!=winrt::to_hstring(std::to_string(currentDocument().identity()))))throw std::runtime_error("Stroke completion tool/project mismatch");}
+  smokeExtensionPanelSampling([&]{return operationCount(L"color.sampled");},[&](int expected){waitForm([&]{return operationCount(L"color.sampled")==expected;});});
   auto exportEvents=[&]{extension::Storage disk(root/"extension-runtime-storage.json");auto value=disk.get(u"native-js",u"formal-exports");return value.ValueType()==JsonValueType::Array?value.GetArray():JsonArray{};};
   const auto exportBefore=exportEvents().Size();const auto exportOwner=currentDocument().identity();
   auto drainExport=[&]{const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);while(framePngBusy()&&std::chrono::steady_clock::now()<deadline){framePngTick();pumpScripts();manager()->dispatchMessages();std::this_thread::yield();}if(framePngBusy())throw std::runtime_error("Extension export completion fixture timed out");};

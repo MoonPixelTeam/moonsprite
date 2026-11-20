@@ -2283,6 +2283,8 @@ private:
 
   void finishPaletteGrowth(bool cancel=false);
 
+  bool panelColorSamplingActive(const ui::Message&)const;
+  void completePanelColorSampling(const ui::MouseMessage&);
   void beginPalettePointer(std::size_t index,const ui::MouseMessage& mouse);
 
   void updatePalettePointer(gfx::Point point);
@@ -3203,6 +3205,7 @@ void smokePaletteLibrary();
 
   struct ScriptState;std::shared_ptr<ScriptState> scripts_;PixelMenu* scriptsMenu_=nullptr;
   void initializeScripts(const std::filesystem::path& root={});void stopScripts();void pumpScripts();void updateScriptsMenu();void runScript(const std::string&);bool escapeScript();void smokeScriptEntry();
+  void smokeExtensionPanelSampling(const std::function<int()>&,const std::function<void(int)>&);
   void applyScriptPlayback(Document&,const script::PlaybackRequest&);
   void smokeScriptPlayback();
 public:

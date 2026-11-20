@@ -690,6 +690,62 @@ if(MOONSPRITE_BUILD_APP)
     message(FATAL_ERROR "Pinned laf IME implementation changed; re-audit the supplementary-character adapter.")
   endif()
   string(REPLACE "${MOONSPRITE_IME_OLD}" "${MOONSPRITE_IME_NEW}" MOONSPRITE_LAF_WINDOW "${MOONSPRITE_LAF_WINDOW}")
+  # Pinned laf mixes unique_ptr deletion with IDropTarget's deleting Release.
+  # Own one COM ref, revoke before dropping it, and detach before HWND teardown.
+  string(REPLACE "\r\n" "\n" MOONSPRITE_LAF_WINDOW "${MOONSPRITE_LAF_WINDOW}")
+  set(MOONSPRITE_DND_OLD [=[void WindowWin::onSetDragTarget()
+{
+  HRESULT result;
+  // Drag target was set, then register for drag and drop.
+  if (hasDragTarget()) {
+    m_dragTargetAdapter = std::make_unique<DragTargetAdapter>(this);
+    result = RegisterDragDrop(m_hwnd, reinterpret_cast<LPDROPTARGET>(m_dragTargetAdapter.get()));
+    if (result != S_OK) {
+      LOG(LogLevel::ERROR, "Could not register window for Drag & Drop: %d\n", result);
+    }
+  }
+  else { // Drag target was unset (set to nullptr), then revoke DnD registration.
+    m_dragTargetAdapter = nullptr;
+    result = RevokeDragDrop(m_hwnd);
+    if (result != S_OK) {
+      LOG(LogLevel::ERROR, "Could not revoke Drag & Drop: %d\n", result);
+    }
+  }
+}]=])
+  set(MOONSPRITE_DND_NEW [=[void WindowWin::onSetDragTarget()
+{
+  // The window holds one COM reference independently of OLE registration.
+  // Revoke may call Release(), so never delete the adapter before revoking.
+  if (m_dragTargetAdapter) {
+    auto* previous = m_dragTargetAdapter.release();
+    const HRESULT result = RevokeDragDrop(m_hwnd);
+    if (result != S_OK && result != DRAGDROP_E_NOTREGISTERED)
+      LOG(LogLevel::ERROR, "Could not revoke Drag & Drop: %d\n", result);
+    previous->Release();
+  }
+  if (hasDragTarget()) {
+    m_dragTargetAdapter = std::make_unique<DragTargetAdapter>(this);
+    m_dragTargetAdapter->AddRef();
+    const HRESULT result = RegisterDragDrop(m_hwnd, m_dragTargetAdapter.get());
+    if (result != S_OK) {
+      LOG(LogLevel::ERROR, "Could not register window for Drag & Drop: %d\n", result);
+      auto* failed = m_dragTargetAdapter.release();
+      failed->Release();
+    }
+  }
+}]=])
+  string(FIND "${MOONSPRITE_LAF_WINDOW}" "${MOONSPRITE_DND_OLD}" MOONSPRITE_DND_OFFSET)
+  if(MOONSPRITE_DND_OFFSET LESS 0)
+    message(FATAL_ERROR "Pinned laf drag-target ownership changed; re-audit the COM lifetime adapter.")
+  endif()
+  string(REPLACE "${MOONSPRITE_DND_OLD}" "${MOONSPRITE_DND_NEW}" MOONSPRITE_LAF_WINDOW "${MOONSPRITE_LAF_WINDOW}")
+  set(MOONSPRITE_DND_DESTROY_OLD "WindowWin::~WindowWin()\n{\n  m_destroying = true;")
+  set(MOONSPRITE_DND_DESTROY_NEW "WindowWin::~WindowWin()\n{\n  m_destroying = true;\n  if (m_dragTargetAdapter)\n    setDragTarget(nullptr);")
+  string(FIND "${MOONSPRITE_LAF_WINDOW}" "${MOONSPRITE_DND_DESTROY_OLD}" MOONSPRITE_DND_DESTROY_OFFSET)
+  if(MOONSPRITE_DND_DESTROY_OFFSET LESS 0)
+    message(FATAL_ERROR "Pinned laf HWND destruction changed; re-audit the COM lifetime adapter.")
+  endif()
+  string(REPLACE "${MOONSPRITE_DND_DESTROY_OLD}" "${MOONSPRITE_DND_DESTROY_NEW}" MOONSPRITE_LAF_WINDOW "${MOONSPRITE_LAF_WINDOW}")
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_laf_window.cpp" CONTENT "${MOONSPRITE_LAF_WINDOW}" @ONLY)
   set_source_files_properties("${DEPS}/laf/os/win/window.cpp" TARGET_DIRECTORY laf-os PROPERTIES HEADER_FILE_ONLY TRUE)
@@ -1610,7 +1666,7 @@ if(TARGET ui-public-headers-tests)
 endif()
 if(TARGET moonsprite-native)
   add_dependencies(moonsprite-native architecture-checks)
-  target_sources(moonsprite-native PRIVATE src/preview_panel.cpp src/floating_column_surface.cpp
+  target_sources(moonsprite-native PRIVATE src/editor_extension_sampling_check.cpp src/preview_panel.cpp src/floating_column_surface.cpp
     src/native_global_color_drag.cpp
     src/native_canvas_color_sampling.cpp
     src/pixel_theme.cpp

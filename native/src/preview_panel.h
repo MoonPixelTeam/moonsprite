@@ -71,6 +71,7 @@ public:
   CheckerboardSettings checkerboard;
   bool timelineAvailable=true,eyedropper=false;
   std::function<void(timeline::Pixel,bool)> sampled;
+  std::function<void()> samplingCompleted;
   void configurePreviewSource(std::function<preview::Point()> source);
   void togglePreviewFollow();
   void zoomPreviewTo(double next,std::optional<gfx::Point> pointer={});

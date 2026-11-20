@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "native_extension_bridge.h"
 #include "preview_panel.h"
 #include "ui_frame_capture.h"
 #include "shortcut_input.h"
@@ -8,6 +9,7 @@ void Editor::configureReferencePanel(ReferenceImagePanel& panel){
  panel.readClipboard=[this]()->std::optional<SelectionClipboard>{if(!documentOpen_||homeOpen_)return {};return pixelClipboard_.readReferenceImage();};
  panel.error=[this](std::u32string value){status_=std::move(value);refresh();};
  panel.changed=[this]{syncReferencePanels();refresh();};
+ panel.samplingCompleted=[this]{publishNativeOperation(*this,"color.sampled",currentDocument().identity());};
  panel.sampled=[this](Pixel color,bool secondary){setSharedColor(color,secondary);refresh();};
  panel.windowOpened=[this](const std::string& id){openReferenceWindow(id);};
  panel.samplingCursor=[this](bool sample){if(referenceSamplingCursor_!=sample){referenceSamplingCursor_=sample;if(refreshCursor_)refreshCursor_();}};

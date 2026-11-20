@@ -38,6 +38,7 @@ public:
   void loadMarkers(const std::filesystem::path& markerDir);
   std::function<void(std::uint32_t,bool)> changed;
   std::function<void()> interactionBegin,interactionCommit;
+  std::function<void(const ui::MouseMessage&)> pointerSamplingCompleted;
   explicit NativeColorPicker(const PixelFont& font,const Skin& skin,const std::filesystem::path& markerDir);
   ~NativeColorPicker() override;
   ColorPickerScheme scheme()const{return scheme_;}

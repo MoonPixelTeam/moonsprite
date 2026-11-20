@@ -27,7 +27,7 @@ public:
  CheckerboardSettings checkerboard;bool eyedropper=false;
  std::function<std::optional<SelectionClipboard>()> readClipboard;
  std::function<bool(const ui::KeyMessage&)> pasteShortcut;
- std::function<void()> changed;std::function<void(Pixel,bool)> sampled;std::function<void(std::u32string)> error;std::function<void(const std::string&)> windowOpened;std::function<void(bool)> samplingCursor;std::function<void()> context;
+ std::function<void()> samplingCompleted;std::function<void()> changed;std::function<void(Pixel,bool)> sampled;std::function<void(std::u32string)> error;std::function<void(const std::string&)> windowOpened;std::function<void(bool)> samplingCursor;std::function<void()> context;
  ReferenceImagePanel(const PixelFont& font,const Skin& skin,const Skin& icons,Document& document,std::function<ReferenceSession&()> session,std::string windowId={})
  :ui::Widget(ui::kGenericWidget),font_(font),skin_(skin),icons_(icons),document_(&document),session_(std::move(session)),windowId_(std::move(windowId)){
  setFocusStop(true);setTransparent(true);const char* iconsList[]{"paste","minus","plus","paletteCenter","left","right","delete","export","plus"};const std::u32string tips[]{U"粘贴",U"缩小",U"放大",U"适合窗口",U"上一张参考图",U"下一张参考图",U"删除",U"将当前参考图打开为浮窗",U"新建参考图浮窗"};auto tooltip=new ui::TooltipManager;addChild(tooltip);
@@ -51,6 +51,6 @@ public:
  auto m=dynamic_cast<ui::MouseMessage*>(msg);if(!m)return ui::Widget::onProcessMessage(msg);if((panning_||sampling_)&&(!hasCapture()||gestureIdentity_!=boundDocument().identity()))finish();if(msg->type()==ui::kMouseLeaveMessage&&samplingCursor)samplingCursor(false);if(msg->type()==ui::kMouseMoveMessage&&samplingCursor)samplingCursor(imageBox_.contains(m->position())&&(m->altPressed()||eyedropper));if(msg->type()==ui::kMouseWheelMessage&&imageBox_.contains(m->position())){if(m->wheelDelta().y)zoom(m->wheelDelta().y<0,m->position());return true;}
  if(msg->type()==ui::kMouseDownMessage&&imageBox_.contains(m->position())){if(m->right()&&!m->altPressed()&&!eyedropper){if(context)context();return true;}requestFocus();if(!image()){if(m->left())paste();return true;}if((m->altPressed()||eyedropper)&&(m->left()||m->right())){gestureIdentity_=boundDocument().identity();sampling_=true;secondary_=m->right();captureMouse();sample(m->position());return true;}if(m->left()||m->middle()){gestureIdentity_=boundDocument().identity();panning_=true;dragStart_=m->position();panStart_=view()->pan;view()->zoom=scale(*image(),*view());captureMouse();return true;}}
  if(msg->type()==ui::kMouseMoveMessage&&hasCapture()){if(sampling_){sample(m->position());return true;}if(panning_){if(auto v=view()){v->pan={panStart_.x+(m->position().x-dragStart_.x)/double(uiScale),panStart_.y+(m->position().y-dragStart_.y)/double(uiScale)};invalidate();}return true;}}
- if(msg->type()==ui::kMouseUpMessage&&(panning_||sampling_)){finish();return true;}return ui::Widget::onProcessMessage(msg);}
+ if(msg->type()==ui::kMouseUpMessage&&(panning_||sampling_)){const bool completed=sampling_;finish();if(completed&&samplingCompleted)samplingCompleted();return true;}return ui::Widget::onProcessMessage(msg);}
 };
 }
