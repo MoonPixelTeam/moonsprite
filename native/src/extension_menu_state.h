@@ -37,13 +37,24 @@ public:
  bool visible(const std::string& id)const{return command(id).visible.value_or(true);}
  void setCommand(const std::string& id,CommandState next){const auto previous=command(id);if(!next.checked)next.checked=previous.checked;if(!next.visible)next.visible=previous.visible;if(next==previous)return;commands_[id]=next;notify();}
  void clear(){if(items_.empty()&&names_.empty()&&commands_.empty())return;items_.clear();names_.clear();commands_.clear();notify();}
+ std::string declaredMenu(const winrt::Windows::Data::Json::JsonObject& params)const{
+  using namespace winrt::Windows::Data::Json;
+  if(!params.HasKey(L"menuId")||params.GetNamedValue(L"menuId").ValueType()!=JsonValueType::String)throw std::invalid_argument("参数 menuId 必须是字符串。");
+  auto menu=winrt::to_string(params.GetNamedString(L"menuId"));if(std::find(declared_.begin(),declared_.end(),menu)==declared_.end())throw std::invalid_argument("扩展菜单不存在。");return menu;
+ }
  void set(const winrt::Windows::Data::Json::JsonObject& params){
   using namespace winrt::Windows::Data::Json;
-  auto menu=winrt::to_string(params.GetNamedString(L"menuId"));if(std::find(declared_.begin(),declared_.end(),menu)==declared_.end())throw std::invalid_argument("扩展菜单不存在。");
-  auto label=[](const winrt::hstring& s){std::wstring value(s);if(value.size()>80||javascriptTrim(std::u32string(value.begin(),value.end())).empty())throw std::invalid_argument("菜单名称无效。");return value;};
-  auto id=[](const winrt::hstring& s){auto value=winrt::to_string(s);if(value.empty()||value.size()>80||!std::all_of(value.begin(),value.end(),[](unsigned char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-';}))throw std::invalid_argument("菜单选项 ID 无效。");return value;};
-  std::optional<std::wstring> title;if(params.HasKey(L"name"))title=label(params.GetNamedString(L"name"));auto entries=params.GetNamedArray(L"items");if(entries.Size()>64)throw std::invalid_argument("菜单最多包含 64 个选项。");std::vector<DynamicMenuItem> next;std::set<std::string> seen;
-  for(auto value:entries){auto o=value.GetObject();DynamicMenuItem item;item.id=id(o.GetNamedString(L"id"));item.event=id(o.GetNamedString(L"event"));item.name=label(o.GetNamedString(L"name"));item.checked=o.GetNamedBoolean(L"checked");if(o.HasKey(L"dividerBefore"))item.dividerBefore=o.GetNamedBoolean(L"dividerBefore");if(!seen.insert(item.id).second)throw std::invalid_argument("菜单选项重复。");next.push_back(std::move(item));}
+  const auto menu=declaredMenu(params);
+  auto validName=[](const IJsonValue& value){if(!value||value.ValueType()!=JsonValueType::String)return false;const auto s=value.GetString();return s.size()<=80&&!javascriptTrim(std::u32string(s.begin(),s.end())).empty();};
+  auto validId=[](const IJsonValue& value){if(!value||value.ValueType()!=JsonValueType::String)return false;const auto s=value.GetString();return !s.empty()&&s.size()<=80&&std::all_of(s.begin(),s.end(),[](wchar_t c){return (c>=L'a'&&c<=L'z')||(c>=L'A'&&c<=L'Z')||(c>=L'0'&&c<=L'9')||c==L'.'||c==L'_'||c==L'-';});};
+  std::optional<std::wstring> title;if(params.HasKey(L"name")){if(!validName(params.GetNamedValue(L"name")))throw std::invalid_argument("菜单名称无效。");title=std::wstring(params.GetNamedString(L"name"));}
+  if(!params.HasKey(L"items")||params.GetNamedValue(L"items").ValueType()!=JsonValueType::Array)throw std::invalid_argument("菜单最多包含 64 个选项。");auto entries=params.GetNamedArray(L"items");if(entries.Size()>64)throw std::invalid_argument("菜单最多包含 64 个选项。");std::vector<DynamicMenuItem> next;std::set<std::string> seen;
+  for(const auto& value:entries){
+   if(value.ValueType()!=JsonValueType::Object)throw std::invalid_argument("菜单选项无效或重复。");const auto o=value.GetObject();auto field=[&](const wchar_t* key)->IJsonValue{return o.HasKey(key)?o.GetNamedValue(key):IJsonValue{nullptr};};
+   const auto checked=field(L"checked"),divider=field(L"dividerBefore");
+   if(!validId(field(L"id"))||!validId(field(L"event"))||!validName(field(L"name"))||!checked||checked.ValueType()!=JsonValueType::Boolean||(divider&&divider.ValueType()!=JsonValueType::Boolean))throw std::invalid_argument("菜单选项无效或重复。");
+   DynamicMenuItem item;item.id=winrt::to_string(o.GetNamedString(L"id"));if(!seen.insert(item.id).second)throw std::invalid_argument("菜单选项无效或重复。");item.event=winrt::to_string(o.GetNamedString(L"event"));item.name=std::wstring(o.GetNamedString(L"name"));item.checked=checked.GetBoolean();item.dividerBefore=divider&&divider.GetBoolean();next.push_back(std::move(item));
+  }
   bool changed=title&&name(menu)!=title;if(title)names_[menu]=*title;if(!changed&&items(menu)==next)return;items_[menu]=std::move(next);notify();
  }
 };

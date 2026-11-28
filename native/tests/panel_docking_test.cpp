@@ -76,6 +76,23 @@ int main(){
   const auto before=roundtrip.str();std::stringstream invalid("panels-v1 1 120 140 109 .2 1\n0 0 1 140 20 50 180 120 4 0 1 1 3\n");check(!restored.read(invalid));std::stringstream unchanged;restored.write(unchanged);check(unchanged.str()==before);
   Model pickers;Visibility all{true,true,true,true,true,true,true,true};pickers.place(4,Dock::Left,pickers.groupOf(1),true,true);pickers.place(5,Dock::Left,pickers.groupOf(1),true,true);pickers.select(1);check(pickers.shown(1,all)&&!pickers.shown(4,all));pickers.place(4,Dock::Right);check(pickers.shown(1,all)&&pickers.shown(4,all));std::stringstream savedPickers;pickers.write(savedPickers);Model pickerCopy;check(pickerCopy.read(savedPickers)&&pickerCopy.groupOf(1)==pickerCopy.groupOf(5)&&pickerCopy.groupOf(4)!=pickerCopy.groupOf(1));
   std::stringstream oldLayout("panels-v3 1 120 140 109 .2 4\n0 0 2 140 200 90 220 180 1 0 0 0 0 0 0\n0 1 3 140 200 90 220 180 1 1 0 0 0 0 0\n2 2 1 300 200 90 220 180 1 2 0 0 0 0 0\n3 3 1 180 280 90 180 150 1 3 0 0 0 0 0\n");Model upgraded;check(upgraded.read(oldLayout));for(int id=0;id<columnCount;++id)check(upgraded.groupOf(id)>=0);
+  // WorkspacePanels persistent square lock is a fixed measured extent, not
+  // another proportional weight. Order preserves the anchored sibling edge.
+  {Model locked;Visibility shown{};shown[0]=shown[1]=true;locked.custom=true;
+   locked.groups[locked.groupOf(1)].lockedExtent=180;
+   auto small=locked.layout({0,0,900,600},shown),large=locked.layout({0,0,900,900},shown);
+   check(small.panel[1].h==180&&large.panel[1].h==180&&small.panel[0].h<large.panel[0].h);
+   check(small.panel[1].y+small.panel[1].h==600&&large.panel[1].y+large.panel[1].h==900);
+   shown[0]=false;check(locked.layout({0,0,900,600},shown).panel[1].h==180);shown[0]=true;
+   std::stringstream text;locked.write(text);Model copy;check(copy.read(text)&&copy.groups[copy.groupOf(1)].lockedExtent==180);
+   {std::istringstream latest(text.str());std::string line;std::getline(latest,line);line.replace(0,9,"panels-v4");std::stringstream old;old<<line<<'\n';while(std::getline(latest,line)){line.erase(line.find_last_of(' '));old<<line<<'\n';}Model previous;check(previous.read(old)&&previous.groups[previous.groupOf(1)].lockedExtent==0);}
+   copy.releaseLockedExtents(Dock::Left);check(copy.groups[copy.groupOf(1)].lockedExtent==0&&copy.layout({0,0,900,900},shown).panel[1].h!=180);
+   locked.place(1,Dock::Right);check(locked.groups[locked.groupOf(1)].lockedExtent==0);
+   locked.place(1,Dock::Bottom);locked.groups[locked.groupOf(1)].lockedExtent=200;shown[2]=true;
+   auto bottom=locked.layout({0,0,900,600},shown);check(bottom.panel[1].w==200&&bottom.panel[2].w>200);
+   shown[2]=false;bottom=locked.layout({0,0,900,600},shown);check(bottom.panel[1].w==200&&bottom.panel[1].x==bottom.canvas.x);
+   locked.releaseLockedExtents(Dock::Bottom);check(locked.layout({0,0,900,600},shown).panel[1].w>200);
+  }
   std::cout<<"Panel docking, groups, visibility, layout and persistence passed\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

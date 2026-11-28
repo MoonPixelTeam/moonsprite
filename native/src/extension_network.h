@@ -18,8 +18,27 @@
 #include <deque>
 #include <functional>
 #include <algorithm>
+#include <optional>
 
 namespace moon::extension {
+// Fetch converts string URL/body inputs to WebIDL USVString before UTF-8.
+// Preserve valid pairs and replace each unpaired UTF-16 surrogate once.
+inline std::wstring networkScalarString(std::wstring text){
+ for(std::size_t i=0;i<text.size();++i){const auto c=text[i];if(c>=0xd800&&c<=0xdbff){if(i+1<text.size()&&text[i+1]>=0xdc00&&text[i+1]<=0xdfff)++i;else text[i]=0xfffd;}else if(c>=0xdc00&&c<=0xdfff)text[i]=0xfffd;}return text;
+}
+// Windows Uri already handles host/path encoding. Adapt the WHATWG absolute
+// special-scheme entry spelling that it rejects (http:host and http:/host).
+inline std::wstring networkUrlText(std::wstring text){
+ text=networkScalarString(std::move(text));text.erase(std::remove_if(text.begin(),text.end(),[](wchar_t c){return c==L'\t'||c==L'\r'||c==L'\n';}),text.end());
+ // Use code-unit predicates so embedded NUL is retained outside the trim ends.
+ const auto begin=std::find_if(text.begin(),text.end(),[](wchar_t c){return c>0x20;});const auto end=std::find_if(text.rbegin(),text.rend(),[](wchar_t c){return c>0x20;}).base();text=begin<end?std::wstring(begin,end):std::wstring{};
+ // Uri's underlying parser treats embedded NUL as a terminator. URL encodes
+ // retained C0 controls instead, after trimming ends and removing TAB/CR/LF.
+ constexpr wchar_t hex[]=L"0123456789ABCDEF";for(std::size_t i=0;i<text.size();++i)if(text[i]<=0x20||text[i]==0x7f){const auto c=text[i];const wchar_t escape[]={L'%',hex[(c>>4)&15],hex[c&15]};text.replace(i,1,escape,3);i+=2;}
+ const auto colon=text.find(L':');if(colon==std::wstring::npos)return text;auto scheme=text.substr(0,colon);for(auto& c:scheme)if(c>=L'A'&&c<=L'Z')c+=L'a'-L'A';
+ if(scheme==L"http"||scheme==L"https"){auto endSlashes=colon+1;while(endSlashes<text.size()&&(text[endSlashes]==L'/'||text[endSlashes]==L'\\'))++endSlashes;if(endSlashes-colon-1<2)text.replace(colon+1,endSlashes-colon-1,L"//");}return text;
+}
+
 inline void checkNetworkCancelled(const std::shared_ptr<std::atomic<bool>>& cancelled){if(cancelled&&cancelled->load())throw std::runtime_error("扩展网络请求已取消。");}
 inline winrt::Windows::Data::Json::JsonArray networkBytes(const std::vector<std::uint8_t>& bytes,const std::shared_ptr<std::atomic<bool>>& cancelled){
  using namespace winrt::Windows::Data::Json;
@@ -67,16 +86,24 @@ inline NetworkTask startNetworkRequest(std::wstring requestId,std::wstring encod
    checkNetworkCancelled(cancelled);if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error("扩展网络请求超时。");
    const auto params=JsonObject::Parse(encodedParams);
    if(!params.HasKey(L"url")||params.GetNamedValue(L"url").ValueType()!=JsonValueType::String)throw std::invalid_argument("参数 url 必须是字符串。");
-   const winrt::Windows::Foundation::Uri uri(params.GetNamedString(L"url"));
+   winrt::Windows::Foundation::Uri uri(networkUrlText(std::wstring(params.GetNamedString(L"url"))));
    if(uri.SchemeName()!=L"http"&&uri.SchemeName()!=L"https")throw std::invalid_argument("扩展网络请求仅支持 HTTP(S)。");
+   if(!uri.UserName().empty()||!uri.Password().empty())throw std::invalid_argument("扩展网络请求 URL 不能包含凭据。");
    using namespace winrt::Windows::Web::Http;using namespace winrt::Windows::Web::Http::Filters;
-   HttpBaseProtocolFilter filter;filter.CookieUsageBehavior(HttpCookieUsageBehavior::NoCookies);filter.AllowUI(false);
+   HttpBaseProtocolFilter filter;filter.CookieUsageBehavior(HttpCookieUsageBehavior::NoCookies);filter.AllowUI(false);filter.AllowAutoRedirect(false);
    HttpClient client(filter);
-   const auto method=params.HasKey(L"method")&&params.GetNamedValue(L"method").ValueType()==JsonValueType::String?params.GetNamedString(L"method"):winrt::hstring(L"GET");
-   HttpRequestMessage request(HttpMethod(method),uri);
+   std::wstring method=params.HasKey(L"method")&&params.GetNamedValue(L"method").ValueType()==JsonValueType::String?std::wstring(params.GetNamedString(L"method")):std::wstring(L"GET");
+   // Legacy fetch validates HTTP tokens, rejects forbidden methods, and only
+   // normalizes the six standard methods (custom method casing is significant).
+   const std::wstring punctuation=L"!#$%&'*+-.^_`|~";
+   if(method.empty()||!std::all_of(method.begin(),method.end(),[&](wchar_t c){return (c>=L'A'&&c<=L'Z')||(c>=L'a'&&c<=L'z')||(c>=L'0'&&c<=L'9')||punctuation.find(c)!=std::wstring::npos;}))throw std::invalid_argument("扩展网络请求方法无效。");
+   auto upper=method;for(auto& c:upper)if(c>=L'a'&&c<=L'z')c-=L'a'-L'A';
+   if(upper==L"CONNECT"||upper==L"TRACE"||upper==L"TRACK")throw std::invalid_argument("扩展网络请求方法不受支持。");
+   if(upper==L"DELETE"||upper==L"GET"||upper==L"HEAD"||upper==L"OPTIONS"||upper==L"POST"||upper==L"PUT")method=std::move(upper);
+   std::optional<winrt::hstring> body;
    if(params.HasKey(L"body")&&params.GetNamedValue(L"body").ValueType()==JsonValueType::String){
     if(method==L"GET"||method==L"HEAD")throw std::invalid_argument("GET/HEAD 请求不能包含 body。");
-    request.Content(HttpStringContent(params.GetNamedString(L"body"),winrt::Windows::Storage::Streams::UnicodeEncoding::Utf8,L"text/plain"));
+    body=winrt::hstring(networkScalarString(std::wstring(params.GetNamedString(L"body"))));
    }
    auto wait=[&](const auto& operation){
     while(operation.Status()==winrt::Windows::Foundation::AsyncStatus::Started){
@@ -86,7 +113,23 @@ inline NetworkTask startNetworkRequest(std::wstring requestId,std::wstring encod
     if(*cancelled)throw std::runtime_error("扩展网络请求已取消。");
     return operation.GetResults();
    };
-   const auto response=wait(client.SendRequestAsync(request,HttpCompletionOption::ResponseHeadersRead));
+   HttpResponseMessage response{nullptr};
+   for(unsigned redirects=0;;++redirects){
+    checkNetworkCancelled(cancelled);if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error("扩展网络请求超时。");
+    HttpRequestMessage request(HttpMethod(method),uri);
+    if(body)request.Content(HttpStringContent(*body,winrt::Windows::Storage::Streams::UnicodeEncoding::Utf8,L"text/plain"));
+    response=wait(client.SendRequestAsync(request,HttpCompletionOption::ResponseHeadersRead));
+    const auto status=unsigned(response.StatusCode());
+    if((status!=301&&status!=302&&status!=303&&status!=307&&status!=308)||!response.Headers().HasKey(L"Location"))break;
+    if(redirects==20)throw std::runtime_error("扩展网络请求重定向次数超过限制。");
+    winrt::Windows::Foundation::Uri next(uri.AbsoluteUri(),response.Headers().Lookup(L"Location"));
+    if(next.SchemeName()!=L"http"&&next.SchemeName()!=L"https")throw std::invalid_argument("扩展网络请求仅支持 HTTP(S)。");
+    if(!next.UserName().empty()||!next.Password().empty())throw std::invalid_argument("扩展网络请求 URL 不能包含凭据。");
+    // Fetch rewrites POST on 301/302 and any non-GET/HEAD on 303. 307/308
+    // replay the exact string body; all hops share one cancellation/deadline.
+    if(((status==301||status==302)&&method==L"POST")||(status==303&&method!=L"GET"&&method!=L"HEAD")){method=L"GET";body.reset();}
+    uri=std::move(next);response=nullptr;
+   }
    const auto stream=wait(response.Content().ReadAsInputStreamAsync());
    constexpr std::size_t limit=2*1024*1024;std::vector<std::uint8_t> bytes;
    // Stream to enforce the response limit before allocating an unbounded body.

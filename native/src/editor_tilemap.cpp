@@ -1,4 +1,6 @@
 #include "editor.h"
+#include "native_preferences_language.h"
+#include "native_extension_bridge.h"
 #include "free_tile_selection_target.h"
 #include "preview_panel.h"
 #include "free_tile_instances_panel.h"
@@ -9,7 +11,7 @@
 namespace moon::editor {
 // Legacy renderCanvasFreeTileBrush: a local placement overlay, independent of
 // source opacity/blend/visibility and of the shared-resource edit preview.
-void Editor::paintFreeTilePlacementPreview(ui::Graphics& g,const gfx::Rect& cv){
+void Editor::paintFreeTilePlacementPreview(ui::Graphics& g,const VirtualCanvasRect& cv){
  const int mode=runtimePreferences_.index("cursor.brushPreviewMode.Select");
  const auto& doc=currentDocument();const bool drawing=doc.freeTileDrawingActive();
  if(!mode||homeOpen_||!documentOpen_||pending_!=Pending::None||currentPlayback().playing||spaceHeld_||navigation_.pan_.active||navigation_.zoomDragging_||rotationDragging_||moveDragging_||canvasResizePreview_||eyedropperHeld_||eyedropperGesture_.active()||!ordinaryBrushTool()||!paletteMousePosition_||!canvasViewport().contains(*paletteMousePosition_)||!canvasOwnsPointer(*paletteMousePosition_)||!doc.activeMaskId().empty()||doc.layer().kind!="free-tile"||!doc.freeTilePaintMode()||!doc.layer().freeTiles||doc.hasSelectedGroups()||doc.layerEffectivelyLocked(doc.layer())||!doc.layerEffectivelyVisible(doc.layer())||(doc.active()&&!drawing)||(drawing&&!runtimePreferences_.flag("cursor.drawingBrushPreviewEnabled")))return;
@@ -69,7 +71,7 @@ void Editor::showFreeTileInstanceFeedback(const std::string& id){
  freeTileFlashTimer_.setInterval(std::array<int,3>{80,120,180}[std::clamp(runtimePreferences_.index("tools.moveLayerClickFlashDuration.Select"),0,2)]);
  freeTileFlashInstance_=id;freeTileFlashCel_=currentDocument().cel().id;freeTileFlashIdentity_=currentDocument().identity();freeTileFlashStarted_=GetTickCount64();freeTileFlashTimer_.start();invalidateRect(canvasViewport());
 }
-void Editor::paintFreeTileInstanceFeedback(ui::Graphics& g,const gfx::Rect& cv){
+void Editor::paintFreeTileInstanceFeedback(ui::Graphics& g,const VirtualCanvasRect& cv){
  if(freeTileFlashInstance_.empty()||freeTileFlashIdentity_!=currentDocument().identity()||freeTileFlashCel_!=currentDocument().cel().id||currentDocument().layer().kind!="free-tile"||!currentDocument().layer().freeTiles||!currentDocument().freeTileCel().freeTiles||!currentDocument().freeTileCel().surface)return;
  if(GetTickCount64()-freeTileFlashStarted_>=std::uint64_t(freeTileFlashTimer_.interval()))return;
  const auto& instances=currentDocument().freeTileCel().freeTiles->instances;const auto found=std::find_if(instances.begin(),instances.end(),[this](const auto& i){return i.id==freeTileFlashInstance_;});if(found==instances.end())return;const auto& instance=*found;
@@ -86,7 +88,7 @@ void Editor::createTilesetPanel(){
  if(!smoke_)try{const auto path=palettePreferencePath().parent_path()/"free-tile-instance-layout-v1.txt";if(std::filesystem::exists(path)){std::ifstream in(path);std::string value,extra;if(!(in>>value)||(value!="separate"&&value!="integrated")||(in>>extra))throw std::runtime_error("Invalid free tile instance layout");freeTileInstancesSeparate_=value=="separate";}}catch(const std::exception& e){freeTileInstanceLayoutReadable_=false;status_=U"实例栏目偏好读取失败："+unicodeText(e.what());}
  freeTileInstanceSettings_=button(U"",[this]{showFreeTileInstancePanelSettings();});freeTileInstanceSettings_->iconSkin=&toolIcons_;freeTileInstanceSettings_->icon="properties";freeTileInstanceSettings_->setVisible(false);
 
- freeTileInstancesPanel_=new FreeTileInstancesPanel(font_,skin_,toolIcons_,currentDocument());addChild(freeTileInstancesPanel_);freeTileInstancesPanel_->setVisible(false);freeTileInstancesPanel_->caption=[](const std::string& name){return unicodeText(name);};freeTileInstancesPanel_->changed=[this]{refresh();};freeTileInstancesPanel_->flashInstance=[this](const std::string& id){showFreeTileInstanceFeedback(id);};
+ freeTileInstancesPanel_=new FreeTileInstancesPanel(font_,skin_,toolIcons_,currentDocument());addChild(freeTileInstancesPanel_);freeTileInstancesPanel_->setVisible(false);freeTileInstancesPanel_->propertyLanguage=[this]{configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));return preferencesLanguage(*this);};freeTileInstancesPanel_->caption=[](const std::string& name){return unicodeText(name);};freeTileInstancesPanel_->changed=[this]{refresh();};freeTileInstancesPanel_->flashInstance=[this](const std::string& id){showFreeTileInstanceFeedback(id);};
  freeTileFlashTimer_.Tick.connect([this]{freeTileFlashSurface_.reset();freeTileFlashInstance_.clear();freeTileFlashTimer_.stop();invalidateRect(canvasViewport());});
  menuCommands_.bind("newFreeTileLayer",{[this]{showFreeTileLayerDialog();},[this]{return documentOpen_&&!homeOpen_&&pending_==Pending::None&&!historyGestureBusy();},{}});
  tilesetDelete_=new PixelButton(font_,skin_,U"",[this]{if(tilesetPanel_)tilesetPanel_->deleteSelection();});tilesetDelete_->iconSkin=&toolIcons_;tilesetDelete_->icon="delete";addChild(tilesetDelete_);tilesetDelete_->setVisible(false);
@@ -102,6 +104,7 @@ void Editor::createTilesetPanel(){
  menuCommands_.bind("deleteTilesetSelection",{[this]{tilesetPanel_->deleteSelection();},[this]{return pending_==Pending::None&&tilesetPanel_->canDelete();},{}});
  menuCommands_.bind("addFreeTileSource",{[this]{tilesetPanel_->addSource();},[this]{return documentOpen_&&!homeOpen_&&pending_==Pending::None&&tilesetPanel_->canAddSource();},{}});
  tilesetPanel_->sourceSamplingChanged=[this](bool active,ColorEditorPopup* target){setColorEditorSampling(active,target);};tilesetPanel_->sourceSamplingInput=[this](ui::Message* msg){return processColorEditorCanvasSampling(msg);};
+ tilesetPanel_->sourceLanguage=[this]{configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));return preferencesLanguage(*this);};
  tilesetPanel_->sourceColors=[this]{return runtimePreferences_.layerDisplayColors;};tilesetPanel_->sourceColorPresets=runtimePreferences_.layerDisplayColors;tilesetPanel_->sourceColorStorage=smoke_?assets_.parent_path()/"color-editor-smoke-size.txt":palettePreferencePath().parent_path()/"color-editor-free-source-size.txt";
  menuCommands_.bind("openFreeTileSourceProperties",{[this]{tilesetPanel_->sourceColorPresets=runtimePreferences_.layerDisplayColors;tilesetPanel_->openSelectedSourceProperties();},[this]{return documentOpen_&&!homeOpen_&&pending_==Pending::None&&tilesetPanel_->canAddSource();},{}});
 
@@ -168,7 +171,7 @@ void Editor::syncFreeTileInstancePanel(){
  if(!freeTileInstancesSeparate_||count==0)freeTileInstancesOpen_=false;
  else if(open){freeTileInstancesOpen_=true;initializeDocking();docking_.custom=true;docking_.select(13);}
  freeTileInstanceAutoKey_=key;freeTileInstanceAutoCount_=count;freeTileInstanceAutoSeparate_=freeTileInstancesSeparate_;
- if(dockingTabs_[13])dockingTabs_[13]->caption=U"实例图层 · "+currentDocument().layer().name;
+ if(dockingTabs_[13])dockingTabs_[13]->caption=preferenceMessage(*this,U"panel.freeTileInstances")+U" · "+currentDocument().layer().name;
  freeTileInstancesPanel_->setSeparate(freeTileInstancesSeparate_);
 }
 void Editor::layoutFreeTileInstancePanel(){
@@ -184,11 +187,11 @@ void Editor::syncTilesetPanel(){if(tilesetPanel_){tilesetPanel_->sync();tilesetD
 void Editor::layoutTilesetPanel(){if(!tilesetPanel_)return;const bool show=columnShown(11)&&documentOpen_&&!homeOpen_;tilesetPanel_->setVisible(show);tilesetDelete_->setVisible(show);tilesetAdd_->setVisible(show&&currentDocument().layer().kind=="free-tile");if(!show){tilesetPanel_->cancelPending();return;}auto chrome=columnChrome(11);tilesetDelete_->setBounds(toDisplay({chrome.actions.x2()-15,chrome.actions.y,15,15}));tilesetAdd_->setBounds(toDisplay({chrome.actions.x2()-32,chrome.actions.y,15,15}));tilesetPanel_->setBounds(toDisplay(chrome.content));}
 
 void Editor::showTilemapLayerDialog(bool convert){
- if(!documentOpen_||homeOpen_||pending_!=Pending::None||currentDocument().active())return;TilemapLayerDialog popup(font_,skin_,toolIcons_,currentDocument(),convert);popup.accept=[this,convert](std::u32string name,int width,int height,const std::string& shared){const bool changed=convert?currentDocument().convertLayerToTilemap(width,height,std::move(name)):currentDocument().createTilemapLayer(width,height,std::move(name),shared);if(changed){tilesetPanelOpen_=true;initializeDocking();docking_.custom=true;docking_.select(11);}return changed;};popup.setDisplay(display(),false);const auto size=popup.minimumDialogSize(280*uiScale);const auto center=bounds().center();popup.setBounds({center.x-size.w/2,center.y-size.h/2,size.w,size.h});popup.openWindowInForeground();requestFocus();refresh();saveWorkspaceSizes();
+ if(!documentOpen_||homeOpen_||pending_!=Pending::None||currentDocument().active())return;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));const auto identity=currentDocument().identity();const auto source=currentDocument().layer().id;TilemapLayerDialog popup(font_,skin_,toolIcons_,currentDocument(),convert,preferencesLanguage(*this));popup.accept=[this,convert,identity,source](std::u32string name,int width,int height,const std::string& shared){if(currentDocument().identity()!=identity||(convert&&currentDocument().layer().id!=source))return false;const bool changed=convert?currentDocument().convertLayerToTilemap(width,height,std::move(name)):currentDocument().createTilemapLayer(width,height,std::move(name),shared);if(changed){tilesetPanelOpen_=true;initializeDocking();docking_.custom=true;docking_.select(11);}return changed;};popup.setDisplay(display(),false);const auto size=popup.minimumDialogSize(280*uiScale);const auto center=bounds().center();popup.setBounds({center.x-size.w/2,center.y-size.h/2,size.w,size.h});popup.openWindowInForeground();requestFocus();refresh();saveWorkspaceSizes();
 }
 void Editor::showFreeTileLayerDialog(int verify){
  if(!documentOpen_||homeOpen_||pending_!=Pending::None||historyGestureBusy())return;
- const auto identity=currentDocument().identity();FreeTileLayerDialog popup(font_,skin_,toolIcons_,currentDocument());
+ configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));const auto identity=currentDocument().identity();FreeTileLayerDialog popup(font_,skin_,toolIcons_,currentDocument(),preferencesLanguage(*this));
  popup.accept=[this,identity](std::u32string name,const std::string& shared){if(currentDocument().identity()!=identity)return false;const bool changed=currentDocument().createFreeTileLayer(std::move(name),shared);if(changed){tilesetPanelOpen_=true;initializeDocking();docking_.custom=true;docking_.select(11);}return changed;};
  popup.setDisplay(display(),false);const auto size=popup.minimumDialogSize(260*uiScale);const auto center=bounds().center();popup.setBounds({center.x-size.w/2,center.y-size.h/2,size.w,size.h});ui::Timer timer(50,&popup);if(verify){timer.Tick.connect([&]{timer.stop();popup.smoke(verify);});timer.start();}popup.openWindowInForeground();timer.stop();requestFocus();refresh();if(!verify)saveWorkspaceSizes();
 }
@@ -205,7 +208,7 @@ bool Editor::processFreeTileInput(ui::Message* msg){
   if(msg->type()==ui::kMouseUpMessage&&mouse->button()==ui::kButtonNone){currentDocument().cancelFreeTilePlacement();if(hasCapture())releaseMouse();refresh();return true;}
   if(msg->type()==ui::kMouseMoveMessage||(msg->type()==ui::kMouseUpMessage&&mouse->button()==strokeButton_)){
    if(currentDocument().freeTileInstanceMoving()){movePointer_=mouse->position();const auto raw=canvasDocumentPoint(mouse->position());const auto mode=tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off;const auto mapped=repeat::map({raw.x,raw.y},currentDocument().width(),currentDocument().height(),mode);if(mapped){const Point p{int(std::floor(mapped->local.x)),int(std::floor(mapped->local.y))};const auto delta=constrainedSelectionDelta({p.x-moveStart_.x,p.y-moveStart_.y},moveModifierHeld("constrainAxis",*mouse));currentDocument().previewFreeTileInstanceMove(delta.x,delta.y);}}else if(const auto local=placementPoint())currentDocument().updateFreeTilePlacement(*local);
-   if(msg->type()==ui::kMouseUpMessage){currentDocument().commitFreeTilePlacement();if(hasCapture())releaseMouse();refresh();}
+   if(msg->type()==ui::kMouseUpMessage){if(currentDocument().commitFreeTilePlacement())publishNativeStroke(*this,currentDocument().identity(),activeRailTool());if(hasCapture())releaseMouse();refresh();}
   }
   if(previewPanel_&&previewPanel_->isVisible())previewPanel_->invalidate();invalidateRect(canvasViewport());
  }catch(const std::exception& e){currentDocument().cancelFreeTilePlacement();if(hasCapture())releaseMouse();status_=unicodeText(e.what());refresh();}return true;}

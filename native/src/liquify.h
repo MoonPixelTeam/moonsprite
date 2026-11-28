@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstddef>
 #include <functional>
 #include <map>
 #include <optional>
@@ -12,6 +13,13 @@ using Pixel=std::uint32_t;
 struct Point {double x=0,y=0;};
 enum class Mode {Push,Inflate,Deflate,TwistClockwise,TwistCounterClockwise};
 inline Mode temporaryMode(Mode m,bool shift){if(!shift)return m;switch(m){case Mode::Inflate:return Mode::Deflate;case Mode::Deflate:return Mode::Inflate;case Mode::TwistClockwise:return Mode::TwistCounterClockwise;case Mode::TwistCounterClockwise:return Mode::TwistClockwise;default:return m;}}
+// workspace-session/commands-history: reset history belongs to this document
+// session. Identity guards native document replacement, not tab activation.
+struct ResetState {
+ std::optional<std::size_t> position;std::uint64_t identity=0,revision=0;
+ void begin(std::uint64_t document,std::size_t historyPosition,std::uint64_t historyRevision){if(!position||identity!=document||revision!=historyRevision){position=historyPosition;identity=document;revision=historyRevision;}}
+ void observe(std::uint64_t document,std::uint64_t historyRevision){if(identity!=document||revision!=historyRevision)position.reset();}
+};
 struct Options {Mode mode=Mode::Push;int radius=16,strength=50;bool smoothing=false;int smoothingStrength=50;};
 inline Options normalize(Options o){o.radius=std::clamp(o.radius,1,64);o.strength=std::clamp(o.strength,1,100);o.smoothingStrength=std::clamp(o.smoothingStrength,0,100);if(int(o.mode)<0||int(o.mode)>4)o.mode=Mode::Push;return o;}
 inline int jsRound(double n){return int(std::floor(n+.5));}

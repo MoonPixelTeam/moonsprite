@@ -51,6 +51,11 @@ class EditorBoundariesTest(unittest.TestCase):
         self.write("editor.h", "bool selectionTool_=false;\n")
         self.assertTrue(any("Session tools must not regain" in e for e in self.errors()))
 
+    def test_liquify_reset_cannot_regain_editor_owner(self):
+        for name in ("liquifyResetPosition_", "liquifyResetIdentity_", "liquifyResetRevision_"):
+            self.write("editor.h", "class Editor { std::size_t " + name + "; };\n")
+            self.assertTrue(any("Session tools must not regain" in e for e in self.errors()))
+
     def test_tool_owner_rejects_transfer_snapshot(self):
         self.write("editor.h", "std::optional<workspace::ToolSessionState> tools;\n")
         self.assertTrue(any("direct values" in e for e in self.errors()))
@@ -127,7 +132,7 @@ class EditorBoundariesTest(unittest.TestCase):
         for field in ("canvas_", "zoom_", "viewRotation_", "tileRepeat_", "layerScroll_",
                       "frameScroll_", "layerScrollRemainder_", "frameScrollRemainder_",
                       "paletteScrollPixels_", "frameSelectionExplicit_",
-                      "timelineSelectionGuidesVisible_", "recentColors_", "selectionPivot_",
+                      "timelineSelectionGuidesVisible_", "selectionPivot_",
                       "drawingAnchor_", "drawingAnchorVisible_", "drawFromCanvasCenter_",
                            "showSelectionOutline_", "selectionOutlineIdentity_", "luminanceDocumentIdentity_",
                            "selectionPivotVisible_", "paletteScrollXPixels_",
@@ -181,12 +186,27 @@ class EditorBoundariesTest(unittest.TestCase):
         self.assertEqual(self.errors(), [])
 
     def test_refresh_cannot_reset_recent_colors(self):
-        for statement in ("currentView().recent={};", "recentDrag_.reset();"):
+        for statement in ("currentView().recent={};", "recentColors_={};", "recentDrag_.reset();"):
             with self.subTest(statement=statement):
                 self.write("editor_refresh.cpp", "void Editor::syncDocumentViewState() { " + statement + " }\n")
                 self.assertTrue(any("Refresh must not reset session recent colors" in error for error in self.errors()))
         self.write("editor_refresh.cpp", "void Editor::syncDocumentViewState() {}\n")
         self.assertEqual(self.errors(), [])
+
+    def test_eyedropper_source_is_application_owned(self):
+        self.write("editor.h", "class Editor { EyedropperSource eyedropperSource_=EyedropperSource::Composite; };\n")
+        self.assertEqual(self.errors(), [])
+        self.write("tool_session_state.h", "struct ToolSessionState { EyedropperSource eyedropperSource; };\n")
+        self.assertTrue(any("Eyedropper source must have one application owner" in error for error in self.errors()))
+        self.write("tool_session_state.h", "// no preference copy\n")
+        self.write("editor_tools.cpp", "sampleEyedropper(currentDocument(),x,y,currentTools().eyedropperSource);\n")
+        self.assertTrue(any("Eyedropper source must have one application owner" in error for error in self.errors()))
+
+    def test_recent_colors_are_application_owned(self):
+        self.write("editor.h", "class Editor { RecentColors recentColors_; };\n")
+        self.assertEqual(self.errors(), [])
+        self.write("editor.h", "struct ProjectViewState { RecentColors recent; };\n")
+        self.assertTrue(any("Recent colors must have one application owner" in error for error in self.errors()))
 
     def test_refresh_cannot_consume_mask_history(self):
         for statement in ("currentDocument().maskSelectionHistory();", "projectMaskSelectionHistory(view,document);",

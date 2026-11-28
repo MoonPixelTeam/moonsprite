@@ -1,4 +1,5 @@
 #include "timeline_button.h"
+#include "native_ui_motion_widgets.h"
 #include "ui_scale.h"
 #include "color_picker_layout.h"
 #include "ui/paint_event.h"
@@ -8,7 +9,7 @@ void TimelineButton::paintTimelineContent(ui::Graphics& g,gfx::Rect rc,gfx::Poin
   UiPaintScale scale(g,physicalOffset);
     const bool row=skinStyle=="timeline-row";const bool material=skin_.draw(g,row?"timeline.row":"timeline.button",rc);if(!material)g.fillRect(skin_[row?"timelineBackground":"panel"],rc);
     // Timeline states tint only the cell interior; grid and glyphs stay intact.
-    if(row && (active || timelineBackgroundHover))skin_.draw(g,timelineBackgroundHover?"timeline.hover":"timeline.active",gfx::Rect(rc.x+1,rc.y+1,rc.w-1,rc.h-1));
+    if(row){if(g.display()&&timelineParentPainted){auto state=ui_motion::WidgetState::get(*this);state->repaint=[this]{if(parent())parent()->invalidateRect(bounds());};}ui_motion::stateMaterials(*this,g,"timeline-row-background",timelineBackgroundHover?"hover":active?"active":"normal",ui_motion::Channel::Fast,[&](const auto& visual){if(visual!="normal")skin_.draw(g,std::string("timeline.")+visual,gfx::Rect(rc.x+1,rc.y+1,rc.w-1,rc.h-1));});}
     auto textBounds=rc;
     if(row){
       // Fill all ancestor bands before painting any shared grid borders.
@@ -39,7 +40,7 @@ void TimelineButton::paintTimelineContent(ui::Graphics& g,gfx::Rect rc,gfx::Poin
     if(row && textBounds.w>0)skin_.draw(g,"timeline.cell",gfx::Rect(textBounds.x,textBounds.y,textBounds.w+1,textBounds.h+1));
     if(timelineImage){const int side=std::min(rc.w,rc.h)-2;const gfx::Rect target(rc.x+(rc.w-side)/2,rc.y+(rc.h-side)/2,side,side);g.drawSurface(timelineImage.get(),gfx::Rect(0,0,timelineImage->width(),timelineImage->height()),target,os::Sampling(),nullptr);}
     if(!caption.empty()){
-      g.saveClip();g.clipRect(textBounds);
+      g.saveClip();auto captionBounds=textBounds;captionBounds.w=std::max(0,captionBounds.w-timelineCaptionRightPadding);g.clipRect(captionBounds);
       const auto ink=font_.inkBounds(caption);
       const int x=centerCaption?rc.x+1+(rc.w-1-ink.w)/2-ink.x:rc.x+1+timelineCaptionPadding-(timelineCaptionPadding?ink.x:0);
       const int y=centerCaption?rc.y+1+(rc.h-1-ink.h)/2-ink.y:rc.y+(rc.h-10)/2;

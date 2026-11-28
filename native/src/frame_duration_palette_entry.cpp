@@ -7,7 +7,7 @@ bool FrameDurationPaletteEntry::onProcessMessage(ui::Message* msg) {
 
     if(msg->type()==ui::kKeyDownMessage){const auto code=static_cast<ui::KeyMessage*>(msg)->scancode();
 
-      if(code==ui::kKeyEnter){const auto draft=text();const bool expression=draft.size()>1&&draft.find_first_of("+-*/()",1)!=std::string::npos;if(durationCommit)durationCommit();if(!expression){durationMode=false;if(accept)accept();}return true;}
+      if(code==ui::kKeyEnter||code==ui::kKeyEnterPad){const auto draft=text();const bool expression=draft.size()>1&&draft.find_first_of("+-*/()",1)!=std::string::npos;if(durationCommit)durationCommit();if(!expression){durationMode=false;if(accept)accept();}return true;}
 
       if(code==ui::kKeyEsc){durationMode=false;if(cancel)cancel();return true;}
 

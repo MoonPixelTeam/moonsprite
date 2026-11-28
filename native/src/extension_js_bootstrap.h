@@ -2,15 +2,15 @@
 namespace moon::extension {
 inline constexpr const char* jsNativePrelude=R"MOONJS((() => {
   const events = new Map(), timers = new Map(); let sequence = 0;
-  let now = 0;
+  let now = 0; const monotonicNow = __moonMonotonicNow;
   Object.defineProperty(globalThis, 'window', {value: globalThis});
   globalThis.addEventListener = (name, listener) => { if (typeof listener !== 'function') return; let set = events.get(name); if (!set) events.set(name, set = new Set()); set.add(listener); };
   globalThis.removeEventListener = (name, listener) => events.get(name)?.delete(listener);
-  globalThis.dispatchEvent = event => { for (const callback of events.get(event.type) || []) callback(event); return true; };
+  globalThis.dispatchEvent = event => { const listeners=events.get(event.type); for (const callback of [...(listeners || [])]) { if (!listeners.has(callback)) continue; try { callback(event); } catch(error) { console.error(error); } } return true; };
   globalThis.CustomEvent = class { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } };
   globalThis.Event = class { constructor(type) { this.type = type; } };
   globalThis.console = Object.freeze(Object.fromEntries(['log','info','warn','error','debug'].map(level => [level, (...args) => __moonPost(JSON.stringify({type:'native-console',level,message:args.map(String).join(' ')}))])));
-  const schedule = (callback, delay, interval, args) => { if (typeof callback !== 'function') throw new TypeError('Native timers require a function'); if (timers.size >= 4096) throw new Error('Too many extension timers'); const id = ++sequence; delay = Math.max(0, Number(delay) || 0); timers.set(id, {callback, due:now+delay, interval:interval?Math.max(1,delay):0,args}); return id; };
+  const schedule = (callback, delay, interval, args) => { if (typeof callback !== 'function') throw new TypeError('Native timers require a function'); if (timers.size >= 4096) throw new Error('Too many extension timers'); const id = ++sequence; delay = Math.max(0, Number(delay) || 0); timers.set(id, {callback, due:monotonicNow()+delay, interval:interval?Math.max(1,delay):0,args}); return id; };
   globalThis.setTimeout = (callback, delay, ...args) => schedule(callback,delay,false,args);
   globalThis.setInterval = (callback, delay, ...args) => schedule(callback,delay,true,args);
   globalThis.clearTimeout = globalThis.clearInterval = id => timers.delete(id);
@@ -39,7 +39,7 @@ inline constexpr const char* jsRuntimeBootstrap=R"MOONJS((() => {
   };
   const domain = (name, methods) => Object.freeze(Object.fromEntries(methods.map(method => [method, (params) => call(name + '.' + method, params)])));
   const api = Object.freeze({
-    apiVersion: '1.0.0', call, on,
+      apiVersion: '1.0.0', call, on, locale: Object.freeze(__moonLocale),
     runtime: domain('runtime', ['getCapabilities', 'getLocale', 'setFileDropTypes']), commands: domain('commands', ['execute']), menus: domain('menus', ['setItems']),
     ui: domain('ui', ['notify', 'openSettings']), windows: domain('windows', ['open', 'close', 'postMessage', 'setVisible']), workspace: domain('workspace', ['listProjects', 'getActiveProject', 'activateProject']),
     document: domain('document', ['getSummary', 'getLayers', 'getFrames', 'undo', 'redo']),

@@ -44,6 +44,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "selection_model.h"
 #include "tile_repeat.h"
 #include <map>
+#include "legacy_brush_rotation_trig.h"
 #include <set>
 #include <functional>
 #include <limits>
@@ -53,16 +54,17 @@ struct SelectionPoint {int x=0,y=0;};
 struct SelectionBrushFootprint {int width=1,height=1;std::vector<BrushSpan> spans;};
 // Legacy continuousLinePoints and its line-brush intermediate bridge variant.
 inline std::vector<SelectionPoint> selectionContinuousLine(SelectionPoint from,SelectionPoint to,bool bridge=false){std::vector<SelectionPoint> points;const int dx=std::abs(to.x-from.x),sx=from.x<to.x?1:-1,dy=-std::abs(to.y-from.y),sy=from.y<to.y?1:-1;int error=dx+dy;for(;;){bool changed=false;points.push_back(from);const int doubled=2*error;if(doubled>=dy){if(from.x==to.x)break;error+=dy;from.x+=sx;changed=true;}if(doubled<=dx){if(from.y==to.y)break;error+=dx;if(bridge && changed)points.push_back(from);from.y+=sy;}}return points;}
-inline SelectionBrushFootprint selectionBrushFootprint(BrushOptions brush,int angle=0){
- brush.size=std::clamp(brush.size,1,64);if(brush.size==1 || brush.shape==BrushShape::Round)angle=0;
+inline SelectionBrushFootprint selectionBrushFootprint(BrushOptions brush,double angle=0){
+ brush.size=std::clamp(brush.size,1,64);if(brush.size==1 || brush.shape==BrushShape::Round || std::abs(std::fmod(angle,360.))<.0001)angle=0;
  // Same 16-key row-span cache used by legacy solidBrushPreviewRowSpans.
- struct Cached{int size,angle;BrushShape shape;SelectionBrushFootprint footprint;};static thread_local std::vector<Cached> cache;
- for(const auto& c:cache)if(c.size==brush.size && c.angle==angle && c.shape==brush.shape)return c.footprint;
- SelectionBrushFootprint out{brush.size,brush.size,{}};const double radians=angle*3.141592653589793/180,cosine=std::cos(radians),sine=std::sin(radians);
+ struct Cached{int size;double angle;BrushShape shape;bool optimized;SelectionBrushFootprint footprint;};static thread_local std::vector<Cached> cache;
+ for(const auto& c:cache)if(c.size==brush.size && c.angle==angle && c.shape==brush.shape && c.optimized==brush.optimizedRotation)return c.footprint;
+ SelectionBrushFootprint out{brush.size,brush.size,{}};const auto trig=legacyBrushRotationTrig(angle);const double cosine=trig.first,sine=trig.second;
  if(!angle)out.spans=brushSpans(brush);
- else if(brush.shape==BrushShape::Square){out.width=out.height=std::max(1,int(std::ceil(brush.size*(std::abs(cosine)+std::abs(sine))-1e-9)));const double center=(out.width-1)/2.0,sourceCenter=(brush.size-1)/2.0;for(int y=0;y<out.height;++y){BrushSpan span{y,out.width,-1};for(int x=0;x<out.width;++x){const int sx=int(std::floor(cosine*(x-center)+sine*(y-center)+sourceCenter+.5)),sy=int(std::floor(-sine*(x-center)+cosine*(y-center)+sourceCenter+.5));if(sx>=0 && sy>=0 && sx<brush.size && sy<brush.size){span.left=std::min(span.left,x);span.right=x;}}out.spans.push_back(span);}}
+ else if(brush.shape==BrushShape::Square){out.width=out.height=std::max(1,int(std::ceil(brush.size*(std::abs(cosine)+std::abs(sine))-1e-9)));const double center=(out.width-1)/2.0,sourceCenter=(brush.size-1)/2.0;for(int y=0;y<out.height;++y){BrushSpan span{y,out.width,-1};for(int x=0;x<out.width;++x){const int sx=legacyBrushRound(cosine*(x-center)+sine*(y-center)+sourceCenter),sy=legacyBrushRound(-sine*(x-center)+cosine*(y-center)+sourceCenter);if(sx>=0 && sy>=0 && sx<brush.size && sy<brush.size){span.left=std::min(span.left,x);span.right=x;}}out.spans.push_back(span);}}
+ else if(!brush.optimizedRotation){const double center=(brush.size-1)/2.0;const int row=brush.size/2;out.spans.resize(brush.size);for(int y=0;y<brush.size;++y){auto& span=out.spans[y];span={y,brush.size,-1};for(int x=0;x<brush.size;++x){const int sx=legacyBrushRound(cosine*(x-center)+sine*(y-center)+center),sy=legacyBrushRound(-sine*(x-center)+cosine*(y-center)+center);if(sx>=0&&sy>=0&&sx<brush.size&&sy<brush.size&&sy==row){span.left=std::min(span.left,x);span.right=x;}}}}
  else {const int center=brush.size/2,dx=int(std::trunc(brush.size/2.0*cosine)),dy=int(std::trunc(-brush.size/2.0*sine));auto line=selectionContinuousLine({center-dx,center-dy},{center,center});auto second=selectionContinuousLine({center,center},{center+dx,center+dy});line.insert(line.end(),second.begin(),second.end());out.spans.resize(brush.size);for(int y=0;y<brush.size;++y)out.spans[y]={y,brush.size,-1};for(auto p:line)if(p.x>=0 && p.y>=0 && p.x<brush.size && p.y<brush.size){out.spans[p.y].left=std::min(out.spans[p.y].left,p.x);out.spans[p.y].right=std::max(out.spans[p.y].right,p.x);}}
- if(cache.size()>=16)cache.erase(cache.begin());cache.push_back({brush.size,angle,brush.shape,out});return out;
+ if(cache.size()>=16)cache.erase(cache.begin());cache.push_back({brush.size,angle,brush.shape,brush.optimizedRotation,out});return out;
 }
 struct SelectionBrushStroke {
  std::unordered_set<std::size_t> visited;

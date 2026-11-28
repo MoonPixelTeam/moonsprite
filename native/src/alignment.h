@@ -1,6 +1,7 @@
 #pragma once
 #include "grid_snap.h"
 #include "timeline_model.h"
+#include "raster_color_context.h"
 #include <algorithm>
 #include <vector>
 namespace moon {
@@ -10,27 +11,28 @@ inline bool validAlignmentBounds(GridRect b){return std::isfinite(b.x)&&std::isf
 inline double alignmentThresholdForZoom(double screen,double zoom){return !std::isfinite(screen)||screen<=0||!std::isfinite(zoom)||zoom==0?0:std::max(1.,screen/std::abs(zoom));}
 // Legacy rasterContentBounds cache, using native linked-owner revisions instead of JS raster identity.
 struct AlignmentBoundsCache {
- struct Entry {std::weak_ptr<const void> owner;std::uint64_t revision;int width,height;std::optional<GridRect> local;};
+ struct Entry {std::weak_ptr<const void> owner;std::uint64_t revision;int width,height;std::optional<GridRect> local;std::string visibility;};
  std::vector<Entry> entries;
  std::uint64_t scans=0;
- bool cachedBounds(const timeline::Surface& s,const timeline::Timeline::StorageStamp& stamp,std::optional<GridRect>& out)const{const auto found=std::find_if(entries.begin(),entries.end(),[&](const Entry& e){return e.owner.lock()==stamp.owner&&stamp.owner&&e.revision==stamp.revision&&e.width==s.width&&e.height==s.height;});if(found==entries.end())return false;out=found->local;if(out){out->x+=s.offsetX;out->y+=s.offsetY;}return true;}
+ bool cachedBounds(const timeline::Surface& s,const timeline::Timeline::StorageStamp& stamp,std::optional<GridRect>& out,const RasterColorContext* colors=nullptr)const{const RasterColorContext fallback;const auto& context=colors?*colors:fallback;const auto& visibility=context.visibilityKey(s.format);const auto found=std::find_if(entries.begin(),entries.end(),[&](const Entry& e){return e.owner.lock()==stamp.owner&&stamp.owner&&e.revision==stamp.revision&&e.width==s.width&&e.height==s.height&&e.visibility==visibility;});if(found==entries.end())return false;out=found->local;if(out){out->x+=s.offsetX;out->y+=s.offsetY;}return true;}
 
- std::optional<GridRect> bounds(const timeline::Surface& s,const timeline::Timeline::StorageStamp& stamp){
+ std::optional<GridRect> bounds(const timeline::Surface& s,const timeline::Timeline::StorageStamp& stamp,const RasterColorContext* colors=nullptr){
+  const RasterColorContext fallback;const auto& context=colors?*colors:fallback;const auto& visibility=context.visibilityKey(s.format);
   entries.erase(std::remove_if(entries.begin(),entries.end(),[](const Entry& e){return e.owner.expired();}),entries.end());
-  auto found=std::find_if(entries.begin(),entries.end(),[&](const Entry& e){return e.owner.lock()==stamp.owner&&e.revision==stamp.revision&&e.width==s.width&&e.height==s.height;});
+  auto found=std::find_if(entries.begin(),entries.end(),[&](const Entry& e){return e.owner.lock()==stamp.owner&&e.revision==stamp.revision&&e.width==s.width&&e.height==s.height&&e.visibility==visibility;});
   std::optional<GridRect> local;
   if(found!=entries.end()){local=found->local;auto entry=*found;entries.erase(found);entries.push_back(entry);}
-  else {++scans;int left=s.width,top=s.height,right=-1,bottom=-1;for(int y=0;y<s.height;++y)for(int x=0;x<s.width;++x)if(s.pixels[std::size_t(y)*s.width+x]>>24){left=std::min(left,x);top=std::min(top,y);right=std::max(right,x);bottom=std::max(bottom,y);}if(right>=left)local=GridRect{double(left),double(top),double(right-left+1),double(bottom-top+1)};if(stamp.owner){if(entries.size()>=256)entries.erase(entries.begin());entries.push_back({stamp.owner,stamp.revision,s.width,s.height,local});}}
+  else {++scans;int left=s.width,top=s.height,right=-1,bottom=-1;for(int y=0;y<s.height;++y)for(int x=0;x<s.width;++x)if(context.visible(s.format,s.pixels[std::size_t(y)*s.width+x])){left=std::min(left,x);top=std::min(top,y);right=std::max(right,x);bottom=std::max(bottom,y);}if(right>=left)local=GridRect{double(left),double(top),double(right-left+1),double(bottom-top+1)};if(stamp.owner){if(entries.size()>=256)entries.erase(entries.begin());entries.push_back({stamp.owner,stamp.revision,s.width,s.height,local,visibility});}}
   if(local){local->x+=s.offsetX;local->y+=s.offsetY;}return local;
  }
 };
 // Full stored alpha bounds, including sparse pixels outside the canvas. Capture once per drag.
-inline std::vector<GridRect> alignmentLayerTargets(const timeline::Timeline& t,const std::string& frame,const std::vector<std::string>& excluded,AlignmentBoundsCache* cache=nullptr){
+inline std::vector<GridRect> alignmentLayerTargets(const timeline::Timeline& t,const std::string& frame,const std::vector<std::string>& excluded,AlignmentBoundsCache* cache=nullptr,const RasterColorContext* colors=nullptr){
  std::vector<GridRect> result;
  for(const auto& layer:t.state().layers){
   if(!timeline::isLayerEffectivelyVisible(t.state(),layer)||std::find(excluded.begin(),excluded.end(),layer.id)!=excluded.end())continue;
   const auto* cel=t.findCel(layer.id,frame);if(!cel)continue;const auto* s=t.resolveSurface(cel->id).surface;if(!s)continue;
-  AlignmentBoundsCache temporary;auto bounds=(cache?cache:&temporary)->bounds(*s,t.thumbnailStorage(cel->id));if(bounds)result.push_back(*bounds);
+  AlignmentBoundsCache temporary;auto bounds=(cache?cache:&temporary)->bounds(*s,t.thumbnailStorage(cel->id),colors);if(bounds)result.push_back(*bounds);
  }return result;
 }
 inline AlignmentResult resolveAlignment(const std::vector<GridRect>& moving,const std::vector<GridRect>& targets,GridPoint delta,double canvasWidth,double canvasHeight,GridSettings grid,bool gridEnabled,bool smartEnabled,double threshold,char lockedAxis=0){

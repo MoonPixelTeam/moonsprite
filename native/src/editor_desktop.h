@@ -1,9 +1,11 @@
+#include "editor_key_display.h"
 #pragma once
 #include "editor.h"
 #include "native_canvas_color_sampling.h"
 #include "native_extension_bridge.h"
 
 namespace moon::editor {
+bool processTemporaryColumn(Editor&,ui::Message*);
 class Desktop : public ui::Window {
 
 public:
@@ -88,7 +90,8 @@ public:
   }
 
   bool onProcessMessage(ui::Message* msg) override {
-    if(msg->fromFilter()&&desktop&&desktop->editor)desktop->editor->observeDiagnosticInput(msg);
+    if(msg->fromFilter()&&desktop&&desktop->editor&&processTemporaryColumn(*desktop->editor,msg))return true;
+    if(msg->fromFilter()&&desktop&&desktop->editor){observeKeyDisplay(*desktop->editor,msg);desktop->editor->observeDiagnosticInput(msg);}
     if(msg->fromFilter()&&desktop&&desktop->editor&&
        (msg->type()==ui::kKeyDownMessage||msg->type()==ui::kFocusLeaveMessage||msg->type()==ui::kFocusEnterMessage))
       desktop->editor->processQuickEyedropper(msg);

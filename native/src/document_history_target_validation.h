@@ -49,25 +49,25 @@ struct CelSlotViewHash {
 template<class Range> std::unordered_set<std::string_view> identitySet(const Range& records){
  std::unordered_set<std::string_view> result;result.reserve(records.size());for(const auto& record:records)result.insert(record.id);return result;
 }
-template<class Values> void validateReplacementMetadata(std::vector<const timeline::Cel*>& projected,const Values& values,const std::unordered_set<std::string_view>& layers,const std::unordered_set<std::string_view>& frames){
+template<class Values> void validateReplacementMetadata(std::vector<const timeline::Cel*>& projected,const Values& values,const std::unordered_set<std::string_view>& layers,const std::unordered_set<std::string_view>& frames,bool skipMissing=false){
  std::unordered_map<std::string_view,std::size_t> positions;positions.reserve(projected.size());for(std::size_t i=0;i<projected.size();++i)positions.emplace(projected[i]->id,i);
  // Final replacements retain the original ordered last-wins semantics. A
  // transient invalid record may be repaired by a later record for the same ID.
- for(const auto& value:values){const auto target=positions.find(value.id);if(target==positions.end())throw std::logic_error("Missing history cel");projected[target->second]=&value;}
+ for(const auto& value:values){const auto target=positions.find(value.id);if(target==positions.end()){if(skipMissing)continue;throw std::logic_error("Missing history cel");}projected[target->second]=&value;}
  std::unordered_set<std::string_view> ids;std::unordered_set<std::pair<std::string_view,std::string_view>,CelSlotViewHash> slots;ids.reserve(projected.size());slots.reserve(projected.size());
  timeline::index_detail::validateCels(projected.size(),[&](std::size_t i)->const timeline::Cel&{return *projected[i];},layers,frames,
   [&](const auto& id,std::size_t){return ids.insert(id).second;},
   [&](const auto& layer,const auto& frame,std::size_t){return slots.emplace(layer,frame).second;});
 }
-template<class Values> void validateCurrentCelTargets(const timeline::Timeline& timeline,const Values& values){
- requireCelTargets(values,[&](const auto& id){return timeline.findCelById(id)!=nullptr;});if(values.empty())return;
+template<class Values> void validateCurrentCelTargets(const timeline::Timeline& timeline,const Values& values,bool skipMissing=false){
+ if(!skipMissing)requireCelTargets(values,[&](const auto& id){return timeline.findCelById(id)!=nullptr;});if(values.empty())return;
  std::vector<const timeline::Cel*> projected;projected.reserve(timeline.state().cels.size());for(const auto& c:timeline.state().cels)projected.push_back(&c);
- validateReplacementMetadata(projected,values,identitySet(timeline.state().layers),identitySet(timeline.state().frames));
+ validateReplacementMetadata(projected,values,identitySet(timeline.state().layers),identitySet(timeline.state().frames),skipMissing);
 }
 template<class Edit> void validateProjectedCelTargets(const timeline::Timeline& timeline,const Edit& e,bool forward){
  const auto& values=forward?e.contentHistory.afterCels:e.contentHistory.beforeCels;if(values.empty())return;
  const auto layer=layerChanges(timeline,e,forward);const auto frame=history_frames::membershipChanges(timeline,e,forward);
- if(!layer.insert&&!layer.remove&&!frame.singleInsert&&!frame.singleRemove&&!frame.batchInsert&&!frame.batchRemove){validateCurrentCelTargets(timeline,values);return;}
+ if(!layer.insert&&!layer.remove&&!frame.singleInsert&&!frame.singleRemove&&!frame.batchInsert&&!frame.batchRemove){validateCurrentCelTargets(timeline,values,bool(e.snapshotHistory.beforeDimensions));return;}
  // Metadata references exist only during this check. Never copy or retain cel
  // payloads, and never return live targets across activation/structural writes.
  std::vector<const timeline::Cel*> projected;projected.reserve(timeline.state().cels.size());for(const auto& c:timeline.state().cels)projected.push_back(&c);

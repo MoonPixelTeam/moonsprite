@@ -17,7 +17,7 @@ class ScriptWindowHost final {
  script::Client& client_;const PixelFont& font_;const Skin &skin_,&icons_;
  ui::Display* display_;std::filesystem::path colorStorage_,geometryStorage_;
  std::function<std::string(const Document&)> snapshot_;
- std::function<void(Document&&)> adopt_;
+ std::function<void(Document&&)> adopt_;std::function<int()> language_=[] {return 0;};
  std::map<std::string,Window> windows_;std::deque<Request> requests_;
  ManagedWindow<ScriptReportDialog> report_;
  std::string session_;std::uint64_t revision_=0,reportRevision_=0;
@@ -50,7 +50,7 @@ class ScriptWindowHost final {
   const bool busy=client_.running()||!requests_.empty();for(auto& [id,w]:windows_){w.dialog->setBusy(busy);pumpGeometry(w);}
   if(reportRevision_!=client_.reportRevision()){clearReport();reportRevision_=client_.reportRevision();}
   if(!client_.report()&&client_.error().empty()){clearReport();return;}
-  if(!report_.dialog){report_.dialog=std::make_unique<ScriptReportDialog>(font_,skin_,icons_,client_.report(),client_.error());report_.dialog->Close.connect([this](ui::CloseEvent&){if(!closing_)reportClosed_=true;});report_.maximum={760*uiScale,680*uiScale};place(*report_.dialog,500,260);report_.geometry=std::make_unique<ModalGeometryPreferences>(geometryStorage_,"lua-script-result");report_.area=display_->bounds();setDialogBounds(report_,report_.geometry->restore(report_.dialog->bounds(),report_.area,report_.dialog->minimumDialogSize(report_.dialog->bounds().w),report_.maximum));fitHeight(report_);report_.dialog->openWindow();}pumpGeometry(report_);
+  if(!report_.dialog){report_.dialog=std::make_unique<ScriptReportDialog>(font_,skin_,icons_,client_.report(),client_.error(),language_());report_.dialog->Close.connect([this](ui::CloseEvent&){if(!closing_)reportClosed_=true;});report_.maximum={760*uiScale,680*uiScale};place(*report_.dialog,500,260);report_.geometry=std::make_unique<ModalGeometryPreferences>(geometryStorage_,"lua-script-result");report_.area=display_->bounds();setDialogBounds(report_,report_.geometry->restore(report_.dialog->bounds(),report_.area,report_.dialog->minimumDialogSize(report_.dialog->bounds().w),report_.maximum));fitHeight(report_);report_.dialog->openWindow();}pumpGeometry(report_);
  }
 public:
  std::function<void(bool,ColorEditorPopup*)> samplingChanged;
@@ -59,6 +59,7 @@ public:
  :client_(client),font_(font),skin_(skin),icons_(icons),display_(display),colorStorage_(storage),geometryStorage_(storage.parent_path()/"lua-script-geometry.json"),snapshot_(std::move(snapshot)),adopt_(std::move(adopt)){if(!display_||!snapshot_)throw std::invalid_argument("Script host needs display and real snapshot provider");}
  ~ScriptWindowHost(){clearReport();clearWindows();}
  ScriptWindowHost(const ScriptWindowHost&)=delete;ScriptWindowHost& operator=(const ScriptWindowHost&)=delete;
+ void setLanguageProvider(std::function<int()> language){language_=std::move(language);}
  void setStyleClipboardHost(script::StyleClipboardHost host){client_.setStyleClipboardHost(std::move(host));}
  void setWorkspaceHost(script::WorkspaceHost host){client_.setWorkspaceHost(std::move(host));}
  void setExportHost(script::ExportHost host){client_.setExportHost(std::move(host));}

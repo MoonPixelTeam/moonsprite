@@ -4,7 +4,7 @@
 #include <type_traits>
 namespace moon {
 DocumentSnapshot::DocumentSnapshot(const Document& d,std::string newProjectId)
- :raster_(d.timeline().state()),identity_(d.identity()),revision_(d.revision()),contentRevision_(d.contentRevision()),width_(d.width()),height_(d.height()),loop_(d.animationLoop()),projectId_(d.projectId().empty()?std::move(newProjectId):d.projectId()),layer_(d.layer().id),frame_(d.frame().id),name_(d.name()),palette_(d.palette()),symmetry_(d.symmetryCenter()),archive_(d.sourceArchive()){
+ :raster_(d.timeline().state()),identity_(d.identity()),revision_(d.revision()),contentRevision_(d.contentRevision()),width_(d.width()),height_(d.height()),loop_(d.animationLoop()),projectId_(d.projectId().empty()?std::move(newProjectId):d.projectId()),layer_(d.layer().id),frame_(d.frame().id),name_(d.name()),palette_(d.palette()),symmetry_(d.storedSymmetryCenter()),archive_(d.sourceArchive()){
   pixelFormat_=d.pixelFormat();colorMode_=d.colorMode();outline_=d.outlineSettings();panel_=d.layerPanelState();timelapse_=d.timelapseSettings();references_=d.referenceImages();canvasReferences_=d.canvasReferences();slices_=d.slices();information_=d.projectInformation();
   showPixelGrid_=d.showPixelGrid();showCustomGrid_=d.showCustomGrid();customGrid_=d.customGrid();
   for(const auto& resource:d.projectBrushes()){
@@ -13,7 +13,7 @@ DocumentSnapshot::DocumentSnapshot(const Document& d,std::string newProjectId)
   }
   for(const auto& layer:d.timeline().state().layers)layerGeometry_.emplace(layer.id,d.displayedLayerGeometry(layer.id));
 }
-bool DocumentSnapshot::matches(const Document& d)const{for(const auto& layer:d.timeline().state().layers){const auto found=layerGeometry_.find(layer.id);if(found==layerGeometry_.end()||found->second!=d.displayedLayerGeometry(layer.id))return false;}const auto center=d.symmetryCenter();return !d.active() && pixelFormat_==d.pixelFormat() && colorMode_==d.colorMode() && identity_==d.identity() && revision_==d.revision() && contentRevision_==d.contentRevision() && symmetry_.x==center.x && symmetry_.y==center.y && loop_==d.animationLoop() && showPixelGrid_==d.showPixelGrid() && showCustomGrid_==d.showCustomGrid() && customGrid_==d.customGrid() && panel_==d.layerPanelState() && raster_.matches(d.timeline().state());}
+bool DocumentSnapshot::matches(const Document& d)const{for(const auto& layer:d.timeline().state().layers){const auto found=layerGeometry_.find(layer.id);if(found==layerGeometry_.end()||found->second!=d.displayedLayerGeometry(layer.id))return false;}const auto center=d.storedSymmetryCenter();return !d.active() && pixelFormat_==d.pixelFormat() && colorMode_==d.colorMode() && identity_==d.identity() && revision_==d.revision() && contentRevision_==d.contentRevision() && symmetry_.x==center.x && symmetry_.y==center.y && loop_==d.animationLoop() && showPixelGrid_==d.showPixelGrid() && showCustomGrid_==d.showCustomGrid() && customGrid_==d.customGrid() && panel_==d.layerPanelState() && raster_.matches(d.timeline().state());}
 bool DocumentSnapshot::advance(const Document& d,std::chrono::steady_clock::time_point deadline){
   const auto progress=advanceChecked(d,deadline);
   if(progress==Progress::SourceChanged)throw std::logic_error("Document changed during snapshot");

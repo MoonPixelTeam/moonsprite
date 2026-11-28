@@ -25,3 +25,12 @@
 `psd-export-tests`、`psd-import-tests`、`recent-projects-tests` 及 `check-psd-export.cjs` 通过；来源覆盖检查568文件通过，但全量行为对齐仍未完成。正式Release已构建到唯一程序路径；人工Photoshop操作、截图和长时间使用验收尚未执行，不据此宣称文件领域或全软件迁移完成。
 
 `--timeline-gif-drop-check` 正常窗口运行返回0，覆盖既有打开／拖入和PSD导入回归。首次使用隐藏窗口启动时，系统文件选择器可见性检查失败；正常窗口复跑通过，保留该运行条件差异，不将隐藏启动结果记为通过。
+
+
+## 调整图层导出准入补充（2026-11-24）
+
+实际旧版psd.ts psdChildren/psdRasterLayer没有图层kind拒绝，将调整图层现有栅格表面写入普通层，scaledComposite保留当前调整外观，调整参数不写PSD。原生额外拒绝adjustment造成旧版可导出工程失败；现解除该类型拒绝，复用现有栅格/蒙版/合并预览编码，继续editable和frames损失提示。
+
+完整psd-export0.27秒与psd-import0.99秒通过。新增当前第二帧、100%/200%、有/无蒙版、落盘重开、普通层无调整参数、第二帧底图像素及源修订/历史/身份/像素保护。实际执行旧版encodePsd并用其ag-psd读回，确认两倍率均准入且调整参数丢失；旧版读器独立读取四份原生文件，确认图层/蒙版及蓝色调整后的合并预览。
+
+唯一正式Release构建成功，来源1178文件/快照及diff通过。复核旧版源可用许可与ag-psd MIT，沿用现有编码器和许可记录，无新依赖。无Photoshop或人工导出窗口验收，整体迁移INCOMPLETE。

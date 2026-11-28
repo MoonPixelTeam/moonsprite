@@ -4,13 +4,16 @@
 #include "raster_geometry.h"
 #include <algorithm>
 #include "editor_recovery.h"
+#include "editor_recovery_discard.h"
 #include "recovery_store.h"
+#include "recovery_retention.h"
 #include "project_manifest.h"
 #include "project_import.h"
 #include "project_encode.h"
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <windows.h>
 namespace moon {struct RasterHistoryFixture {
@@ -190,6 +193,113 @@ void storeTemporaryCrashes(const std::filesystem::path& root,const std::wstring&
 }
 
 
+void retentionCheck(const std::filesystem::path& root){
+ constexpr std::uint64_t now=1800000000000ULL,day=86400000ULL;
+ for(const auto& text:{"1700000000","1700000000000","1700000000000000","1700000000000000000"," +001700000000 "})CHECK(project::recoveryRetentionTimestamp(text)==1700000000000ULL);
+ CHECK(project::recoveryRetentionTimestamp("\xc2\xa0+1700000000\xe3\x80\x80")==1700000000000ULL);
+ CHECK(project::recoveryRetentionTimestamp("0")==0&&project::recoveryRetentionTimestamp("99999999999")==99999999999000ULL&&project::recoveryRetentionTimestamp("100000000000")==100000000000ULL);
+ CHECK(project::recoveryRetentionTimestamp("340282366920938463463374607431768211455")==UINT64_MAX);
+ for(const auto& text:{"","-1","1.5","1e3","0x10","2023-11-14","340282366920938463463374607431768211456"})CHECK(!project::recoveryRetentionTimestamp(text));
+ Document document(2,2);document.beginStroke({0,0},0xff123456);document.commitStroke();const auto bytes=project::encodeRecoveryProject(document).bytes;
+ const auto directory=root/"retention";
+ auto write=[&](const std::string& id,std::uint64_t stamp){project::writeRecoveryFiles(directory,{id,id,std::to_string(stamp)},*bytes);};
+ write("expired",now-8*day);write("recent",now-6*day);write("boundary",now-7*day);write("one-ms-old",now-7*day-1);write("future",now+day);
+ write("seconds",(now-8*day)/1000);write("micros",(now-8*day)*1000);write("nanos",(now-8*day)*1000000);
+ write("badtime",now);{std::ofstream file(directory/"badtime.json");file<<"bad JSON";}
+ auto mtime=[&](const auto& path,std::uint64_t stamp){HANDLE h=CreateFileW(path.c_str(),FILE_WRITE_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);CHECK(h!=INVALID_HANDLE_VALUE);const auto ticks=stamp*10000+116444736000000000ULL;FILETIME ft{DWORD(ticks),DWORD(ticks>>32)};const bool ok=SetFileTime(h,nullptr,nullptr,&ft)!=0;CloseHandle(h);CHECK(ok);};
+ mtime(directory/"badtime.json",now-8*day);
+ {std::ofstream file(directory/"orphan.moonsprite");file<<"preserved orphan";}mtime(directory/"orphan.moonsprite",now-100*day);
+ {std::ofstream file(directory/"unmatched.moonsprite.1.2.3.tmp");file<<"preserved unmatched temp";}
+ // A matching recent pending commit must beat the old public JSON timestamp.
+ auto pending=[&](const std::string& id,const std::string& stamp,bool temporary){
+  write(id,now-9*day);const auto json=project::encodeRecoveryRecord({id,"pending",stamp});
+  project::Bytes descriptor{'M','S','R','E','C','0','1','\n'};const auto size=std::uint64_t(bytes->size());for(int i=0;i<8;++i)descriptor.push_back(std::uint8_t(size>>(8*i)));
+  std::uint32_t crc=~0u;for(auto byte:*bytes){crc^=byte;for(int bit=0;bit<8;++bit)crc=(crc>>1)^(0xedb88320u&(0u-(crc&1u)));}crc=~crc;for(int i=0;i<4;++i)descriptor.push_back(std::uint8_t(crc>>(8*i)));descriptor.insert(descriptor.end(),json.begin(),json.end());
+  {std::ofstream file(directory/(id+".recovery-pending"),std::ios::binary);file.write(reinterpret_cast<const char*>(descriptor.data()),std::streamsize(descriptor.size()));}
+  if(temporary)std::filesystem::rename(directory/(id+".moonsprite"),directory/(id+".moonsprite.1.2.3.tmp"));
+ };
+ pending("pending-recent",std::to_string(now),true);pending("pending-expired",std::to_string(now-8*day),true);
+ pending("pending-invalid","invalid",true);mtime(directory/"pending-invalid.moonsprite.1.2.3.tmp",now);mtime(directory/"pending-invalid.json",now-10*day);
+ const auto rows=project::listRetainedRecoveryRecords(directory,7,now);
+ for(const auto id:{"expired","one-ms-old","seconds","micros","nanos","badtime","pending-expired"})CHECK(!std::filesystem::exists(directory/(std::string(id)+".json"))&&!std::filesystem::exists(directory/(std::string(id)+".moonsprite")));
+ for(const auto id:{"recent","boundary","future","pending-recent","pending-invalid","orphan"})CHECK(std::any_of(rows.begin(),rows.end(),[&](const auto& row){return row.id==id;}));
+ CHECK(std::filesystem::exists(directory/"pending-recent.moonsprite.1.2.3.tmp")&&!std::filesystem::exists(directory/"pending-expired.moonsprite.1.2.3.tmp")&&std::filesystem::exists(directory/"unmatched.moonsprite.1.2.3.tmp"));
+ // Real deletion refusal must preserve both files and be explicitly retryable.
+ for(const bool readOnly:{false,true}){
+  const auto lockedDir=root/(readOnly?"retention-readonly":"retention-locked");project::writeRecoveryFiles(lockedDir,{"locked","Locked",std::to_string(now-8*day)},*bytes);
+  const auto meta=lockedDir/"locked.json";HANDLE h=INVALID_HANDLE_VALUE;const auto attributes=GetFileAttributesW(meta.c_str());
+  if(readOnly)CHECK(SetFileAttributesW(meta.c_str(),attributes|FILE_ATTRIBUTE_READONLY));else {h=CreateFileW(meta.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);CHECK(h!=INVALID_HANDLE_VALUE);}
+  bool rejected=false;try{project::listRetainedRecoveryRecords(lockedDir,7,now);}catch(const std::exception&){rejected=true;}
+  CHECK(rejected&&std::filesystem::exists(meta)&&std::filesystem::file_size(lockedDir/"locked.moonsprite")==bytes->size());
+  if(readOnly)CHECK(SetFileAttributesW(meta.c_str(),attributes));else CloseHandle(h);
+  CHECK(project::listRetainedRecoveryRecords(lockedDir,7,now).empty());
+ }
+ write("clamp-one",now-2*day);project::listRetainedRecoveryRecords(directory,0,now);CHECK(!std::filesystem::exists(directory/"clamp-one.json"));
+ write("clamp-max",now-365*day);project::listRetainedRecoveryRecords(directory,999,now);CHECK(std::filesystem::exists(directory/"clamp-max.json"));
+}
+void discardDispatchCheck(const std::filesystem::path& root){
+ for(int failure=0;failure<4;++failure){
+  const auto directory=root/("discard-dispatch-"+std::to_string(failure));
+  Document document(3,2);document.beginStroke({1,1},0xff123456);document.commitStroke();
+  const auto encoded=project::encodeRecoveryProject(document);
+  project::writeRecoveryFiles(directory,{"discard","Previous draft","1"},*encoded.bytes);
+  editor::RecoverySession first,second,foreign;
+  first.ownedId=first.originId=second.ownedId=second.originId="discard";foreign.ownedId="other";
+  first.discardedRevision=second.discardedRevision=std::make_pair(document.identity(),document.revision());
+  std::promise<void> one,two,other;first.worker=one.get_future();second.worker=two.get_future();foreign.worker=other.get_future();
+  first.queue.request({"discard","",1,1,true,true});first.ticket=first.queue.next();first.snapshot.emplace(document);
+  std::future<void> discard;
+  auto reject=[&](std::function<void()>)->std::future<void>{if(failure==0)throw std::bad_alloc();if(failure==1)throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));if(failure==2)return {};throw 7;};
+  const auto result=editor::dispatchRecoveryDiscard({&first,&second,&foreign,&first},directory,"discard",discard,reject);
+  CHECK(!result.error.empty()&&!discard.valid()&&first.worker.valid()&&second.worker.valid()&&foreign.worker.valid());
+  CHECK(first.worker.wait_for(std::chrono::milliseconds(0))==std::future_status::timeout&&second.worker.wait_for(std::chrono::milliseconds(0))==std::future_status::timeout);
+  CHECK(first.suppressed&&second.suppressed&&!foreign.suppressed&&!first.ticket&&!first.snapshot&&!first.queue.busy());
+  CHECK(!first.discardedRevision&&!second.discardedRevision);
+  CHECK(first.originId=="discard"&&second.originId=="discard"&&project::listRecoveryRecords(directory).size()==1);
+  // Actual retry must wait for both predecessors, including a failed writer.
+  CHECK(editor::dispatchRecoveryDiscard({&first,&second,&foreign},directory,"discard",discard).error.empty());
+  CHECK(discard.valid()&&!first.worker.valid()&&!second.worker.valid()&&foreign.worker.valid());
+  one.set_exception(std::make_exception_ptr(std::runtime_error("previous save failed")));
+  CHECK(discard.wait_for(std::chrono::milliseconds(10))==std::future_status::timeout&&std::filesystem::exists(directory/"discard.moonsprite"));
+  two.set_value();discard.get();other.set_value();foreign.worker.get();
+  CHECK(project::listRecoveryRecords(directory).empty()&&document.dirty()&&document.pixels()[4]==0xff123456&&document.historyPosition()==1);
+ }
+}
+void autosaveDispatchCheck(const std::filesystem::path& root){
+ for(int failure=0;failure<3;++failure){
+  const auto directory=root/("autosave-dispatch-"+std::to_string(failure));
+  Document document(3,2);document.beginStroke({1,1},0xff123456);document.commitStroke();
+  editor::RecoverySession session;session.ownedIdentity=document.identity();session.ownedId=session.originId="dispatch-autosave";
+  project::writeRecoveryFiles(directory,{session.ownedId,"previous recovery","1"},*project::encodeRecoveryProject(document).bytes);
+  const auto payload=directory/"dispatch-autosave.moonsprite",metadata=directory/"dispatch-autosave.json";
+  auto read=[](const auto& path){std::ifstream file(path,std::ios::binary);return project::Bytes(std::istreambuf_iterator<char>(file),{});};
+  const auto previous=read(payload),previousMetadata=read(metadata);
+  document.beginStroke({2,0},0xffabcdef);document.commitStroke();
+  const auto pixels=document.pixels();const auto identity=document.identity(),revision=document.revision(),content=document.contentRevision(),history=document.historyPosition();
+  const recovery::Target target{session.ownedId,"",revision,content,true,true};
+  recovery::Preferences preferences;int attempts=0;
+  auto reject=[&](std::function<void()>)->std::future<void>{++attempts;if(failure==0)throw std::bad_alloc();if(failure==1)throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));return {};};
+  editor::RecoverySession::Result rejected;bool escaped=false;
+  try{rejected=session.tick(document,preferences,directory,true,reject);}catch(const std::exception&){escaped=true;}
+  CHECK(!escaped&&attempts==1&&!rejected.error.empty()&&!rejected.cleanupFailure);
+  CHECK(!session.worker.valid()&&!session.ticket&&!session.snapshot&&!session.queue.busy()&&!session.queue.hasSavedRevision(target));
+  CHECK(session.ownedId==target.id&&session.originId==target.id&&read(payload)==previous&&read(metadata)==previousMetadata);
+  CHECK(document.pixels()==pixels&&document.identity()==identity&&document.revision()==revision&&document.contentRevision()==content&&document.historyPosition()==history&&document.dirty());
+  // No immediate automatic retry: the next normal tick waits for the interval.
+  CHECK(session.tick(document,preferences,directory,false,reject).error.empty()&&attempts==1&&!session.worker.valid()&&!session.ticket);
+  // An explicit retry uses the production worker, encoder and disk commit.
+  const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+  do{
+   CHECK(session.tick(document,preferences,directory,true).error.empty());
+   if(session.worker.valid())session.worker.wait();
+   CHECK(std::chrono::steady_clock::now()<deadline);
+  }while(session.worker.valid()||session.ticket||session.snapshot);
+  CHECK(session.queue.hasSavedRevision(target));
+  const auto reopened=project::prepareEditableImport(project::readProjectManifest(std::make_shared<const project::Bytes>(read(payload))));
+  CHECK(reopened.timeline.cels.front().surface->pixels==pixels&&document.historyPosition()==history&&document.dirty());
+  CHECK(project::listRecoveryRecords(directory).size()==1&&session.ownedId==target.id);
+ }
+}
 void cleanupDispatchCheck(const std::filesystem::path& root){
  recovery::Preferences disabled;disabled.enabled=false;
  for(int failure=0;failure<2;++failure){
@@ -259,11 +369,31 @@ void savedCleanupCheck(const std::filesystem::path& root){
   session.scheduleSavedCleanup(root,clean.identity());CHECK(!session.cleanupError);session.worker.wait();
   auto retried=session.tick(clean,disabled,root,false);CHECK(retried.error.empty()&&!session.cleanupError&&session.ownedId.empty()&&session.originId.empty()&&!std::filesystem::exists(payload));
 }
+void discardFailureCheck(const std::filesystem::path& root){
+ const auto directory=root/"discard-failures";Document document(3,2);document.beginStroke({1,1},0xff123456);document.commitStroke();const auto bytes=project::encodeRecoveryProject(document);
+ auto read=[](const auto& path){std::ifstream in(path,std::ios::binary);return project::Bytes(std::istreambuf_iterator<char>(in),{});};
+ for(const auto suffix:{".moonsprite",".json"})for(const bool readOnly:{false,true}){
+  project::writeRecoveryFiles(directory,{"draft","Recoverable draft","1"},*bytes.bytes);const auto payload=directory/"draft.moonsprite",metadata=directory/"draft.json",blocked=directory/(std::string("draft")+suffix);const auto original=read(payload),sidecar=read(metadata);
+  struct Protection {std::filesystem::path path;DWORD attributes=INVALID_FILE_ATTRIBUTES;HANDLE handle=INVALID_HANDLE_VALUE;~Protection(){if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);if(attributes!=INVALID_FILE_ATTRIBUTES)SetFileAttributesW(path.c_str(),attributes);}} protection;protection.path=blocked;
+  if(readOnly){protection.attributes=GetFileAttributesW(blocked.c_str());CHECK(protection.attributes!=INVALID_FILE_ATTRIBUTES&&SetFileAttributesW(blocked.c_str(),protection.attributes|FILE_ATTRIBUTE_READONLY));}
+  else {protection.handle=CreateFileW(blocked.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);CHECK(protection.handle!=INVALID_HANDLE_VALUE);}
+  bool failed=false;try{project::removeOwnedRecovery(directory,"draft");}catch(const std::exception& e){failed=std::string(e.what()).find("Windows")!=std::string::npos;}CHECK(failed&&read(payload)==original&&read(metadata)==sidecar);const auto rows=project::listRecoveryRecords(directory);CHECK(rows.size()==1&&rows.front().id=="draft");CHECK(project::prepareEditableImport(project::readProjectManifest(std::make_shared<const project::Bytes>(read(payload)))).width==3);
+  if(protection.handle!=INVALID_HANDLE_VALUE){CloseHandle(protection.handle);protection.handle=INVALID_HANDLE_VALUE;}if(protection.attributes!=INVALID_FILE_ATTRIBUTES){CHECK(SetFileAttributesW(blocked.c_str(),protection.attributes));protection.attributes=INVALID_FILE_ATTRIBUTES;}
+  project::removeOwnedRecovery(directory,"draft");project::removeOwnedRecovery(directory,"draft");CHECK(project::listRecoveryRecords(directory).empty()&&!std::filesystem::exists(payload)&&!std::filesystem::exists(metadata));
+ }
+}
 int wmain(int argc,wchar_t** argv){try{
  const auto childResult=storeChild(argc,argv);if(childResult>=0)return childResult;
- if(argc!=2&&!(argc==3&&std::wstring(argv[2])==L"--saved-cleanup-only"))throw std::runtime_error("Owned fixture directory required");
+ if(argc!=2&&!(argc==3&&(std::wstring(argv[2])==L"--saved-cleanup-only"||std::wstring(argv[2])==L"--autosave-dispatch-only"||std::wstring(argv[2])==L"--discard-dispatch-only"||std::wstring(argv[2])==L"--retention-only")))throw std::runtime_error("Owned fixture directory required");
  const std::filesystem::path root=std::filesystem::path(argv[1])/("run-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));std::filesystem::create_directories(root);
+ if(argc==3&&std::wstring(argv[2])==L"--retention-only"){retentionCheck(root);std::cout<<"Recovery retention units, exact expiry, pending protection and real refusal/retry passed\n";return 0;}
+ if(argc==3&&std::wstring(argv[2])==L"--discard-dispatch-only"){discardDispatchCheck(root);std::cout<<"Discard rejection ownership, predecessor order and real retry passed\n";return 0;}
+ if(argc==3&&std::wstring(argv[2])==L"--autosave-dispatch-only"){autosaveDispatchCheck(root);std::cout<<"Autosave dispatch rejection, state release, previous recovery preservation and real retry passed\n";return 0;}
  if(argc==3){cleanupDispatchCheck(root);cleanupPredecessorFailureCheck(root);savedCleanupCheck(root);std::cout<<"Saved recovery cleanup identity, persistent failure acknowledgement and retry passed\n";return 0;}
+ retentionCheck(root);
+ discardDispatchCheck(root);
+ autosaveDispatchCheck(root);
+ discardFailureCheck(root);
  storeProcesses(root,std::filesystem::absolute(argv[0]).wstring());
  storeCommitFailures(root);
  storeCrashes(root,std::filesystem::absolute(argv[0]).wstring());
@@ -338,6 +468,20 @@ int wmain(int argc,wchar_t** argv){try{
  std::filesystem::remove(orphans/"interrupted.json");project::removeOwnedRecovery(orphans,"interrupted");
  project::removeOwnedRecovery(orphans,"missing");CHECK(!std::filesystem::exists(orphans/"missing.moonsprite")&&project::listRecoveryRecords(orphans).size()==5);
  project::writeRecoveryFiles(orphans,{"corrupt","repaired by autosave","1900000000000"},*archive.bytes);const auto repaired=project::listRecoveryRecords(orphans);CHECK(repaired.size()==5&&std::any_of(repaired.begin(),repaired.end(),[](const auto& r){return r.id=="corrupt"&&r.name=="repaired by autosave";}));
+ // A cancelled application exit retains discarded sessions. New pixel and
+ // metadata edits must regain recovery, while unchanged sessions stay suppressed.
+ for(bool metadata:{false,true}){
+  Document resumed(4,2);resumed.beginStroke({0,0},0xff123456);resumed.commitStroke();editor::RecoverySession session;
+  session.ownedId=metadata?"exit-resume-metadata":"exit-resume-pixels";session.ownedIdentity=resumed.identity();
+  session.suppressed=true;session.discardedRevision=std::make_pair(resumed.identity(),resumed.revision());
+  settle(session,resumed);CHECK(session.suppressed&&!session.worker.valid()&&!std::filesystem::exists(root/(session.ownedId+".moonsprite")));
+  if(metadata)resumed.setSymmetryCenter({3,.5});else{resumed.beginStroke({1,0},0xffabcdef);resumed.commitStroke();}
+  settle(session,resumed);CHECK(!session.suppressed&&!session.discardedRevision&&std::filesystem::exists(root/(session.ownedId+".moonsprite")));
+  const auto output=read((session.ownedId+".moonsprite").c_str());
+  CHECK(output.timeline.cels[0].surface->pixels==resumed.pixels());
+  if(metadata)CHECK(output.symmetryCenter&&output.symmetryCenter->first==3&&output.symmetryCenter->second==.5);
+  project::removeOwnedRecovery(root,session.ownedId);
+ }
  // Metadata-only symmetry commits must invalidate the recovery dedup baseline.
  {Document symmetry(4,2);symmetry.setImportedSymmetryCenter({1.25,-2.75});symmetry.beginStroke({0,0},0xff123456);symmetry.commitStroke();editor::RecoverySession session;session.ownedId="symmetry-metadata";session.ownedIdentity=symmetry.identity();settle(session,symmetry);
   auto before=read("symmetry-metadata.moonsprite");CHECK(before.symmetryCenter&&before.symmetryCenter->first==1.25&&before.symmetryCenter->second==-2.75);

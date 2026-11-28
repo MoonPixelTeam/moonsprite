@@ -22,6 +22,21 @@ static std::optional<ColorOverlayStyle> style(const std::string& effect){
 }
 static AttachedMask mask(std::string id){AttachedMask m;m.id=std::move(id);m.surface={2,2,1,1,{},{},{0xff000000,0xff808080,0xffffffff,0}};return m;}
 namespace moon {struct RasterHistoryFixture {
+ static void mixedFillFormat(){
+  for(bool indexedDocument:{false,true})for(bool indexedSurface:{false,true}){
+   auto d=Document::withBuiltinPalette(4,2,U"Mixed fill",indexedSurface?color_mode::Mode::Indexed:color_mode::Mode::Rgba);d.colorMode_=indexedDocument?color_mode::Mode::Indexed:color_mode::Mode::Rgba;
+   const auto format=d.activeSurface().format;CHECK(d.fillSelectionOrCanvas(0xffffffff));CHECK(d.canvasPixels()==std::vector<Pixel>(8,indexedSurface?1u:0xffffffffu)&&d.activeSurface().format==format);d.undo();CHECK(d.canvasPixels()==std::vector<Pixel>(8,0));d.redo();CHECK(d.canvasPixels()==std::vector<Pixel>(8,indexedSurface?1u:0xffffffffu));
+   const auto first=d.layer().id;d.addLayer();const auto second=d.layer().id;d.timelineSelection_.layers={first,second};const auto history=d.historyPosition();CHECK(d.fillSelectionOrCanvas(0xffeae0d9)&&d.historyPosition()==history+1);
+   for(const auto& cel:d.timeline_.state().cels){const auto& surface=*cel.surface;CHECK(surface.pixels==std::vector<Pixel>(8,surface.format==RasterFormat::Indexed?2u:0xffeae0d9u));}
+   d.undo();const auto* original=d.timeline_.resolveSurface(d.timeline_.findCel(first,d.frame().id)->id).surface;const auto* added=d.timeline_.resolveSurface(d.timeline_.findCel(second,d.frame().id)->id).surface;CHECK(original->pixels==std::vector<Pixel>(8,indexedSurface?1u:0xffffffffu));for(int y=0;y<2;++y)for(int x=0;x<4;++x)CHECK(raster::readWorld(*added,x,y)==0);d.redo();
+  }
+ }
+ static void toolVisibleColor(){
+  auto d=Document::withBuiltinPalette(4,1,U"Hit",color_mode::Mode::Indexed);d.palette_.entries={{0,U"zero",0xffffffff},{1,U"dark",0x80000000},{2,U"clear",0}};d.palette_.slots={0,1,2};
+  auto state=d.timeline_.state();auto& surface=*state.cels.front().surface;surface.pixels={0,1,2,99};auto m=mask("hit-mask");m.surface={1,1,1,0,{},{},{0xff808080}};state.masks.push_back({state.layers.front().id,state.frames.front().id,false,m});d.timeline_=timeline::Timeline(std::move(state));
+  const RasterColorContext colors(d.palette_.entries,d.palette_.order(),d.colorMode_);const auto& source=d.activeSurface();
+  CHECK(layerToolColorAt(d,d.layer(),source,0,0,colors)==0xffffffff);CHECK(layerToolColorAt(d,d.layer(),source,1,0,colors)==0x40000000);CHECK(layerToolColorAt(d,d.layer(),source,2,0,colors)==0);CHECK(layerToolColorAt(d,d.layer(),source,3,0,colors)==0);CHECK(layerToolColorAt(d,d.layer(),source,-1,0,colors)==0);
+ }
  static void celDeleteFormats(){
   for(bool indexed:{false,true})for(bool runtimeShared:{false,true})for(int scope=0;scope<3;++scope){
    Document d(4,3);d.colorMode_=indexed?color_mode::Mode::Indexed:color_mode::Mode::Rgba;
@@ -208,7 +223,7 @@ namespace moon {struct RasterHistoryFixture {
   CHECK(isolated==std::vector<Pixel>({0xff000000}));
  }
 };}
-int main(int argc,char** argv){try{RasterHistoryFixture::celDeleteFormats();RasterHistoryFixture::newFrameLayerFormat();RasterHistoryFixture::duplicateAbsentCelFormat();RasterHistoryFixture::newLayerColorModes();RasterHistoryFixture::indexedBackgroundCreation();RasterHistoryFixture::indexedBackgroundResize();RasterHistoryFixture::wandReference();RasterHistoryFixture::mixedAntiAlias();RasterHistoryFixture::indexedStyleSplit();RasterHistoryFixture::layerPasteFrameInheritance();RasterHistoryFixture::imagePasteColorModes();RasterHistoryFixture::wholeLayerColorClipboard();
+int main(int argc,char** argv){try{RasterHistoryFixture::mixedFillFormat();RasterHistoryFixture::toolVisibleColor();RasterHistoryFixture::celDeleteFormats();RasterHistoryFixture::newFrameLayerFormat();RasterHistoryFixture::duplicateAbsentCelFormat();RasterHistoryFixture::newLayerColorModes();RasterHistoryFixture::indexedBackgroundCreation();RasterHistoryFixture::indexedBackgroundResize();RasterHistoryFixture::wandReference();RasterHistoryFixture::mixedAntiAlias();RasterHistoryFixture::indexedStyleSplit();RasterHistoryFixture::layerPasteFrameInheritance();RasterHistoryFixture::imagePasteColorModes();RasterHistoryFixture::wholeLayerColorClipboard();
  CHECK(argc==2);std::ifstream in(argv[1]);CHECK(in.good());int count=0;in>>count;CHECK(count>=53);
  for(int n=0;n<count;++n){std::string name,groupStyle;int layerCount,group,groupMask,onion,link,paletteCount;in>>name>>layerCount>>group>>groupMask>>groupStyle>>onion>>link>>paletteCount;
   std::vector<Entry> palette(paletteCount);for(auto& e:palette)in>>e.id>>e.color;int orderCount;in>>orderCount;std::vector<int> order(orderCount);for(auto& id:order)in>>id;RasterColorContext colors(palette,order,color_mode::Mode::Indexed);
@@ -234,6 +249,6 @@ int main(int argc,char** argv){try{RasterHistoryFixture::celDeleteFormats();Rast
  // preview words already contain RGBA and must never be looked up as IDs.
  {State s;s.layers={{"l",U"L"}};s.frames={{"a",100},{"b",100}};Cel c;c.id="owner";c.layerId="l";c.frameId="a";c.surface=Surface{1,1,0,0,{},{},{7},RasterFormat::Indexed};s.cels.push_back(c);c.id="linked";c.frameId="b";c.surface.reset();c.linkedCelId="owner";s.cels.push_back(c);Timeline t(s);const std::vector<Entry> first{{0,0xff123456},{7,0xff0000ff}},second{{0,0xff123456},{7,0xff00ff00}};RasterColorContext a(first,{7},color_mode::Mode::Indexed),b(second,{7},color_mode::Mode::Indexed);auto render=[&](const RasterColorContext& colors,const std::vector<Pixel>* preview=nullptr){return compositeNormalRegion(t,"b",{0,0,2,1},"l",preview,1,0,0,true,{},{},nullptr,nullptr,&colors);};CHECK(render(a)==std::vector<Pixel>({0xff0000ff,0}));CHECK(render(b)==std::vector<Pixel>({0xff00ff00,0}));const std::vector<Pixel> preview{0xffabcdef};CHECK(render(a,&preview)==std::vector<Pixel>({0xffabcdef,0}));CHECK(t.resolveSurface("linked").surface->pixels[0]==7);}
  // The new low-level format cannot bypass the existing production edit gate.
- {State s;s.layers={{"l",U"L"}};s.frames={{"f",100}};Cel c;c.id="c";c.layerId="l";c.frameId="f";c.surface=Surface{1,1,0,0,{},{},{7},RasterFormat::Indexed};s.cels.push_back(c);bool rejected=false;try{auto d=Document::fromImported(1,1,s,PaletteState{},"id",U"indexed",std::make_shared<const std::vector<std::uint8_t>>(1));}catch(const std::invalid_argument&){rejected=true;}CHECK(rejected);}
+ {State s;s.layers={{"l",U"L"}};s.frames={{"f",100}};Cel c;c.id="c";c.layerId="l";c.frameId="f";c.surface=Surface{1,1,0,0,{},{},{7},RasterFormat::Indexed};s.cels.push_back(c);auto d=Document::fromImported(1,1,s,PaletteState{},"id",U"indexed",std::make_shared<const std::vector<std::uint8_t>>(1));CHECK(d.cel().surface->format==RasterFormat::Indexed&&d.pixels()[0]==7);}
  CHECK(in.good());std::cout<<count<<" actual legacy composites, "<<scans<<" content cases, indexed sharing/snapshot/mask boundaries passed\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -13,9 +13,27 @@ SheetMetrics spriteSheetMetrics(int n,int w,int h,const SpriteSheetOptions& o){
  const int height=o.constraint==SheetConstraint::FixedHeight?std::max(h,o.fixedHeight):0;const int rows=height?std::max(1,height/h):o.constraint==SheetConstraint::FixedRows?std::max(1,o.fixedRows):n;const int columns=int((std::int64_t(n)+rows-1)/rows);return {columns,rows,product(w,columns),height?height:product(h,rows)};
 }
 static StaticImageExport buildSingleSpriteSheet(const Document& d,const SpriteSheetOptions& o){
- if(d.active())throw std::runtime_error("Commit or cancel active operation before exporting");auto state=d.timeline().state();CompositeRegion area{0,0,d.width(),d.height()};if(o.selection){if(!d.selection())throw std::runtime_error("Sprite sheet selection missing");auto& s=*d.selection();area={s.x,s.y,s.width,s.height};}
+ if(d.active())throw std::runtime_error("Commit or cancel active operation before exporting");auto state=d.timeline().state();CompositeRegion area{0,0,d.width(),d.height()};if(o.selection&&d.selection()){auto& s=*d.selection();area={s.x,s.y,s.width,s.height};}
  if(area.x<0||area.y<0||area.width<1||area.height<1||std::int64_t(area.x)+area.width>d.width()||std::int64_t(area.y)+area.height>d.height())throw std::runtime_error("Invalid sprite sheet area");
- if(o.layerScope!="visible"){auto ids=o.selectedLayerIds;if(o.layerScope=="all"){ids.clear();for(const auto& l:state.layers)ids.push_back(l.id);}else if(o.layerScope=="selected"&&ids.empty())ids={d.layer().id};else if(o.layerScope!="selected")throw std::runtime_error("Unknown sheet layer scope");for(auto& l:state.layers)l.visible=std::find(ids.begin(),ids.end(),l.id)!=ids.end();}
+ if(o.layerScope!="visible"){
+  auto ids=o.selectedLayerIds;
+  if(o.layerScope=="all"){ids.clear();for(const auto& layer:state.layers)ids.push_back(layer.id);}
+  else if(o.layerScope=="selected"&&ids.empty())ids={d.layer().id};
+  else if(o.layerScope!="selected")throw std::runtime_error("Unknown sheet layer scope");
+  const auto included=[&](const std::string& id){return std::find(ids.begin(),ids.end(),id)!=ids.end();};
+  const bool all=std::all_of(state.layers.begin(),state.layers.end(),[&](const auto& layer){return included(layer.id);});
+  std::vector<std::string> groups;
+  for(auto& layer:state.layers){
+   layer.visible=included(layer.id);if(!all)layer.clippingMask=false;
+   auto group=layer.visible?layer.groupId:std::nullopt;
+   while(group&&std::find(groups.begin(),groups.end(),*group)==groups.end()){
+    groups.push_back(*group);const auto parent=std::find_if(state.groups.begin(),state.groups.end(),[&](const auto& value){return value.id==*group;});
+    group=parent==state.groups.end()?std::nullopt:parent->parentGroupId;
+   }
+  }
+  for(auto& group:state.groups){group.visible=std::find(groups.begin(),groups.end(),group.id)!=groups.end();if(!all)group.clippingMask=false;}
+ }
+
  if(!o.sliceId.empty()){if(o.selection)throw std::invalid_argument("Slice and pixel selection sheet sources are exclusive");const auto it=std::find_if(d.slices().begin(),d.slices().end(),[&](const auto& s){return s.id==o.sliceId;});if(it==d.slices().end())throw std::invalid_argument("Sprite sheet slice source unavailable");const auto r=clampSliceRect(it->rect,d.width(),d.height());area={r.x,r.y,r.width,r.height};}
  timeline::Timeline timeline(std::move(state));std::vector<std::string> frames;const auto& source=d.timeline().state();
  if(o.frameScope.rfind("loop:",0)==0){const auto id=o.frameScope.substr(5);auto it=std::find_if(source.loopSections.begin(),source.loopSections.end(),[&](const auto& l){return l.id==id;});if(it==source.loopSections.end())throw std::runtime_error("Sprite sheet loop missing");auto range=timeline::loopRange(source,*it);if(range.start<0)throw std::runtime_error("Invalid sprite sheet loop");for(int i=range.start;i<=range.end;++i)frames.push_back(source.frames[i].id);if(it->direction=="reverse")std::reverse(frames.begin(),frames.end());}
@@ -23,7 +41,7 @@ static StaticImageExport buildSingleSpriteSheet(const Document& d,const SpriteSh
  else if(o.frameScope=="all")for(const auto& f:source.frames)frames.push_back(f.id);else throw std::runtime_error("Unknown sheet frame scope");
  const RasterColorContext colors(d.palette().entries,d.palette().order(),d.colorMode(),d.pixelFormat());
  std::vector<std::vector<Pixel>> items;std::unordered_map<std::uint32_t,std::vector<std::size_t>> buckets;
- for(const auto& f:frames){auto pixels=compositeNormalRegion(timeline,f,area,{},nullptr,0,0,0,false,{},{},nullptr,nullptr,&colors);if(o.selection)for(int y=0;y<area.height;++y)for(int x=0;x<area.width;++x)if(!selectionContains(d.selection(),area.x+x,area.y+y))pixels[std::size_t(y)*area.width+x]&=0xffffff;
+ for(const auto& f:frames){auto pixels=compositeNormalRegion(timeline,f,area,{},nullptr,0,0,0,false,{},{},nullptr,nullptr,&colors);if(o.selection&&d.selection())for(int y=0;y<area.height;++y)for(int x=0;x<area.width;++x)if(!selectionContains(d.selection(),area.x+x,area.y+y))pixels[std::size_t(y)*area.width+x]&=0xffffff;
   if(o.ignoreEmpty&&std::none_of(pixels.begin(),pixels.end(),[](Pixel p){return p>>24;}))continue;
   auto hash=hashPixels(pixels);auto& matches=buckets[hash];if(o.mergeDuplicates&&std::any_of(matches.begin(),matches.end(),[&](std::size_t i){return items[i]==pixels;}))continue;matches.push_back(items.size());items.push_back(std::move(pixels));
  }
@@ -39,7 +57,7 @@ StaticImageExport buildSpriteSheetImage(const Document& d,const SpriteSheetOptio
  std::vector<SpriteSheetOptions> layers;
  if(options.splitLayers){
   for(const auto& layer:d.timeline().state().layers){
-   bool include=options.layerScope=="all" || (options.layerScope=="visible"&&layer.visible);
+   bool include=options.layerScope=="all" || (options.layerScope=="visible"&&d.layerEffectivelyVisible(layer));
    if(options.layerScope=="selected")include=options.selectedLayerIds.empty()?layer.id==d.layer().id:std::find(options.selectedLayerIds.begin(),options.selectedLayerIds.end(),layer.id)!=options.selectedLayerIds.end();
    if(include){auto target=options;target.layerScope="selected";target.selectedLayerIds={layer.id};layers.push_back(std::move(target));}
   }

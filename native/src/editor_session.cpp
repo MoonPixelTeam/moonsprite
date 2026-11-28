@@ -1,9 +1,15 @@
+#include "editor_device_tools.h"
+#include "editor_touch.h"
 #include "editor.h"
+#include "modifier_brush_preview.h"
+#include "native_window_state.h"
+#include "native_progress_motion.h"
 #include "native_extension_bridge.h"
 #include "editor_canvas_references.h"
 #include "native_canvas_color_sampling.h"
 #include "selection_pattern_brush.h"
 #include "recovery_store.h"
+#include "recovery_retention.h"
 #include "project_import.h"
 #include "project_zip_writer.h"
 #include "project_file.h"
@@ -20,6 +26,7 @@
 #include "ui_frame_capture.h"
 #include "free_tile_instances_panel.h"
 #include "extension_install_dialog.h"
+#include "native_preferences_language.h"
 #include "lua_script_service.h"
 #include "image_save.h"
 #include "document_save_policy.h"
@@ -27,6 +34,8 @@
 #include "captured_save.h"
 #include "image_file_signature.h"
 #include "save_format_dialog.h"
+#include "save_as_dialog.h"
+#include "ui/fit_bounds.h"
 #include "timelapse_session.h"
 #include "project_restore_report.h"
 #include "runtime_diagnostics.h"
@@ -34,8 +43,12 @@
 #include "ui/property.h"
 #include "floating_panel_geometry.h"
 #include "floating_column_surface.h"
+#include "native_ui_motion_widgets.h"
+#include "native_ui_motion_layers.h"
+#include "native_column_clip.h"
 
 namespace moon::editor {
+void closeTemporaryColumn(Editor&);
 namespace {
 struct PaneHeaderDrag final:ui::Property {
  std::string document;gfx::Point start,last;bool moved=false;int direction=0;
@@ -47,6 +60,42 @@ struct PaneHeaderDrag final:ui::Property {
  std::optional<std::vector<workspace::panes::DockTarget>> captured;
  explicit PaneHeaderDrag(const char* name="moonsprite.pane-header-drag"):ui::Property(name){}
 };
+// document-pane-dock-preview.ts keeps the pane footprint fixed. CSS grows an
+// inner content grid and separately scales the fixed overlay about its center.
+// Publish both rectangles once per UI tick; paint/hit/scrollbar queries only read.
+struct PaneDockMotion final:ui::Property {
+ static constexpr const char* key="moonsprite.pane-dock-motion";
+ std::string target;workspace::panes::Direction direction=workspace::panes::Direction::Left;
+ gfx::Rect source,content,gridBand,band,fullBand;bool readingRaw=false;
+ PaneDockMotion():ui::Property(key){}
+ gfx::Rect apply(const std::string& id,gfx::Rect raw)const{return !readingRaw&&id==target&&raw==source?content:raw;}
+ void publish(double grid,double overlay){
+  using workspace::panes::Direction;
+  content=source;
+  const bool horizontal=direction==Direction::Left||direction==Direction::Right;
+  const int span=horizontal?source.w:source.h;
+  const int full=int(std::round(workspace::panes::previewBand(double(span)/uiScale)*uiScale));
+  const int inset=std::clamp(int(std::round(full*grid)),0,std::max(0,span-1));
+  const int shown=std::clamp(int(std::round(full*overlay)),0,full);
+  band=source;gridBand=source;
+  if(horizontal){
+   content.w-=inset;if(direction==Direction::Left)content.x+=inset;
+   gridBand.w=inset;if(direction==Direction::Right)gridBand.x=content.x2();
+   fullBand=source;fullBand.w=full;if(direction==Direction::Right)fullBand.x=source.x2()-full;
+   band.x=(direction==Direction::Left?source.x:source.x2()-full)+(full-shown)/2;band.w=shown;
+  }else{
+   content.h-=inset;if(direction==Direction::Top)content.y+=inset;
+   gridBand.h=inset;if(direction==Direction::Bottom)gridBand.y=content.y2();
+   fullBand=source;fullBand.h=full;if(direction==Direction::Bottom)fullBand.y=source.y2()-full;
+   band.y=(direction==Direction::Top?source.y:source.y2()-full)+(full-shown)/2;band.h=shown;
+  }
+ }
+};
+void paintDockBand(ui::Graphics& g,const Skin& skin,gfx::Rect band){
+ if(band.isEmpty())return;
+ g.fillRect(skin["border"],band);band.shrink(uiScale);
+ if(!band.isEmpty()){g.fillRect(skin["panel"],band);band.shrink(uiScale);if(!band.isEmpty())g.fillRect(skin["button"],band);}
+}
 gfx::Rect floatingPaneFrame(const workspace::panes::Floating& f){
  return {int(std::round(f.initial.left)),int(std::round(f.initial.top)),int(std::round(f.initial.width)),int(std::round(f.initial.height))};
 }
@@ -55,6 +104,10 @@ struct PaneViewport final:ui::Property {
  gfx::Rect bounds;
  explicit PaneViewport(gfx::Rect value):ui::Property("moonsprite.pane-viewport"),bounds(value){}
 };
+inline constexpr const char* paneEntrancePrefix="moonsprite.ui-pane-entrance.";
+struct PaneEntrances final:ui::Property {static constexpr const char* key="moonsprite.ui-pane-entrances";std::set<std::string> names;PaneEntrances():ui::Property(key){}};
+int panePaintRank(const workspace::panes::Workspace& workspace,const std::string& id){int n=0;for(const auto& f:workspace.floating){++n;if(f.document==id)return n+(f.pinned?1000:0);}return 0;}
+std::string paneMountPath(const workspace::panes::Layout& node,const std::string& id,const std::string& parent={}){if(!node)return {};const auto path=parent+"/"+node->id;if(node->leaf)return node->document==id?path:std::string{};auto first=paneMountPath(node->first,id,path+"/0");return first.empty()?paneMountPath(node->second,id,path+"/1"):first;}
 struct PaneSurfacePaint final:ui::Property {
  std::string document;
  explicit PaneSurfacePaint(std::string id):ui::Property("moonsprite.pane-surface-paint"),document(std::move(id)){}
@@ -89,6 +142,7 @@ std::u32string timelapseRestoreWarning(const project::TimelapseRestoreReport& re
 
 void Editor::bindProjectDocument(std::shared_ptr<Document> value){
  if(!value)throw std::logic_error("Missing session document");
+ if(pending_==Pending::LayerOpacity && value!=activeDocument_)resolve(false);
  CanvasReferenceController::close(*this);
  endNativeCanvasColorSampling(*this);syncNativeCanvasColorIntent(*this,false,{});
  if(eyedropperGesture_.active()){eyedropperGesture_.finish();eyedropperLensSurface_.reset();if(hasCapture())releaseMouse();}
@@ -135,7 +189,7 @@ void Editor::bindTimelineSelection(){
  if(view.maskIdentity!=currentDocument().identity()){
   view.maskSlots.clear();view.maskAnchor.reset();
   view.virtualSlots.clear();view.virtualAnchor.reset();
-  view.recent={};recentDrag_.reset();
+  recentDrag_.reset();
   view.maskIdentity=currentDocument().identity();
   view.maskSerial=currentDocument().maskSelectionHistory().serial;
  }
@@ -198,6 +252,17 @@ void Editor::ensureProjects(){if(documentOpen_ && projects_.empty()){
  activeSession_->value=activeDocument_;projects_.push_back(activeSession_);activeProject_=0;
 }}
 
+void Editor::initializeEmptyWorkspace(){
+ // The constructor's document is a backing object for controls, not a legacy
+ // user session. Only desktop startup may retire that pristine seed.
+ if(!documentOpen_){showHome(true);return;}
+ if(projects_.size()>1||(!projects_.empty()&&projects_.front()!=activeSession_)||
+    !currentPath().empty()||!currentDocument().sourceFilePath().empty()||
+    currentDocument().dirty()||currentDocument().canUndo()||currentDocument().active())
+  throw std::logic_error("Cannot initialize an occupied workspace");
+ closeDocumentTab();
+}
+
 const Document& Editor::projectDocument(std::size_t index)const{return *projects_.at(index)->value;}
 Document& Editor::projectDocument(std::size_t index){return const_cast<Document&>(std::as_const(*this).projectDocument(index));}
 std::filesystem::path& Editor::projectPath(std::size_t index){return projects_.at(index)->path;}
@@ -213,6 +278,13 @@ int Editor::projectWidth(const Document& value)const{return std::min(180,font_.i
 int Editor::documentTabWidth(const Layout&)const{return projectWidth(currentDocument());}
 
 void Editor::settleProjectGesture(){
+    // Programmatic target invalidation drops a still-local preview. Ordinary
+    // tab clicks have already committed it at the preceding input boundary.
+    if(auto preview=modifierBrushPreview(*this);preview&&preview->rollback){preview->discard();brushFeedback_.brushPreferencesPending_=false;}
+    finishModifierBrushSize();flushBrushSizePreferences();
+    closeTemporaryColumn(*this);
+    finishTouchInput(*this);
+    finishDeviceTool(*this);
     CanvasReferenceController::finish(*this,true);
 
     const bool resumePlayback=currentPlayback().playing;
@@ -247,7 +319,7 @@ void Editor::storeActiveProject(){
 
   }
 
-void Editor::restoreProject(std::size_t index){
+void Editor::restoreProject(std::size_t index,bool reveal){
 
     activeProject_=index;activeSession_=projects_.at(index);auto& slot=*activeSession_;bindProjectDocument(slot.value);applyDocumentPreferences(currentDocument());
     if(!currentTools().temporaryBrushCapture&&!currentTools().temporaryBrushActive)remapSelectionPatternBrush(currentTools().pencilImageBrush,currentDocument().palette().primary,currentDocument().palette().secondary);
@@ -259,29 +331,31 @@ void Editor::restoreProject(std::size_t index){
 
     symmetryIdentity_=currentDocument().identity();ink_=currentDocument().palette().primary;paletteFocused_=false;
 
-    documentOpen_=true;homeOpen_=false;revealProjectTab_=true;reconcileDocumentPanes();layoutDocumentPanes();constrainCanvas();refresh();
+    documentOpen_=true;if(reveal)homeOpen_=false;revealProjectTab_=true;reconcileDocumentPanes();layoutDocumentPanes();constrainCanvas();refresh();
 
   }
 
-void Editor::activateProject(std::size_t index){
+void Editor::activateProject(std::size_t index,bool reveal){
 
     if(scriptSaving_||pending_!=Pending::None || index>=projects_.size())return;
+    if(index==activeProject_&&!reveal)return;
 
     if(colorEditorPopup_&&colorEditorPopup_->isVisible())colorEditorPopup_->closeWindow(nullptr);
 
     if(index==activeProject_){showHome(false);return;}
 
-    settleProjectGesture();storeActiveProject();restoreProject(index);requestFocus();
+    settleProjectGesture();storeActiveProject();restoreProject(index,reveal);if(reveal)requestFocus();
 
   }
 
 void Editor::showAbout(){
     if(pending_!=Pending::None)return;
     if(!aboutGeometryLoaded_){aboutGeometryLoaded_=true;if(!smoke_)try{const auto path=palettePreferencePath().parent_path()/"about-v2-layout.txt";if(std::filesystem::exists(path)){std::ifstream in(path);int x,y,w,h;if(!(in>>x>>y>>w>>h)||w<1||h<1||w>32768||h>32768)throw std::runtime_error("Invalid About geometry");aboutDialogGeometry_={x,y,w,h};}}catch(const std::exception& e){aboutGeometryReadable_=false;status_=U"关于窗口布局读取失败："+unicodeText(e.what());}}
-    AboutDialog popup(font_,skin_,toolIcons_,homeLogo_,[this]{try{aboutRepositoryLauncher_();}catch(const std::exception& error){status_=unicodeText(error.what());invalidate();}catch(...){status_=U"无法打开链接。";invalidate();}});
+    configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
+    AboutDialog popup(font_,skin_,toolIcons_,homeLogo_,[this]{try{aboutRepositoryLauncher_();}catch(const std::exception& error){status_=unicodeText(error.what());invalidate();}catch(...){status_=preferenceMessage(*this,U"home.openLinkFailed");invalidate();}},preferencesLanguage(*this));
     struct AboutFocusScope {AboutDialog*& slot;AboutFocusScope(AboutDialog*& value,AboutDialog* popup):slot(value){slot=popup;}~AboutFocusScope(){slot=nullptr;}} focusScope(aboutDialogForFocus_,&popup);
     popup.setDisplay(display(),false);auto geometry=aboutDialogGeometry_;
-    if(geometry.isEmpty()){const int w=std::max(280*uiScale,popup.minimumDialogSize(280*uiScale).w);const int h=popup.minimumDialogSize(w).h;geometry={bounds().center().x-w/2,bounds().center().y-h/2,w,h};}
+    if(geometry.isEmpty()){const int w=std::max(460*uiScale,popup.minimumDialogSize(460*uiScale).w);const int h=std::max(360*uiScale,popup.minimumDialogSize(w).h);geometry={bounds().center().x-w/2,bounds().center().y-h/2,w,h};}
     const auto floor=popup.minimumDialogSize(geometry.w);geometry.w=std::max(geometry.w,floor.w);geometry.h=std::max(geometry.h,floor.h);
     geometry.x=std::clamp(geometry.x,bounds().x,std::max(bounds().x,bounds().x2()-geometry.w));geometry.y=std::clamp(geometry.y,bounds().y,std::max(bounds().y,bounds().y2()-geometry.h));popup.setBounds(geometry);
     ui::Timer check(40,&popup);if(smoke_&&aboutDialogCheckForSmoke_){check.Tick.connect([&]{check.stop();aboutDialogCheckForSmoke_(popup);});check.start();}
@@ -332,9 +406,11 @@ workspace::panes::Regions Editor::documentPaneRegions()const{
 }
 gfx::Rect Editor::documentPaneBounds(const std::string& id)const{
  if(advancedActive())return {};
+ const auto motion=std::dynamic_pointer_cast<PaneDockMotion>(getProperty(PaneDockMotion::key));
+ auto preview=[&](gfx::Rect raw){return motion?motion->apply(id,raw):raw;};
  for(const auto& floating:documentPanes_.floating)if(floating.document==id){const auto frame=floatingPaneFrame(floating);return {frame.x+2*uiScale,frame.y+FloatingColumnChrome::bodyTop({0,0,0,0})*uiScale,std::max(1,frame.w-4*uiScale),std::max(1,frame.h-(FloatingColumnChrome::bodyTop({0,0,0,0})+2)*uiScale)};}
- const auto regions=documentPaneRegions();for(const auto& pane:regions.leaves)if(pane.node->document==id){const auto& r=pane.bounds;const int x=int(std::round(r.left)),y=int(std::round(r.top)),right=int(std::round(r.right)),bottom=int(std::round(r.bottom));const int header=workspace::panes::has(documentPanes_.paneOnly,id)?21*uiScale:0;return {x,y+header,std::max(0,right-x),std::max(0,bottom-y-header)};}
- return id==documentPanes_.main?documentWorkspaceViewport():gfx::Rect{};
+ const auto regions=documentPaneRegions();for(const auto& pane:regions.leaves)if(pane.node->document==id){const auto& r=pane.bounds;const int x=int(std::round(r.left)),y=int(std::round(r.top)),right=int(std::round(r.right)),bottom=int(std::round(r.bottom));const int header=workspace::panes::has(documentPanes_.paneOnly,id)?21*uiScale:0;return preview({x,y+header,std::max(0,right-x),std::max(0,bottom-y-header)});}
+ return id==documentPanes_.main?preview(documentWorkspaceViewport()):gfx::Rect{};
 }
 void Editor::floatDocumentPane(const std::string& id,gfx::Point anchor){
  if(pending_!=Pending::None||!workspace::panes::has(documentPanes_.open,id))return;
@@ -416,6 +492,23 @@ void Editor::showDocumentPaneMenu(const std::string& id,gfx::Point point,bool fl
 }
 void Editor::layoutDocumentPanes(){
  if(documentPanePainting_)return;
+ auto syncEntrances=[this]{
+  if(bounds().isEmpty())return;
+  auto state=std::dynamic_pointer_cast<PaneEntrances>(getProperty(PaneEntrances::key));const bool enabled=ui_motion::level==ui_motion::Level::Normal||ui_motion::level==ui_motion::Level::Full;if(!enabled&&!state)return;if(!state){state=std::make_shared<PaneEntrances>();setProperty(state);}std::set<std::string> live;
+  const auto layout=documentPanes_.visible();const auto preview=std::dynamic_pointer_cast<PaneDockMotion>(getProperty(PaneDockMotion::key));
+  for(const auto& session:projects_)if(session->value){const auto id=std::to_string(session->value->identity()),name=std::string(paneEntrancePrefix)+id;const bool floating=panePaintRank(documentPanes_,id)>0;
+   const auto path=floating?std::string("floating"):paneMountPath(layout,id);const bool show=enabled&&documentOpen_&&!homeOpen_&&!advancedActive()&&!path.empty()&&!getProperty("moonsprite.pane-return-preview."+id)&&(!preview||preview->target!=id);
+   if(!show&&!ui_motion::EmbeddedEntranceLayer::find(*this,name.c_str()))continue;live.insert(name);const auto token=std::max<std::uint64_t>(1,std::hash<std::string>{}(path));
+   ui_motion::EmbeddedEntranceLayer::sync(*this,show?token:0,show?documentPaneBounds(id):gfx::Rect{},[this,id](ui::Widget& widget){for(auto current=&widget;current&&current!=this;current=current->parent())if(current->getProperty("moonsprite.document-controls."+id))return true;return id==std::to_string(currentDocument().identity())&&(&widget==canvasHorizontal_||&widget==canvasVertical_);},name.c_str(),false,[this,id]{
+    const auto body=documentPaneBounds(id);gfx::Region region(body);const int ownRank=panePaintRank(documentPanes_,id);const bool pinned=std::any_of(documentPanes_.floating.begin(),documentPanes_.floating.end(),[&](const auto& value){return value.document==id&&value.pinned;});
+    if(!pinned&&docking_.custom){const auto local=gfx::Rect(body).offset(-bounds().origin());auto clipped=nativeColumnClip(docking_,columnGeometry(uiLogical(bounds())),-1,local,uiScale,[](int){return std::uint64_t(0);},[this](int column){return ui_motion::enteringColumn(*this,column);});clipped.region.offset(bounds().origin());region&=clipped.region;}
+    for(const auto& other:documentPanes_.floating)if(other.document!=id&&panePaintRank(documentPanes_,other.document)>ownRank&&!getProperty("moonsprite.pane-return-preview."+other.document))region-=gfx::Region(floatingPaneFrame(other));
+    if(pending_!=Pending::None&&!ui_motion::EmbeddedEntranceLayer::active(*this))region-=gfx::Region(dialogDisplayBounds());if(display())for(auto window:display()->getWindows())if(window!=this->window()&&window->isVisible()&&!ui_motion::paintsToGroup(*window))region-=gfx::Region(window->bounds());return region;
+   },floating?nullptr:ui_motion::workspaceEntranceKey,[this,id]{return documentPaneBounds(id);});
+  }
+  for(const auto& name:state->names)if(!live.count(name)){ui_motion::EmbeddedEntranceLayer::sync(*this,0,{},[](ui::Widget&){return false;},name.c_str());removeProperty(name);ui_motion::WidgetState::get(*this)->policyUpdates.erase(name);}
+  state->names=std::move(live);if(auto registry=std::dynamic_pointer_cast<ui_motion::EmbeddedGroups>(getProperty(ui_motion::EmbeddedGroups::key)))registry->groups.erase(std::remove_if(registry->groups.begin(),registry->groups.end(),[](const auto& weak){return weak.expired();}),registry->groups.end());
+ };
  const auto viewport=bounds();
  auto previousViewport=std::dynamic_pointer_cast<PaneViewport>(getProperty("moonsprite.pane-viewport"));
  if(previousViewport&&previousViewport->bounds!=viewport){
@@ -447,13 +540,14 @@ void Editor::layoutDocumentPanes(){
   }
   surface->setVisible(!advancedActive()&&!homeOpen_&&!getProperty("moonsprite.pane-return-preview."+f.document));const auto frame=floatingPaneFrame(f);if(surface->bounds()!=frame)surface->setBounds(frame);
  }
- if(advancedActive())return;
+ if(advancedActive()){syncEntrances();return;}
  if(!documentPanes_.visible()&&documentPanes_.floating.empty()){
-  if(documentOpen_){auto& previous=documentPaneViews_[currentDocument().identity()].bounds;const auto full=documentWorkspaceViewport();if(!previous.isEmpty()&&previous!=full)currentView().canvas.offset(full.center()-previous.center());previous=full;}return;
+  if(documentOpen_){auto& previous=documentPaneViews_[currentDocument().identity()].bounds;const auto full=documentPaneBounds(documentPanes_.main);if(!previous.isEmpty()&&previous!=full)currentView().canvas.offset(full.center()-previous.center());previous=full;}syncEntrances();return;
  }
  for(const auto& session:projects_){if(!session->value)continue;const auto id=session->value->identity();const auto area=documentPaneBounds(std::to_string(id));if(area.isEmpty())continue;
   auto& display=documentPaneViews_[id];if(!display.bounds.isEmpty()&&display.bounds!=area)session->view.canvas.offset(area.center()-display.bounds.center());else if(display.bounds.isEmpty())session->view.canvas.offset(area.center()-documentWorkspaceViewport().center());display.bounds=area;
  }
+ syncEntrances();
 }
 
 // EditorCanvasHost: render secondary sessions without rebinding global panels,
@@ -461,13 +555,14 @@ void Editor::layoutDocumentPanes(){
 void Editor::paintDocumentPanes(ui::Graphics& g){
  const auto surfacePaint=std::dynamic_pointer_cast<PaneSurfacePaint>(getProperty("moonsprite.pane-surface-paint"));
  if(advancedActive()){paintCanvas(g);return;}
+ if(!surfacePaint)if(const auto motion=std::dynamic_pointer_cast<PaneDockMotion>(getProperty(PaneDockMotion::key)))paintDockBand(g,skin_,motion->gridBand.offset(-bounds().origin()));
  const bool split=bool(documentPanes_.visible())||!documentPanes_.floating.empty();
  if(!split)paintCanvas(g);
  const auto selected=activeSession_;const auto document=activeDocument_;
  const auto repeated=tileRepeatIdentity_;documentPanePainting_=true;
  struct Restore {Editor& e;std::shared_ptr<ProjectSession> session;std::shared_ptr<Document> document;std::uint64_t repeat;~Restore(){e.activeSession_=session;e.activeDocument_=document;e.tileRepeatIdentity_=repeat;e.documentPanePainting_=false;}} restore{*this,selected,document,repeated};
  if(split){auto ordered=projects_;
-  auto rank=[&](const auto& session){const auto id=std::to_string(session->value->identity());int n=0;for(const auto& f:documentPanes_.floating){++n;if(f.document==id)return n+(f.pinned?1000:0);}return 0;};
+  auto rank=[&](const auto& session){return panePaintRank(documentPanes_,std::to_string(session->value->identity()));};
   std::stable_sort(ordered.begin(),ordered.end(),[&](const auto& a,const auto& b){return rank(a)<rank(b);});
   for(const auto& session:ordered){
   if(!session->value)continue;const auto id=session->value->identity();
@@ -483,10 +578,11 @@ void Editor::paintDocumentPanes(ui::Graphics& g){
    g.saveClip();g.clipRect({0,0,std::max(0,pin.x-UiSpacing::related),FloatingColumnChrome::headerHeight});FloatingColumnChrome::drawTitle(skin_,font_,g,local,session->value->name());g.restoreClip();
    for(const auto& action:std::array<std::pair<gfx::Rect,const char*>,2>{{{pin,"pin"},{back,"move"}}}){const auto hit=uiPhysical(action.first).offset(floatingPaneFrame(*floating).origin());const auto press=std::dynamic_pointer_cast<PaneHeaderDrag>(getProperty("moonsprite.pane-header-drag"));const bool hover=paletteMousePosition_&&hit.contains(*paletteMousePosition_);const bool held=press&&press->document==std::to_string(id)&&press->actionBounds==hit;skin_.draw(g,held&&hover?"icon_button.pressed":hover?"icon_button.hover":floating->pinned&&action.second==std::string("pin")?"icon_button.selected":"icon_button.normal",action.first);toolIcons_.draw(g,action.second,{action.first.x+2,action.first.y+2,11,11},true);}
   }
-  if(session==selected)paintCanvas(g);
+  auto paint=[&]{if(ui_motion::entranceLayers.empty()){paintCanvas(g);return;}ui_motion::EmbeddedEntranceLayer::paintContent(*this,(std::string(paneEntrancePrefix)+std::to_string(id)).c_str(),g,gfx::Rect(pane).offset(-bounds().origin()),[&](ui::Graphics& target){paintCanvas(target);if(const auto owner=ui_motion::EmbeddedEntranceLayer::find(*this,(std::string(paneEntrancePrefix)+std::to_string(id)).c_str());owner&&owner->uiLayer()&&target.getInternalSurface()==owner->surface().get()&&session==selected&&canvasHorizontal_&&canvasHorizontal_->isVisible()&&canvasVertical_->isVisible()){UiPaintScale scale(target);paintScrollbarCorner(target,canvasViewport());}});};
+  if(session==selected)paint();
   else{auto& cache=documentPaneViews_[id].renderer;std::swap(renderer_,cache);
    struct RestoreRenderer {CanvasRenderer& a;CanvasRenderer& b;~RestoreRenderer(){std::swap(a,b);}} restoreRenderer{renderer_,cache};
-   renderer_.setRelativeLuminance(session->view.relativeLuminance);paintCanvas(g);
+   renderer_.setRelativeLuminance(session->view.relativeLuminance);paint();
   }
  }}
  activeSession_=selected;activeDocument_=document;tileRepeatIdentity_=repeated;
@@ -515,6 +611,37 @@ void Editor::syncDocumentPaneDrag(){
  for(auto child:children())if(child->getProperty("moonsprite.document-pane-drag-overlay")){overlay=static_cast<DockFeedback*>(child);break;}
  const bool visible=drag&&drag->moved&&!drag->resizeEdges&&(!drag->floating||drag->returnIndex.has_value())&&!homeOpen_&&!advancedActive()&&pending_==Pending::None;
  if(!overlay&&visible){overlay=new DockFeedback;overlay->setProperty(std::make_shared<ui::Property>("moonsprite.document-pane-drag-overlay"));overlay->paint=[this](ui::Graphics& g){paintDocumentPaneDrag(g);};addChild(overlay);}
+ auto motion=std::dynamic_pointer_cast<PaneDockMotion>(getProperty(PaneDockMotion::key));
+ const auto placement=visible?drag->placement:std::optional<workspace::panes::Placement>{};
+ if(overlay){
+  auto state=ui_motion::WidgetState::get(*overlay);
+  if(!placement){
+   state->timer.stop();state->values.clear();state->layout={};state->policyUpdate={};
+   if(motion){removeProperty(PaneDockMotion::key);layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();invalidate();}
+  }else{
+   if(!motion){motion=std::make_shared<PaneDockMotion>();setProperty(motion);}
+   const auto target=placement->preview.empty()?placement->target:placement->preview;
+   motion->readingRaw=true;const auto source=documentPaneBounds(target);motion->readingRaw=false;
+   const bool remount=motion->target!=target;
+   const bool directionChanged=remount||motion->direction!=placement->direction;
+   const bool axisChanged=remount||((motion->direction==workspace::panes::Direction::Left||motion->direction==workspace::panes::Direction::Right)!=(placement->direction==workspace::panes::Direction::Left||placement->direction==workspace::panes::Direction::Right));
+   motion->target=target;motion->direction=placement->direction;motion->source=source;
+   const auto now=ui_motion::Clock::now();
+   auto start=[&](const char* key,bool restart){auto& value=state->values[key];if(restart)value.reset(0);value.retarget(1,ui_motion::duration(ui_motion::Channel::Panel),ui_motion::Ease::Panel,now);};
+   start("pane-grid",directionChanged);start("pane-band",axisChanged);
+   const auto weak=std::weak_ptr<PaneDockMotion>(motion);
+   const auto weakState=std::weak_ptr<ui_motion::WidgetState>(state);
+   auto publish=[this,weak,weakState]{if(auto value=weak.lock())if(auto state=weakState.lock()){
+    const auto now=ui_motion::Clock::now();
+    const auto grid=state->values.find("pane-grid"),band=state->values.find("pane-band");
+    const auto previousContent=value->content,previousBand=value->band;
+    value->publish(grid==state->values.end()?1:grid->second.sample(now),band==state->values.end()?1:band->second.sample(now));
+    if(previousContent!=value->content){layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();invalidate();}
+    else if(previousBand!=value->band)invalidate();
+   }};
+   state->layout=publish;state->policyUpdate={};publish();if(state->pending(now))state->timer.start();
+  }
+ }
  if(overlay){if(overlay->bounds()!=bounds())overlay->setBounds(bounds());overlay->setVisible(visible);if(visible){if(children().back()!=overlay)moveChildTo(overlay,children().back());overlay->invalidate();}}
 }
 
@@ -522,11 +649,12 @@ void Editor::paintDocumentPaneDrag(ui::Graphics& g){
  auto drag=std::dynamic_pointer_cast<PaneHeaderDrag>(getProperty("moonsprite.pane-header-drag"));
  if(!drag)drag=std::dynamic_pointer_cast<PaneHeaderDrag>(getProperty("moonsprite.tab-dock-drag"));
  if(drag&&drag->moved){
-  auto regions=documentPaneRegions();if(regions.leaves.empty()){const auto area=documentWorkspaceViewport();regions=workspace::panes::regions(workspace::panes::create(documentPanes_.main),workspace::panes::rectangle(area.x,area.y,area.w,area.h));}
-  if(drag->placement)for(const auto& leaf:regions.leaves)if(leaf.node->document==(drag->placement->preview.empty()?drag->placement->target:drag->placement->preview)){
-   auto logical=leaf.bounds;logical.left/=uiScale;logical.top/=uiScale;logical.right/=uiScale;logical.bottom/=uiScale;logical.width/=uiScale;logical.height/=uiScale;
-   const auto preview=workspace::panes::previewRect(logical,drag->placement->direction);
-   gfx::Rect band(int(std::round(preview.left*uiScale)),int(std::round(preview.top*uiScale)),int(std::round(preview.width*uiScale)),int(std::round(preview.height*uiScale)));band.offset(-bounds().origin());g.fillRect(gfx::rgba(41,121,255,160),band);
+  if(const auto motion=std::dynamic_pointer_cast<PaneDockMotion>(getProperty(PaneDockMotion::key));motion&&!motion->band.isEmpty()){
+   // Original raised-surface/border/inset-surface band, with no blue overlay.
+   const auto full=motion->fullBand.offset(-bounds().origin());
+   const double sx=double(motion->band.w)/std::max(1,full.w),sy=double(motion->band.h)/std::max(1,full.h);
+   g.save();g.concat(gfx::Matrix::MakeAll(sx,0,(1-sx)*(full.x+full.w*.5+g.getInternalDeltaX()),0,sy,(1-sy)*(full.y+full.h*.5+g.getInternalDeltaY()),0,0,1));
+   paintDockBand(g,skin_,full);g.restore();
   }
   if(drag->returnIndex&&!drag->resizeEdges){int index=0,x=uiPhysical(gfx::Rect(4,Layout::documentY,1,1)).x;
    for(const auto& tab:projectTabRects_)if(!tab.isEmpty()){x=tab.x;if(index++==*drag->returnIndex)break;x=tab.x2();}
@@ -734,7 +862,33 @@ void Editor::layoutDocumentTab() {
 
   }
 
+void Editor::continueWorkspaceClose(bool discard) {
+  if(!closingWorkspace_)return;
+  try{
+    if(discard&&currentDocument().dirty()&&currentRecovery().originId.empty()){
+      auto& recovery=currentRecovery();
+      // Retain document/history/view and recovered-origin ownership on cancel.
+      recovery.suppressed=true;recovery.discardedRevision=std::make_pair(currentDocument().identity(),currentDocument().revision());recovery.snapshot.reset();
+      if(recovery.ticket)recovery.queue.complete(*recovery.ticket,false);recovery.ticket.reset();
+      // RecoveryService queues discard after either predecessor outcome.
+      if(recovery.worker.valid())try{recovery.worker.get();}catch(...){}
+      try{
+        if(!recovery.ownedId.empty())project::removeOwnedRecovery(recoveryDirectory(),recovery.ownedId);
+        recovery.ownedId.clear();recovery.cleanup.reset();recovery.cleanupError.reset();recovery.cleanupOutcome.reset();
+      }catch(const std::exception&){
+        // Actual legacy discardRecovery reports failure without rejecting exit.
+        configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
+        status_=preferenceMessage(*this,U"workspace.recovery.discardError");invalidate();
+      }
+    }
+    workspaceCloseConfirmed_.push_back(currentDocument().identity());
+    ask(Pending::Close);
+  }catch(const std::exception& error){closingWorkspace_=false;showSaveError(error);}
+}
+
 void Editor::closeDocumentTab() {
+
+    if(pending_==Pending::LayerOpacity)resolve(false);
 
     ensureProjects();if(!documentOpen_)return;
 
@@ -892,17 +1046,14 @@ void Editor::acceptOpen() {
 
     if(!openCandidate_) return;
 
-    const bool duplicate=bool(getProperty("moonsprite.duplicate-document-candidate"));removeProperty("moonsprite.duplicate-document-candidate");
-    if(!duplicate && !candidateRecovery_ && !openCandidate_->projectId().empty()){for(std::size_t i=0;i<projects_.size();++i)if(projectDocument(i).projectId()==openCandidate_->projectId()){openCandidate_.reset();activateProject(i);return;}}
-
-    auto next=std::make_unique<Document>(std::move(*openCandidate_));if(candidateRecovery_)next->markRecovered(next->name()+U"（恢复）");const auto origin=candidateRecovery_?candidateRecoveryId_:std::string{};const auto path=candidateRecovery_?std::filesystem::path():candidatePath_;candidateRecovery_=false;candidateRecoveryId_.clear();openCandidate_.reset();addProject(std::move(*next),path);
+    auto next=std::make_unique<Document>(std::move(*openCandidate_));const bool recovered=candidateRecovery_;const auto recoveryName=next->name();if(recovered){configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));auto displayName=preferenceMessage(*this,U"core.recovery.restoredName");const auto marker=displayName.find(U"{name}");if(marker!=std::u32string::npos)displayName.replace(marker,6,recoveryName);next->markRecovered(displayName);}const auto origin=candidateRecovery_?candidateRecoveryId_:std::string{};const auto path=candidateRecovery_?std::filesystem::path():candidatePath_;candidateRecovery_=false;candidateRecoveryId_.clear();openCandidate_.reset();addProject(std::move(*next),path);
     if(!origin.empty()){currentRecovery().originId=origin;currentRecovery().ownedId=origin;currentRecovery().ownedIdentity=currentDocument().identity();}
 
     recordHomeRecent(currentPath().empty()?currentDocument().sourceFilePath():currentPath());
 
     currentView().paletteScroll=0;paletteFocused_=false;ink_=currentDocument().palette().primary;
 
-    status_=U"工程已打开";fitCanvas();if(recentKeepHome_){recentKeepHome_=false;showHome(true);}refresh();if(importAfterOpen_){importAfterOpen_=false;openSheetImport(false);}
+    status_=recovered?preferenceMessage(*this,U"workspace.recovery.restored"):U"工程已打开";if(recovered){const auto marker=status_.find(U"{name}");if(marker!=std::u32string::npos)status_.replace(marker,6,recoveryName);}fitCanvas();if(recentKeepHome_){recentKeepHome_=false;showHome(true);}refresh();if(importAfterOpen_){importAfterOpen_=false;openSheetImport(false);}
 
   }
 
@@ -910,24 +1061,26 @@ bool Editor::sameProjectPath(const std::filesystem::path& a,const std::filesyste
 
 void Editor::openPath(const std::filesystem::path& path) {
     if(scriptSaving_)return;
-    const bool duplicate=bool(getProperty("moonsprite.duplicate-document-open"));
+    // Retire the former diagnostic/tab-menu opt-in: every file open now has
+    // legacy's independent-session semantics.
     removeProperty("moonsprite.duplicate-document-open");
 
     try {
-      auto packageExtension=path.extension().wstring();std::transform(packageExtension.begin(),packageExtension.end(),packageExtension.begin(),[](wchar_t c){return ::towlower(c);});
-      if(packageExtension==L".msext"){if(installExtensionPackage(font_,skin_,toolIcons_,display(),bounds(),path,script::executableDirectory()/"extensions",[this]{updateScriptsMenu();}))status_=U"扩展已安装";requestFocus();refresh();return;}
-      for(const auto& job:backgroundSaves_)if(sameProjectPath(path,job.save.path)){if(const auto owner=saveProjectIndex(job.save.version.identity))activateProject(*owner);return;}
+      const auto packageExtension=imageFileExtension(path);
+      if(packageExtension==L".msext"){configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));installExtensionPackage(font_,skin_,toolIcons_,display(),bounds(),path,script::executableDirectory()/"extensions",[this](std::u32string name){updateScriptsMenu();status_=preferenceMessage(*this,U"preferences.extensions.installSuccess");if(const auto at=status_.find(U"{name}");at!=std::u32string::npos)status_.replace(at,6,name);},runtimePreferences_.index("general.language.Select"));requestFocus();refresh();return;}
+      // Read the committed file even when another session owns the same path.
+      // Atomic saves expose the prior or next complete file; a new target that
+      // has not committed yet reports the normal read error, never activation.
+      ensureProjects();
 
-      ensureProjects();for(std::size_t i=0;!duplicate&&i<projects_.size();++i){const auto& saved=projectPath(i);if(sameProjectPath(path,saved) || sameProjectPath(path,projectDocument(i).sourceFilePath())){activateProject(i);recordHomeRecent(path);return;}}
-
-      auto ext=path.extension().wstring();std::transform(ext.begin(),ext.end(),ext.begin(),[](wchar_t c){return ::towlower(c);});
+      const auto ext=imageFileExtension(path);
 
       const bool backup=isMoonSpriteBackupPath(path);
       const bool ase=ext==L".ase"||ext==L".aseprite";
       const bool raster=ext==L".gif"||ext==L".png"||ext==L".jpg"||ext==L".jpeg"||ext==L".bmp"||ext==L".webp";
       auto restoreReport=std::make_shared<project::TimelapseRestoreReport>();
       auto detectedGif=std::make_shared<bool>(false);
-      DocumentLoadingDialog loading(font_,skin_,[path,ext,backup,ase,raster,restoreReport,detectedGif,duplicate]() -> Document {
+      DocumentLoadingDialog loading(font_,skin_,[path,ext,backup,ase,raster,restoreReport,detectedGif]() -> Document {
         if(!raster&&hasGifFileSignature(path)){*detectedGif=true;auto candidate=openGifAnimation(path,backup?path.stem().u32string():path.filename().u32string());if(backup)candidate.setSourceFilePath({});return candidate;}
         if(ext==L".psd")return openPsd(path);
         if(ase){auto candidate=openAseprite(path);candidate.setSourceFilePath(path);return candidate;}
@@ -946,40 +1099,25 @@ void Editor::openPath(const std::filesystem::path& path) {
 
         if(!file.read(reinterpret_cast<char*>(bytes->data()),std::streamsize(bytes->size()))) throw std::runtime_error("Incomplete project read");
 
-        if(duplicate){
-          // workspace-commands-document-io.ts: reopen the source and replace
-          // only the document ID, retaining unknown archive resources.
-          project::Archive archive(bytes,limits);std::map<std::string,project::Bytes> files;
-          for(const auto& [name,entry]:archive.entries())files.emplace(name,archive.read(name,limits.expandedBytes));
-          auto& manifest=files.at("manifest.json");
-          auto root=winrt::Windows::Data::Json::JsonObject::Parse(winrt::to_hstring(std::string(manifest.begin(),manifest.end())));
-          GUID guid;if(FAILED(CoCreateGuid(&guid)))throw std::runtime_error("Cannot create duplicate document identity");
-          wchar_t identifier[40];StringFromGUID2(guid,identifier,40);
-          root.GetNamedObject(L"document").SetNamedValue(L"id",winrt::Windows::Data::Json::JsonValue::CreateStringValue(winrt::hstring(identifier)));
-          const auto text=winrt::to_string(root.Stringify());manifest.assign(text.begin(),text.end());
-          bytes=std::make_shared<project::Bytes>(project::encodeResourceArchive(files,limits,1));
-        }
         auto imported=project::prepareEditableImport(project::readProjectManifest(bytes,limits,restoreReport.get()));
 
-        if(backup)imported.name=path.stem().u32string();
-        auto candidate=project::createEditableDocument(std::move(imported));
+        imported.name=backup?path.stem().u32string():path.filename().u32string();
+        auto candidate=project::createIndependentDocument(std::move(imported));
 
         if(!backup)candidate.setSourceFilePath(path);return candidate;
       },U"打开文件",&toolIcons_);
-      loading.setDisplay(display(),false);const auto size=loading.minimumDialogSize(bounds().w);
+      configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));loading.setLanguage(preferencesLanguage(*this));loading.setDisplay(display(),false);const auto size=loading.minimumDialogSize(bounds().w);
       loading.setBounds({bounds().center().x-size.w/2,bounds().center().y-size.h/2,size.w,size.h});
       auto loaded=loading.run([this]{return pending_==Pending::None&&!currentDocument().strokeActive()&&!ui::Manager::getDefault()->getCapture();});
-      // Another open may finish while this progress overlay is dismissed.
-      ensureProjects();for(std::size_t i=0;!duplicate&&i<projects_.size();++i){const auto& saved=projectPath(i);if(sameProjectPath(path,saved)||sameProjectPath(path,projectDocument(i).sourceFilePath())){activateProject(i);recordHomeRecent(path);return;}}
       openCandidate_=std::move(loaded);candidatePath_=backup||ase||raster||ext==L".psd"||(*detectedGif&&ext!=L".moonsprite"&&ext!=L".bak")?std::filesystem::path{}:path;
-      candidateRecovery_=false;if(duplicate)setProperty(std::make_shared<ui::Property>("moonsprite.duplicate-document-candidate"));ask(Pending::Open);
+      candidateRecovery_=false;ask(Pending::Open);
       if(backup&&pending_==Pending::None)recordHomeRecent(path);
       if(ase&&!*detectedGif)status_=U"已打开 ASE；沿用原格式保存时将保存回源文件。";
       if(restoreReport->droppedTimelapseFrames){status_=timelapseRestoreWarning(*restoreReport);refresh();}
 
     } catch(const std::exception& e) {
 
-      recentErrors_[path.u8string()]=e.what();recentKeepHome_=false;errorTitle_=U"无法打开工程";openCandidate_.reset();openError_=unicodeText(e.what());
+      recentErrors_[path.u8string()]=e.what();recentKeepHome_=false;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));errorTitle_=preferenceMessage(*this,U"workspace.open.error");openCandidate_.reset();openError_=unicodeText(e.what());
 
       pending_=Pending::OpenError;menuBar_->setEnabled(false);
 
@@ -987,7 +1125,7 @@ void Editor::openPath(const std::filesystem::path& path) {
 
       refresh();
 
-      dialogClose_->setVisible(true);discard_->setVisible(false);keep_->caption=U"确定";keep_->setVisible(true);keep_->requestFocus();invalidate();
+      dialogClose_->setVisible(true);discard_->setVisible(false);keep_->caption=preferenceMessage(*this,U"common.ok");keep_->setVisible(true);keep_->requestFocus();invalidate();
 
     }
 
@@ -995,9 +1133,16 @@ void Editor::openPath(const std::filesystem::path& path) {
 
 void Editor::showSaveError(const std::exception& error) {
 
-    errorTitle_=U"无法保存工程";openError_=unicodeText(error.what());pending_=Pending::OpenError;
+    // Legacy close coordinator releases its re-entry guard on every failure.
+    // Synchronous chooser/validation errors must allow another exit attempt.
+    closingWorkspace_=false;closeAfterBackgroundSaves_=false;closeAfterSave_=false;queuedSaveClose_=false;
+    if(queuedSaveResume_==Pending::Close)queuedSaveResume_=Pending::None;
+    deferredSaveCloses_.erase(std::remove_if(deferredSaveCloses_.begin(),deferredSaveCloses_.end(),[](const auto& intent){return intent.action==Pending::Close;}),deferredSaveCloses_.end());
+    for(auto& job:backgroundSaves_){job.close=false;if(job.resume==Pending::Close)job.resume=Pending::None;}
 
-    saveBeforeClose_->setVisible(false);discard_->setVisible(false);keep_->caption=U"确定";keep_->setVisible(true);dialogClose_->setVisible(true);
+    configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));errorTitle_=preferenceMessage(*this,U"workspace.save.error");openError_=unicodeText(error.what());pending_=Pending::OpenError;
+
+    saveBeforeClose_->setVisible(false);discard_->setVisible(false);keep_->caption=preferenceMessage(*this,U"common.ok");keep_->setVisible(true);dialogClose_->setVisible(true);
 
     menuBar_->setEnabled(false);for(auto b:commands_)b->setEnabled(false);for(auto b:swatches_)b->setEnabled(false);for(auto b:panelTabs_)b->setEnabled(false);
 
@@ -1017,7 +1162,7 @@ bool Editor::backgroundSaveBusy(std::uint64_t identity)const{
 void Editor::dismissSaveProgress(){
  if(scriptSaving_)return;
  if(pending_!=Pending::Saving)return;
- saveDismissRequested_=true;
+ saveDismissRequested_=true;dismissNativeSaveFeedback(*this);
  // Snapshot capture reads live storage in bounded ticks. Release editing only
  // after ownership has moved to the encoder; never race capture with a stroke.
  if(!saveJob_.worker.valid())return;
@@ -1032,10 +1177,11 @@ void Editor::dismissSaveProgress(){
 bool Editor::completeSaveJob(const SaveJob& job,project::EncodedProject result,bool background){
  const auto owner=resolveSession(job.version.identity);
  if(!owner)throw std::runtime_error("Saving project no longer exists");
- auto savedStatus=background?(job.image?job.path.filename().u32string():owner->value.name())+U"：":std::u32string{};
+ configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
+ auto savedStatus=background?job.path.filename().u32string()+U"：":std::u32string{};
  savedStatus.reserve(savedStatus.size()+32);
  const bool exact=workspace::acceptSaveResult(owner->value,owner->path,job,std::move(result),acceptAsepriteSaved);
- savedStatus+=exact?U"工程已保存":U"已保存先前版本；当前修改尚未保存";status_.swap(savedStatus);
+ savedStatus+=preferenceMessage(*this,exact?U"workspace.save.done":U"workspace.save.newerChanges");status_.swap(savedStatus);
  if(exact){
   queuedSaves_.erase(std::remove_if(queuedSaves_.begin(),queuedSaves_.end(),[&](const auto& q){return q.identity==job.version.identity&&!q.saveAs&&!q.optionsJson;}),queuedSaves_.end());
   const auto cleanup=owner->recovery.scheduleSavedCleanup(recoveryDirectory(),job.version.identity);
@@ -1045,6 +1191,7 @@ bool Editor::completeSaveJob(const SaveJob& job,project::EncodedProject result,b
  // must not skip recovery cleanup or masquerade as an encoding/write failure.
  try{recordHomeRecent(job.path);usageStatistics_.recordEvent("save");}catch(const std::exception& error){status_+=U"；保存后记录失败："+unicodeText(error.what());}
  if(!smoke_)try{auto bytes=job.path.parent_path().u8string();if(!bytes.empty())writeExportBytesAtomic(palettePreferencePath().parent_path()/"last-save-directory.txt",{bytes.begin(),bytes.end()});}catch(const std::exception& e){status_+=U"；保存位置偏好记录失败："+unicodeText(e.what());}
+ if(!smoke_||!recentSavePathsPathOverride_.empty())recent_export_paths::record(recentSavePathsPath(),job.path.u8string());
  publishNativeOperation(*this,"document.saved",job.version.identity,{{"fullySaved",exact}});
  return exact;
 }
@@ -1069,6 +1216,12 @@ void Editor::backgroundSaveTick(){
   const auto owner=saveProjectIndex(it->identity);if(!owner){it=deferredSaveCloses_.erase(it);continue;}
   if(backgroundSaveBusy(it->identity)||std::any_of(queuedSaves_.begin(),queuedSaves_.end(),[&](const auto& q){return q.identity==it->identity;})){++it;continue;}
   auto& recovery=projectRecovery(*owner);
+  if(recovery.cleanup&&recovery.worker.valid()){
+   if(recovery.worker.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready){++it;continue;}
+   auto preferences=recoveryPreferences_;preferences.enabled=false;
+   recovery.tick(projectDocument(*owner),preferences,recoveryDirectory(),false);
+   if(recovery.cleanup){++it;continue;} // Recording polling may defer acknowledgement.
+  }
   if(recovery.cleanupError&&recovery.cleanupError->first==it->identity){
    const auto identity=it->identity;const auto error=recovery.cleanupError->second;
    deferredSaveCloses_.erase(std::remove_if(deferredSaveCloses_.begin(),deferredSaveCloses_.end(),[&](const auto& c){return c.identity==identity;}),deferredSaveCloses_.end());
@@ -1083,20 +1236,26 @@ void Editor::backgroundSaveTick(){
    projects_.erase(projects_.begin()+*owner);if(*owner<activeProject_)--activeProject_;refresh();return;
   }
   activateProject(*owner);
-  if(intent.saveChanges&&currentDocument().dirty()){pending_=intent.action;saveProject(false);}
+  if(intent.saveChanges&&currentDocument().dirty()){pending_=intent.action;saveBeforeClose_->Click();}
   else ask(intent.action);
   return;
  }
  if(closeAfterBackgroundSaves_&&backgroundSaves_.empty()&&queuedSaves_.empty()&&deferredSaveCloses_.empty()){
   for(std::size_t i=0;i<projects_.size();++i){
    auto& recovery=projectRecovery(i);
+   if(recovery.cleanup&&recovery.worker.valid()){
+    if(recovery.worker.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
+    auto preferences=recoveryPreferences_;preferences.enabled=false;
+    recovery.tick(projectDocument(i),preferences,recoveryDirectory(),false);
+    if(recovery.cleanup)return; // Do not approve before acknowledgement is consumed.
+   }
    if(recovery.cleanupError&&recovery.cleanupError->first==projectDocument(i).identity()){
     const auto error=recovery.cleanupError->second;closeAfterBackgroundSaves_=false;closingWorkspace_=false;
     showSaveError(std::runtime_error(error));errorTitle_=U"工程已保存；恢复清理失败";return;
    }
    if(recovery.worker.valid()&&recovery.worker.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
   }
-  closeAfterBackgroundSaves_=false;requestClose();
+  closeAfterBackgroundSaves_=false;if(closingWorkspace_)ask(Pending::Close);else requestClose();
  }
 }
 
@@ -1119,23 +1278,24 @@ void Editor::saveTick(){
   if(saveJob_.snapshot){
    if(!saveJob_.snapshot->advance(value,std::chrono::steady_clock::now()+std::chrono::milliseconds(2)))return;
    auto snapshot=std::move(*saveJob_.snapshot);saveJob_.snapshot.reset();
-   const workspace::CapturedSaveRequest request{saveJob_.path,saveJob_.image?saveImageFormat(saveJob_.path):SaveImageFormat::Native,saveJob_.portableTimelapse,saveJob_.scale,projectBackupPolicy()};
+   const workspace::CapturedSaveRequest request{saveJob_.path,saveJob_.image?saveImageFormat(saveJob_.path):SaveImageFormat::Native,saveJob_.portableTimelapse,saveJob_.scale,projectBackupPolicy(),saveJob_.pngRgba};
    const auto recordingReader=value.recordingSession()?value.recordingSession()->reader():timelapse::Reader{};
    saveJob_.worker=std::async(std::launch::async,[snapshot=std::move(snapshot),request,recordingReader]()mutable{return workspace::runCapturedSave(std::move(snapshot),request,recordingReader);});if(saveDismissRequested_)dismissSaveProgress();return;
   }
   if(!saveJob_.worker.valid()||saveJob_.worker.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready)return;
-  if(!saveDismissRequested_&&std::chrono::steady_clock::now()-saveJob_.started<std::chrono::milliseconds(100))return;
-  const bool exact=completeSaveJob(saveJob_,saveJob_.worker.get(),false);
+  // Accept completed files immediately; the feedback overlay owns its100ms lifetime.
+  const bool exact=completeSaveJob(saveJob_,saveJob_.worker.get(),false);finishNativeSaveFeedback(*this,true);
   const auto resume=saveResume_;const bool close=closeAfterSave_;saveResume_=Pending::None;closeAfterSave_=false;
-  pending_=Pending::None;restoreSaveControls();discard_->setEnabled(true);keep_->setEnabled(true);dialogClose_->setEnabled(true);
+  pending_=Pending::None;restoreSaveControls();discard_->setEnabled(true);keep_->setEnabled(true);dialogClose_->setEnabled(true);dialogClose_->setVisible(false);
   if(resume!=Pending::None){menuBar_->setEnabled(true);paletteActions_->setEnabled(true);for(auto b:commands_)b->setEnabled(true);for(auto b:swatches_)b->setEnabled(true);for(auto b:panelTabs_)b->setEnabled(true);deferredSaveCloses_.push_back({value.identity(),resume,true});}
   if(!exact&&(resume!=Pending::None||close))queuedSaves_.push_back({value.identity(),false});
   if(close)closeAfterBackgroundSaves_=true;
   refresh();
- }catch(const std::exception& e){saveJob_.snapshot.reset();closeAfterSave_=false;closeAfterBackgroundSaves_=false;closingWorkspace_=false;deferredSaveCloses_.erase(std::remove_if(deferredSaveCloses_.begin(),deferredSaveCloses_.end(),[&](const auto& c){return c.identity==saveJob_.version.identity;}),deferredSaveCloses_.end());restoreSaveControls();discard_->setEnabled(true);keep_->setEnabled(true);dialogClose_->setEnabled(true);showSaveError(e);}
+ }catch(const std::exception& e){finishNativeSaveFeedback(*this,false);saveJob_.snapshot.reset();closeAfterSave_=false;closeAfterBackgroundSaves_=false;closingWorkspace_=false;deferredSaveCloses_.erase(std::remove_if(deferredSaveCloses_.begin(),deferredSaveCloses_.end(),[&](const auto& c){return c.identity==saveJob_.version.identity;}),deferredSaveCloses_.end());restoreSaveControls();discard_->setEnabled(true);keep_->setEnabled(true);dialogClose_->setEnabled(true);showSaveError(e);}
 }
 
 bool Editor::savePath(const std::filesystem::path& path,bool background,bool sourceOnly,std::uint64_t identity) {
+ const bool saveAsFeedback=bool(getProperty("moonsprite.save-as-request"));removeProperty("moonsprite.save-as-request");
  ensureProjects();const auto owner=saveProjectIndex(identity?identity:currentDocument().identity());if(!owner)return false;
  auto& value=projectDocument(*owner);
  auto& saveOwnerPath=projectPath(*owner);
@@ -1156,8 +1316,8 @@ bool Editor::savePath(const std::filesystem::path& path,bool background,bool sou
 
       try{
 
-        value.commitFloatingPaste();if(*owner==activeProject_){if(!flushTimelapse())return false;}else if(auto session=value.recordingSession())session->flush(value);saveJob_.begin(value,path,ase,sourceOnly,portableTimelapseSave_,requestedSaveScale_);portableTimelapseSave_=false;saveResume_=pending_;
-        saveDismissRequested_=*owner!=activeProject_;savingControlStates_.clear();for(auto child:children())savingControlStates_.push_back({child,child->isEnabled()});pending_=Pending::Saving;refresh();
+        value.commitFloatingPaste();if(*owner==activeProject_){if(!flushTimelapse())return false;}else if(auto session=value.recordingSession())session->flush(value);saveJob_.begin(value,path,ase,sourceOnly,portableTimelapseSave_,requestedSaveScale_);saveJob_.pngRgba=requestedSavePngRgba_;portableTimelapseSave_=false;saveResume_=pending_;
+        configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));if(saveAsFeedback)setProperty(std::make_shared<ui::Property>("moonsprite.save-as-feedback"));else removeProperty("moonsprite.save-as-feedback");saveDismissRequested_=*owner!=activeProject_;savingControlStates_.clear();for(auto child:children())savingControlStates_.push_back({child,child->isEnabled()});pending_=Pending::Saving;beginNativeSaveFeedback(*this,modalBounds(uiLogical(clientBounds())),[this]{refresh();});if(saveDismissRequested_)dismissNativeSaveFeedback(*this);refresh();
 
         for(auto child:children())child->setEnabled(false);
 
@@ -1165,13 +1325,13 @@ bool Editor::savePath(const std::filesystem::path& path,bool background,bool sou
 
         invalidate();saveTick();
 
-      }catch(const std::exception& e){saveJob_.snapshot.reset();restoreSaveControls();showSaveError(e);}
+      }catch(const std::exception& e){finishNativeSaveFeedback(*this,false);saveJob_.snapshot.reset();restoreSaveControls();showSaveError(e);}
 
       return false; // Completion owns the pending close/new/open continuation.
 
     }
 
-    try {value.commitFloatingPaste();if(!flushTimelapse())return false;project::saveDocumentAtomic(value,path);saveOwnerPath=path;status_=U"工程已保存";recordHomeRecent(path);
+    try {value.commitFloatingPaste();if(!flushTimelapse())return false;project::saveDocumentAtomic(value,path);saveOwnerPath=path;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));status_=preferenceMessage(*this,U"workspace.save.done");recordHomeRecent(path);
 
       if(saveOwnerRecovery.ownedIdentity==value.identity() && !saveOwnerRecovery.ownedId.empty()) {
 
@@ -1189,6 +1349,40 @@ bool Editor::savePath(const std::filesystem::path& path,bool background,bool sou
 
   }
 
+void Editor::showSaveAs(){
+ if(!documentOpen_||homeOpen_||pending_!=Pending::None||gradientIoDialogOpen_||backgroundSaveBusy(currentDocument().identity()))return;
+ ensureProjects();const auto owner=activeSession_;const auto document=owner->value;const auto identity=document->identity();const auto originalPath=currentPath();
+ auto initialName=document->name();const auto suffixText=imageFileExtension(std::filesystem::path(initialName));const std::u32string ext(suffixText.begin(),suffixText.end());
+ for(const auto suffix:{U".moonsprite",U".aseprite",U".ase",U".png",U".jpg",U".jpeg",U".webp",U".ico",U".psd"})if(ext==suffix){initialName.resize(initialName.size()-ext.size());break;}if(initialName.empty())initialName=U"MoonSprite-project";
+ const auto target=documentSaveTarget(originalPath,document->sourceFilePath());auto format=SaveImageFormat::Native;if(runtimePreferences_.flag("files.saveOriginalFormat"))format=target?target->format:preferredSaveImageFormat(runtimePreferences_.index("files.saveFormat.Select"));
+ const char* formats[]={"moonsprite","png-auto","jpeg","webp","svg","ico","bmp","gif","psd","ase","aseprite"};
+ auto directory=std::filesystem::u8path(runtimePreferences_.get("files.saveDirectory.Text"));if(runtimePreferences_.index("files.saveLocationMode.Select")!=1){std::ifstream in(palettePreferencePath().parent_path()/"last-save-directory.txt",std::ios::binary);std::string path((std::istreambuf_iterator<char>(in)),{});if(!path.empty())directory=std::filesystem::u8path(path);}
+ if(directory.empty())directory=galleryDirectory();
+ auto validOwner=[&]{return currentDocument().identity()==identity&&std::find(projects_.begin(),projects_.end(),owner)!=projects_.end()&&owner->value==document&&owner->path==originalPath;};
+ configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
+ SaveAsDialog popup(font_,skin_,toolIcons_,utf8Text(initialName),formats[int(format)],directory,galleryDirectory(),(originalPath.empty()?document->sourceFilePath():originalPath).parent_path(),runtimePreferences_.exportScales,[this]{return recent_export_paths::load(recentSavePathsPath());},
+ [this,&validOwner](const std::filesystem::path& candidate,const std::string& selected)->std::optional<std::filesystem::path>{
+  if(!validOwner())throw std::runtime_error("另存为所属工程已改变，请重新打开。");
+  const auto f=selected=="moonsprite"?SaveImageFormat::Native:(selected=="png-auto"||selected=="png-rgba")?SaveImageFormat::Png:saveImageFormat(std::filesystem::u8path("file."+selected));
+  const auto initial=candidate.parent_path()/std::filesystem::path(framePngExportStem(candidate.filename().u32string(),U"MoonSprite-export")+std::filesystem::path(saveImageExtension(f)).u32string());
+  wchar_t filename[32768]{};wcsncpy_s(filename,initial.c_str(),_TRUNCATE);OPENFILENAMEW chooser{};chooser.lStructSize=sizeof(chooser);chooser.hwndOwner=GetActiveWindow();chooser.lpstrFile=filename;chooser.nMaxFile=32768;chooser.lpstrFilter=L"保存文件\0*.*\0\0";chooser.lpstrDefExt=saveImageExtension(f)+1;chooser.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_OVERWRITEPROMPT;
+  if(!chooseSaveFile_(&chooser)){if(CommDlgExtendedError())throw std::runtime_error("Cannot open save dialog");return {};}
+  if(!validOwner())throw std::runtime_error("另存为所属工程已改变，请重新打开。");std::filesystem::path path=filename;const auto ext=imageFileExtension(path);const auto expected=saveImageExtension(f);if(ext!=expected&&!(f==SaveImageFormat::Jpeg&&ext==L".jpeg"))path+=expected;return path;
+ },[this,&validOwner,identity](const SaveAsFormOptions& options){
+  if(!validOwner())throw std::runtime_error("另存为所属工程已改变，请重新打开。");
+  const bool previousGradient=gradientIoDialogOpen_;gradientIoDialogOpen_=false;struct RestoreGradientFlag{bool& flag;bool previous;~RestoreGradientFlag(){flag=previous;}} restoreGradientFlag{gradientIoDialogOpen_,previousGradient};
+  using namespace winrt::Windows::Data::Json;JsonObject request;request.Insert(L"name",JsonValue::CreateStringValue(winrt::to_hstring(options.name)));request.Insert(L"format",JsonValue::CreateStringValue(winrt::to_hstring(options.format)));request.Insert(L"scalePercent",JsonValue::CreateNumberValue(options.scalePercent));request.Insert(L"directory",JsonValue::CreateStringValue(winrt::to_hstring(options.directory.u8string())));request.Insert(L"includeTimelapse",JsonValue::CreateBooleanValue(options.includeTimelapse));
+  const auto previous=scriptSaving_;struct RestoreSaving{bool& value;bool previous;~RestoreSaving(){value=previous;}} restore{scriptSaving_,previous};scriptSaving_=true;
+  const bool immediate=saveProject(true,identity,winrt::to_string(request.Stringify()));const bool started=pending_==Pending::Saving&&saveJob_.version.identity==identity;if(!started&&pending_!=Pending::OpenError)return immediate;
+  ui::MessageLoop loop(manager());while(pending_==Pending::Saving){saveTick();loop.pumpMessages();}
+  if(pending_==Pending::OpenError){auto error=utf8Text(openError_);resolve(false);throw std::runtime_error(error);}
+  return started&&pending_==Pending::None;
+ },preferencesLanguage(*this));
+ // Opening the form does not settle floating pixels or a pending gradient.
+ const bool previousGradientDialog=gradientIoDialogOpen_;gradientIoDialogOpen_=true;struct RestoreGradientDialog{bool& flag;bool previous;~RestoreGradientDialog(){flag=previous;}}restoreGradientDialog{gradientIoDialogOpen_,previousGradientDialog};
+ popup.setDisplay(display(),false);const auto size=popup.minimumDialogSize(520*uiScale);const auto center=bounds().center();const int width=std::max(520*uiScale,size.w);ui::fit_bounds(display(),&popup,{center.x-width/2,center.y-size.h/2,width,size.h});popup.openWindowInForeground();requestFocus();refresh();if(scriptSaveClose_){scriptSaveClose_=false;auto close=new ui::CallbackMessage([this]{requestClose();});close->setRecipient(manager());manager()->enqueueMessage(close);}
+}
+
 bool Editor::saveProject(bool saveAs,std::uint64_t identity,std::optional<std::string> optionsJson) {
  if(!documentOpen_)return false;ensureProjects();const auto owner=saveProjectIndex(identity?identity:currentDocument().identity());if(!owner)return false;
  // Nested native dialogs can dispatch tab close/replacement. Keep both owners
@@ -1203,23 +1397,24 @@ bool Editor::saveProject(bool saveAs,std::uint64_t identity,std::optional<std::s
  value.commitFloatingPaste();if(*owner==activeProject_){if(!flushTimelapse())return false;}else if(auto session=value.recordingSession())session->flush(value);portableTimelapseSave_=false;
  using namespace winrt::Windows::Data::Json;
  JsonObject scriptOptions;if(optionsJson)scriptOptions=JsonObject::Parse(winrt::to_hstring(*optionsJson));
+ const auto priorRgba=requestedSavePngRgba_;struct RestoreRgba{bool& target;bool prior;~RestoreRgba(){target=prior;}}restoreRgba{requestedSavePngRgba_,priorRgba};requestedSavePngRgba_=optionsJson&&scriptOptions.HasKey(L"format")&&scriptOptions.GetNamedValue(L"format").ValueType()==JsonValueType::String&&scriptOptions.GetNamedString(L"format")==L"png-rgba";
  const auto oldScale=requestedSaveScale_;struct RestoreScale{int& value;int old;~RestoreScale(){value=old;}} restoreScale{requestedSaveScale_,oldScale};requestedSaveScale_=100;
  if(scriptOptions.HasKey(L"scalePercent")){const auto value=scriptOptions.GetNamedValue(L"scalePercent");if(value.ValueType()==JsonValueType::Number&&std::isfinite(value.GetNumber()))requestedSaveScale_=int(std::clamp(std::floor(value.GetNumber()+.5),1.,6400.));}
  const auto targetPolicy=documentSaveTarget(saveOwnerPath,value.sourceFilePath());
  auto target=targetPolicy?targetPolicy->path:std::filesystem::path{};
  auto format=targetPolicy?targetPolicy->format:SaveImageFormat::Native;const bool sourceImage=format!=SaveImageFormat::Native;
  const bool original=runtimePreferences_.flag("files.saveOriginalFormat");
- if(!optionsJson&&!saveAs&&!value.dirty()&&!target.empty()&&(sourceImage?original:!saveOwnerPath.empty())){status_=U"工程已保存";refresh();return true;}
+ if(!optionsJson&&!saveAs&&!value.dirty()&&!target.empty()&&(sourceImage?original:!saveOwnerPath.empty())){configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));status_=preferenceMessage(*this,U"workspace.save.done");refresh();return true;}
  const auto requestContext=workspace::SaveDecisionContext::capture(value,saveOwnerPath,format);
  auto validateOwner=[&]{
   const auto present=std::find(projects_.begin(),projects_.end(),saveSession);
   if(present==projects_.end()||saveSession->value!=saveDocument||!requestContext.matchesOwnerTarget(value,saveOwnerPath))
    throw std::runtime_error("保存所属工程或目标在确认期间发生变化，请重试。");
  };
- auto persist=[&](const std::filesystem::path& destination,bool sourceOnly){validateOwner();return savePath(destination,false,sourceOnly,requestContext.identity);};
+ auto persist=[&](const std::filesystem::path& destination,bool sourceOnly){validateOwner();if(saveAs)setProperty(std::make_shared<ui::Property>("moonsprite.save-as-request"));else removeProperty("moonsprite.save-as-request");return savePath(destination,false,sourceOnly,requestContext.identity);};
  auto decide=[&](bool preferred,const std::vector<std::string>& issues){
   if(format==SaveImageFormat::Psd||format==SaveImageFormat::Ase||format==SaveImageFormat::Aseprite){const int choice=confirmAsepriteSave(preferred,issues,format==SaveImageFormat::Psd);if(choice)validateOwner();return choice;}
-  SaveFormatDecisionDialog popup(font_,skin_,toolIcons_,preferred,issues,saveImageLabel(format));popup.setDisplay(display(),false);auto size=popup.initialSize();auto center=bounds().center();popup.setBounds({center.x-size.w/2,center.y-size.h/2,size.w,size.h});ui::Timer check(40,&popup);
+  configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));SaveFormatDecisionDialog popup(font_,skin_,toolIcons_,preferred,issues,saveImageLabel(format),preferencesLanguage(*this));popup.setDisplay(display(),false);auto size=popup.initialSize();auto center=bounds().center();popup.setBounds({center.x-size.w/2,center.y-size.h/2,size.w,size.h});ui::Timer check(40,&popup);
   if(smoke_&&asepriteSaveDecisionForSmoke_){check.Tick.connect([&]{check.stop();popup.smokeChoose(asepriteSaveDecisionForSmoke_(preferred,issues));});check.start();}
   popup.openWindowInForeground();requestFocus();refresh();const int choice=popup.result();if(choice)validateOwner();return choice;
  };
@@ -1237,15 +1432,15 @@ bool Editor::saveProject(bool saveAs,std::uint64_t identity,std::optional<std::s
   if(!optionsJson&&!saveAs&&!forceProject&&targetPolicy&&!saveOwnerPath.empty())return persist(target,false);
   if(forceProject)format=SaveImageFormat::Native;
   else if(target.empty())format=preferredSaveImageFormat(runtimePreferences_.index("files.saveFormat.Select"));
-  if(optionsJson&&!forceProject&&scriptOptions.HasKey(L"format")&&scriptOptions.GetNamedValue(L"format").ValueType()==JsonValueType::String){auto name=winrt::to_string(scriptOptions.GetNamedString(L"format"));if(name=="moonsprite")format=SaveImageFormat::Native;else{auto selected=saveImageFormat(std::filesystem::u8path("file."+name));if(selected!=SaveImageFormat::Native)format=selected;}}
+  if(optionsJson&&!forceProject&&scriptOptions.HasKey(L"format")&&scriptOptions.GetNamedValue(L"format").ValueType()==JsonValueType::String){auto name=winrt::to_string(scriptOptions.GetNamedString(L"format"));if(name=="moonsprite")format=SaveImageFormat::Native;else if(name=="png-auto"||name=="png-rgba")format=SaveImageFormat::Png;else{auto selected=saveImageFormat(std::filesystem::u8path("file."+name));if(selected!=SaveImageFormat::Native)format=selected;}}
   std::filesystem::path initial=target.empty()?std::filesystem::path(value.name()):target;
-  if(optionsJson&&scriptOptions.HasKey(L"name")&&scriptOptions.GetNamedValue(L"name").ValueType()==JsonValueType::String){auto name=scriptOptions.GetNamedString(L"name");std::wstring stem(name.c_str(),name.size());auto extension=std::filesystem::path(stem).extension().wstring();auto lower=extension;for(auto& c:lower)c=std::towlower(c);if(lower==L".moonsprite"||saveImageFormat(std::filesystem::path(L"file"+lower))!=SaveImageFormat::Native)stem.resize(stem.size()-extension.size());for(auto& c:stem)if(std::wstring(L"\\/:*?\"<>|").find(c)!=std::wstring::npos)c=L'_';auto first=stem.find_first_not_of(L" \t\r\n"),last=stem.find_last_not_of(L" \t\r\n");if(first!=std::wstring::npos)initial=stem.substr(first,last-first+1);}
+  if(optionsJson&&scriptOptions.HasKey(L"name")&&scriptOptions.GetNamedValue(L"name").ValueType()==JsonValueType::String)initial=std::filesystem::path(framePngExportStem(unicodeText(winrt::to_string(scriptOptions.GetNamedString(L"name"))),U"MoonSprite-project"));
   if(initial.filename().empty())initial=L"未命名";
-  if(format!=SaveImageFormat::Native)initial=normalizedImageSavePath(initial,format);else initial.replace_extension(L".moonsprite");
-  if(format!=SaveImageFormat::Native){int choice=confirm();if(!choice)return false;if(choice==1){format=SaveImageFormat::Native;initial.replace_extension(L".moonsprite");}}
+  initial=normalizedImageSavePath(initial,format);
+  if(format!=SaveImageFormat::Native){int choice=confirm();if(!choice)return false;if(choice==1){format=SaveImageFormat::Native;initial=normalizedImageSavePath(initial,format);}}
   const bool portable=optionsJson&&scriptOptions.HasKey(L"includeTimelapse")&&scriptOptions.GetNamedValue(L"includeTimelapse").ValueType()==JsonValueType::Boolean&&scriptOptions.GetNamedBoolean(L"includeTimelapse");
   if(optionsJson&&(!target.empty()&&!saveAs&&!forceProject)){portableTimelapseSave_=portable;return persist(target,false);}
-  if(optionsJson&&scriptOptions.HasKey(L"directory")&&scriptOptions.GetNamedValue(L"directory").ValueType()==JsonValueType::String){auto directory=winrt::to_string(scriptOptions.GetNamedString(L"directory"));auto first=directory.find_first_not_of(" \t\r\n"),last=directory.find_last_not_of(" \t\r\n");if(first!=std::string::npos){portableTimelapseSave_=portable;return persist(std::filesystem::u8path(directory.substr(first,last-first+1))/initial.filename(),false);}}
+  if(optionsJson&&scriptOptions.HasKey(L"directory")&&scriptOptions.GetNamedValue(L"directory").ValueType()==JsonValueType::String){auto directory=recent_export_paths::trim(winrt::to_string(scriptOptions.GetNamedString(L"directory")));if(!directory.empty()){portableTimelapseSave_=portable;return persist(std::filesystem::u8path(directory)/initial.filename(),false);}}
   static constexpr SaveImageFormat filterFormats[]={SaveImageFormat::Native,SaveImageFormat::Aseprite,SaveImageFormat::Psd,SaveImageFormat::Png,SaveImageFormat::Jpeg,SaveImageFormat::Webp,SaveImageFormat::Svg,SaveImageFormat::Ico,SaveImageFormat::Bmp,SaveImageFormat::Gif};
   for(;;){
    wchar_t filename[32768]{};wcsncpy_s(filename,initial.c_str(),_TRUNCATE);
@@ -1265,9 +1460,9 @@ bool Editor::saveProject(bool saveAs,std::uint64_t identity,std::optional<std::s
    if(dialog.nFilterIndex==2&&format==SaveImageFormat::Ase)selected=SaveImageFormat::Ase;
    std::filesystem::path path=filename;const auto requested=path;
    if(selected!=SaveImageFormat::Native)path=normalizedImageSavePath(path,selected);
-   else {auto lower=path.extension().wstring();for(auto& c:lower)c=std::towlower(c);if(lower!=L".moonsprite")path.replace_extension(L".moonsprite");}
+   else {const auto lower=imageFileExtension(path);if(lower!=L".moonsprite")path=replaceImageFileExtension(path,L".moonsprite");}
    if(path!=requested&&std::filesystem::exists(path)){showSaveError(std::runtime_error("请选择完整文件名以确认覆盖目标。"));return false;}
-   if(selected!=SaveImageFormat::Native){bool changedFormat=format!=selected;format=selected;if(changedFormat||(!approval||!approval->covers(format,imageSaveIssues(value,format)))){int choice=confirm();if(!choice)return false;if(choice==1){format=SaveImageFormat::Native;initial=path;initial.replace_extension(L".moonsprite");continue;}}return persist(path,false);}
+   if(selected!=SaveImageFormat::Native){bool changedFormat=format!=selected;format=selected;if(changedFormat||(!approval||!approval->covers(format,imageSaveIssues(value,format)))){int choice=confirm();if(!choice)return false;if(choice==1){format=SaveImageFormat::Native;initial=path;initial=replaceImageFileExtension(initial,L".moonsprite");continue;}}return persist(path,false);}
    if(optionsJson)portableTimelapseSave_=portable;
    if(!optionsJson&&saveAs&&!value.timelapseSettings().snapshots.empty()){const int choice=chooseTimelapsePortability();if(!choice)return false;validateOwner();portableTimelapseSave_=choice==2;}
    return persist(path,false);
@@ -1279,10 +1474,13 @@ bool Editor::saveProject(bool saveAs,std::uint64_t identity,std::optional<std::s
 // UI owns location/conflicts and bounded capture; existing encoders run on a worker.
 void Editor::runScriptExport(const std::string& optionsJson){
  using namespace winrt::Windows::Data::Json;
- if(pending_!=Pending::None||framePngBusy())return;
+ if(pending_!=Pending::None||framePngBusy()||!resolveGradientForIo())return;
  scriptSaving_=true;
  struct Guard{std::function<void()> done;~Guard(){done();}} guard{[&]{scriptExporting_=false;scriptSaving_=false;framePngProgress_=workspace::ExportProgress{};if(pending_==Pending::StaticExport||pending_==Pending::GifExport)resolve(false);if(scriptSaveClose_){scriptSaveClose_=false;auto message=new ui::CallbackMessage([this]{requestClose();});message->setRecipient(ui::Manager::getDefault());ui::Manager::getDefault()->enqueueMessage(message);}}};
  try{
+  // legacy workspace.exportActive resolves the gradient, then commits paste
+  // before validating targets or capturing an export snapshot.
+  currentDocument().commitFloatingPaste();
   const auto spec=JsonObject::Parse(winrt::to_hstring(optionsJson));
   auto string=[&](const wchar_t* key,const std::string& fallback=std::string{}){auto v=spec.GetNamedValue(key,JsonValue::CreateNullValue());return v.ValueType()==JsonValueType::String?winrt::to_string(v.GetString()):fallback;};
   auto number=[&](const wchar_t* key,int fallback){auto v=spec.GetNamedValue(key,JsonValue::CreateNullValue());return v.ValueType()==JsonValueType::Number&&std::isfinite(v.GetNumber())?int(std::clamp(std::floor(v.GetNumber()+.5),-2147483647.,2147483647.)):fallback;};
@@ -1319,7 +1517,7 @@ void Editor::runScriptExport(const std::string& optionsJson){
   if(directory.empty()){
    wchar_t filename[32768]{};auto initial=(preferredExportDirectory()/requested).wstring();if(initial.size()>=32768)throw std::length_error("Export path too long");std::copy(initial.begin(),initial.end(),filename);
    OPENFILENAMEW chooser{};chooser.lStructSize=sizeof(chooser);chooser.hwndOwner=GetActiveWindow();chooser.lpstrFile=filename;chooser.nMaxFile=32768;chooser.lpstrFilter=L"导出文件\0*.*\0\0";chooser.lpstrDefExt=extension+1;chooser.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST;
-   if(!chooseExportFile_(&chooser)){status_=U"已取消导出";return;}requested=filename;auto ext=requested.extension().wstring();for(auto& c:ext)c=std::towlower(c);if(ext!=extension)requested+=extension;directory=requested.parent_path();
+   if(!chooseExportFile_(&chooser)){status_=U"已取消导出";return;}requested=filename;const auto ext=imageFileExtension(requested);if(ext!=extension)requested+=extension;directory=requested.parent_path();
   }
   if(!std::filesystem::is_directory(directory))throw std::invalid_argument("Export directory does not exist");
   exportDirectory_=directory;exportFilename_->setText(requested.filename().u8string());
@@ -1403,10 +1601,10 @@ void Editor::restoreRecovery(const std::filesystem::path& archive,const std::str
         if(fallback){try{auto sidecar=archive;sidecar.replace_extension(L".json");std::ifstream meta(sidecar,std::ios::binary|std::ios::ate);if(meta&&meta.tellg()>=0&&meta.tellg()<=1024*1024){std::string text(std::size_t(meta.tellg()),'\0');meta.seekg(0);if(meta.read(text.data(),std::streamsize(text.size()))){const auto record=project::decodeRecoveryRecord(text);fallback=record.id!=id||record.name!=id;}}}catch(const std::exception&) {}}
         if(!fallback||imported.name.empty())imported.name=name;return project::createEditableDocument(std::move(imported));
       },U"恢复工程",&toolIcons_);
-      loading.setDisplay(display(),false);const auto size=loading.minimumDialogSize(bounds().w);loading.setBounds({bounds().center().x-size.w/2,bounds().center().y-size.h/2,size.w,size.h});
+      configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));loading.setLanguage(preferencesLanguage(*this));loading.setDisplay(display(),false);const auto size=loading.minimumDialogSize(bounds().w);loading.setBounds({bounds().center().x-size.w/2,bounds().center().y-size.h/2,size.w,size.h});
       openCandidate_=loading.run([this]{return pending_==Pending::None&&!currentDocument().strokeActive()&&!ui::Manager::getDefault()->getCapture();});candidateRecovery_=true;candidateRecoveryId_=id;ask(Pending::Open);
       if(report->droppedTimelapseFrames){status_=timelapseRestoreWarning(*report);refresh();}
-    }catch(const std::exception& e){showSaveError(e);errorTitle_=U"无法恢复工程";}
+    }catch(const std::exception& e){showSaveError(e);configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));auto message=preferenceMessage(*this,U"workspace.recovery.restoreError");const auto marker=message.find(U"{name}");if(marker!=std::u32string::npos)message.replace(marker,6,name);status_=message;errorTitle_=message;}
 }
 
 void Editor::setRecoveryPreferences(recovery::Preferences preferences) {
@@ -1421,9 +1619,17 @@ void Editor::loadRecoveries(bool startup) {
 
     if(recoveryDiscardWorker_.valid())return;
     if(smoke_&&recoveryCatalogWorker_.valid()){recoveryCatalogWorker_.wait();homeRecoveryTick();}
-    if(!recoveryCatalog_.beginLoad(startup))return;
-
-    const auto directory=recoveryDirectory();recoveryCatalogWorker_=std::async(std::launch::async,[directory]{return project::listRecoveryRecords(directory);});
+    if(!recoveryCatalog_.dispatchLoad(startup,[this]{
+      const auto directory=recoveryDirectory();
+      const auto days=recoveryPreferences_.retentionDays;
+      recoveryCatalogWorker_=std::async(std::launch::async,[directory,days]{return project::listRetainedRecoveryRecords(directory,days);});
+    })){
+      if(recoveryCatalog_.status()==recovery::CatalogStatus::Failed){
+        configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
+        status_=preferenceMessage(*this,U"workspace.recovery.readError");refresh();
+      }
+      return;
+    }
     if(smoke_){recoveryCatalogWorker_.wait();homeRecoveryTick();}
 
     refresh();
@@ -1443,8 +1649,8 @@ void Editor::runScriptWorkspace(const std::string& path,const std::string& optio
  if(path=="document.create"){
   try{
    auto size=[&](const wchar_t* key){const auto v=spec.GetNamedValue(key,JsonValue::CreateNullValue());const auto n=v.ValueType()==JsonValueType::Number&&std::isfinite(v.GetNumber())?std::max(1.,std::trunc(v.GetNumber())):64.;if(n>32768)throw std::length_error("Canvas dimension exceeds native limit");return int(n);};
-   auto mode=text(L"colorMode","rgba");if(mode=="indexed")throw std::logic_error("Native indexed document creation is not yet migrated");
-   auto name=text(L"name","Sprite");auto created=std::make_unique<Document>(Document::withBuiltinPalette(size(L"width"),size(L"height"),unicodeText(name)));created->setImportedColorMode(mode=="grayscale"?color_mode::Mode::Grayscale:color_mode::Mode::Rgba);created->setImportedPixelFormat(color_mode::PixelFormat(runtimePreferences_.index("colorLayers.pixelFormat.Select")));addProject(std::move(*created));usageStatistics_.recordEvent("newProject");refresh();
+   auto mode=text(L"colorMode","rgba");
+   auto name=text(L"name","Sprite");auto created=std::make_unique<Document>(Document::withBuiltinPalette(size(L"width"),size(L"height"),unicodeText(name),mode=="indexed"?color_mode::Mode::Indexed:mode=="grayscale"?color_mode::Mode::Grayscale:color_mode::Mode::Rgba));created->setImportedPixelFormat(color_mode::PixelFormat(runtimePreferences_.index("colorLayers.pixelFormat.Select")));addProject(std::move(*created));usageStatistics_.recordEvent("newProject");refresh();
   }catch(const std::exception& e){status_=U"创建工程失败："+unicodeText(e.what());invalidate();}
  }else{
   const auto value=spec.GetNamedValue(L"path",JsonValue::CreateNullValue());const auto filename=value.ValueType()==JsonValueType::Null?text(L"value"):text(L"path");
@@ -1483,7 +1689,7 @@ void Editor::chooseProject() {
       // A single file never asks for sequence import in legacy. Avoid entering
       // the large assembly stack when called from an in-flight Lua result.
       if(sequencePaths.size()==1)host.open(sequencePaths.front());
-      else openImageSequenceDocuments(font_,skin_,toolIcons_,display(),bounds(),palettePreferencePath().parent_path()/"image-sequence-v1.txt",sequencePaths,std::move(host),{},[this]{return pending_==Pending::None&&!currentDocument().strokeActive()&&!ui::Manager::getDefault()->getCapture();});
+      else openImageSequenceDocuments(font_,skin_,toolIcons_,display(),bounds(),palettePreferencePath().parent_path()/"image-sequence-v1.txt",sequencePaths,std::move(host),{},[this]{return pending_==Pending::None&&!currentDocument().strokeActive()&&!ui::Manager::getDefault()->getCapture();},preferencesLanguage(*this));
       if(!failures.empty()){showSaveError(std::runtime_error(utf8Text(failures)));errorTitle_=U"无法打开选择的文件";refresh();}
     }
 
@@ -1491,7 +1697,7 @@ void Editor::chooseProject() {
 
       openError_=U"无法打开文件选择器";pending_=Pending::OpenError;layoutModal();layoutPalette();
 
-      dialogClose_->setVisible(true);discard_->setVisible(false);keep_->caption=U"确定";keep_->setVisible(true);invalidate();
+      dialogClose_->setVisible(true);discard_->setVisible(false);keep_->caption=preferenceMessage(*this,U"common.ok");keep_->setVisible(true);invalidate();
 
     }
 
@@ -1507,11 +1713,13 @@ void Editor::showNewDocument(bool verify) {
 
     });
 
+    popup.setLanguage(verify?0:runtimePreferences_.index("general.language.Select"));
+    popup.setSizePresets(verify?preferences::RuntimeSettings::defaultDocumentSizes():runtimePreferences_.documentSizes);
     popup.setRecordingDefault(verify?false:runtimePreferences_.flag("general.timelapseRecordingEnabled"));
     popup.createWithMode=[this](std::u32string name,int width,int height,bool record,color_mode::Mode mode){
-      try{auto created=Document::withBuiltinPalette(width,height,std::move(name));created.setImportedPixelFormat(color_mode::PixelFormat(runtimePreferences_.index("colorLayers.pixelFormat.Select")));created.setImportedColorMode(mode);created.mutableTimelapseSettings().enabled=record;addProject(std::move(created));usageStatistics_.recordEvent("newProject");return true;}catch(const std::exception& e){status_=unicodeText(e.what());return false;}
+      try{auto created=Document::withBuiltinPalette(width,height,std::move(name),mode);created.setImportedPixelFormat(color_mode::PixelFormat(runtimePreferences_.index("colorLayers.pixelFormat.Select")));created.mutableTimelapseSettings().enabled=record;addProject(std::move(created));usageStatistics_.recordEvent("newProject");return true;}catch(const std::exception& e){status_=unicodeText(e.what());return false;}
     };
-    popup.setDisplay(display(),false);const auto area=bounds();popup.setBounds({area.center().x-160*uiScale,area.center().y-125*uiScale,320*uiScale,popup.preferredHeight(320)*uiScale});
+    popup.setDisplay(display(),false);const auto area=bounds();const int width=std::max(320*uiScale,popup.minimumDialogSize(320*uiScale).w);popup.setBounds({area.center().x-width/2,area.center().y-125*uiScale,width,popup.preferredHeight(width/uiScale)*uiScale});
     popup.probeClipboard(verify?new_document::SizeReader([]{return std::optional<new_document::Size>{{23,17}};}):smoke_?new_document::SizeReader([]{return std::optional<new_document::Size>{};}):pixelClipboard_.newDocumentSizeReader(layerClipboardSnapshot_.has_value()));
 
     int geometryPhase=0;std::vector<gfx::Color> incremental;
@@ -1532,7 +1740,7 @@ void Editor::showNewDocument(bool verify) {
 
       }
 
-      if(geometryPhase==18){writeSmokeFrame(surface.get(),assets_.parent_path()/"new-document-dialog.bmp");popup.smokeClipboard();popup.smoke(false);popup.smokeLarge(0);++geometryPhase;return;}
+      if(geometryPhase==18){writeSmokeFrame(surface.get(),assets_.parent_path()/"new-document-dialog.bmp");popup.smokeClipboard();popup.smoke(false);popup.smokeLanguages([&](int locale){if(locale==1||locale==4){popup.manager()->invalidate();popup.manager()->flushRedraw();popup.manager()->dispatchMessages();popup.manager()->flipAllDisplays();writeSmokeFrame(surface.get(),assets_.parent_path()/("new-document-language-"+std::to_string(locale)+".bmp"));}});popup.smokeLarge(0);++geometryPhase;return;}
       if(geometryPhase==19){writeSmokeFrame(surface.get(),assets_.parent_path()/"new-document-large-invalid.bmp");popup.smokeLarge(1);++geometryPhase;return;}
       if(geometryPhase==20){writeSmokeFrame(surface.get(),assets_.parent_path()/"new-document-large.bmp");popup.smokeLarge(2);++geometryPhase;timer->stop();}
 
@@ -1542,6 +1750,32 @@ void Editor::showNewDocument(bool verify) {
 
   }
 
-void Editor::requestClose() {if(scriptSaving_){scriptSaveClose_=true;return;}if(importSheetTask_)return;if(gradientIoDialogOpen_)return;if(DocumentLoadingDialog::deferClose([this]{requestClose();}))return;if(!resolveGradientForIo())return;flushBrushSizePreferences();if(!backgroundSaves_.empty()||!queuedSaves_.empty()){closeAfterBackgroundSaves_=true;return;}if(pending_==Pending::Saving){closeAfterSave_=true;return;}ask(Pending::Close);}
+void Editor::smokeDocumentSizePresets(){
+ smoke_=true;homeOpen_=false;documentOpen_=true;replaceDocumentForSmoke(Document(8,8));refresh();const auto saved=runtimePreferences_;const auto pixels=currentDocument().canvasPixels();const auto revision=currentDocument().revision(),history=currentDocument().historyPosition();
+ struct Restore{std::function<void()> fn;~Restore(){fn();}}restore{[&]{if(pending_==Pending::Preferences)resolve(false);runtimePreferences_=saved;}};
+ auto require=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};
+ auto add=[&]{for(std::size_t i=0;i<preferences::catalog().size();++i)if(std::string(preferences::catalog()[i].id)=="presets.addSize"){auto button=dynamic_cast<PixelButton*>(preferenceRows_[i]);require(button&&button->isEnabled(),"Add dimension action unavailable");button->Click();return;}throw std::runtime_error("Missing add dimension action");};
+ runtimePreferences_.documentSizes=preferences::RuntimeSettings::defaultDocumentSizes();showPreferences();preferenceTabs_[10]->Click();require(modalControl(preferenceSizeRows_[0].width)&&modalControl(preferenceSizeRows_[0].height)&&modalControl(preferenceSizeRows_[0].remove),"Dimension modal input blocked");
+ preferenceSizeRows_[0].width->setText("73");preferenceSizeRows_[0].height->setText("41");add();require(runtimePreferenceDraft_.documentSizes.front()==std::array<int,2>{73,41}&&runtimePreferenceDraft_.documentSizes.back()==std::array<int,2>{64,64}&&runtimePreferenceDraft_.documentSizes.size()==7,"Dimension add lost draft edits");preferenceSizeRows_[6].remove->Click();require(runtimePreferenceDraft_.documentSizes.size()==6,"Dimension delete failed");resolve(false);require(runtimePreferences_.documentSizes==preferences::RuntimeSettings::defaultDocumentSizes(),"Dimension Cancel leaked");
+ showPreferences();preferenceTabs_[10]->Click();const std::array<std::array<const char*,2>,6> values{{{"73","41"},{"73","41"},{"9.5","10.5"},{"0","17000"},{"256","256"},{"320","180"}}};for(std::size_t i=0;i<values.size();++i){preferenceSizeRows_[i].width->setText(values[i][0]);preferenceSizeRows_[i].height->setText(values[i][1]);}require(applyPreferences(),"Dimension Apply failed");resolve(false);
+ const std::vector<std::array<int,2>> expected{{73,41},{10,11},{1,16384},{256,256},{320,180}};require(runtimePreferences_.documentSizes==expected,"Dimension normalize/order/dedup mismatch");
+ const auto output=assets_.parent_path()/"document-size-presets-owned";std::filesystem::create_directories(output);const auto encoded=runtimePreferences_.encode();writeExportBytesAtomic(output/"preferences.txt",std::vector<std::uint8_t>(encoded.begin(),encoded.end()));{std::ifstream in(output/"preferences.txt");runtimePreferences_=preferences::RuntimeSettings::decode(in);}require(runtimePreferences_.documentSizes==expected,"Dimension storage reload mismatch");
+ showPreferences();preferenceTabs_[10]->Click();while(runtimePreferenceDraft_.documentSizes.size()>1)preferenceSizeRows_[0].remove->Click();require(!preferenceSizeRows_[0].remove->isEnabled(),"Final dimension row deletable");resolve(false);
+ showPreferences();preferenceTabs_[10]->Click();for(int i=0;i<25;++i)add();preferenceContentPixels_=(preferenceSizeRowsY_+int(runtimePreferenceDraft_.documentSizes.size()-1)*(textControlHeight+preferenceOptionGap))*uiScale;layoutModal();require(preferenceSizeRows_[runtimePreferenceDraft_.documentSizes.size()-1].width->isVisible(),"Long dimension list unreachable");resolve(false);
+ NewDocumentDialog popup(font_,skin_,toolIcons_,output/"named-presets.txt",[](std::u32string,int,int){return false;});popup.setDisplay(display(),false);popup.setBounds({20,20,320*uiScale,popup.preferredHeight(320)*uiScale});popup.openWindow();popup.smokeSizePresets(runtimePreferences_.documentSizes);
+ std::vector<std::array<int,2>> many;for(int i=0;i<30;++i)many.push_back({50+i,70+i});popup.smokeSizePresets(many);
+ auto capture=[&](ui::Widget& root,const auto& path){auto surface=os::instance()->makeRgbaSurface(bounds().x2(),bounds().y2());surface->clear();auto layer=display()->backLayer();auto prior=layer->surface();layer->setSurface(surface);try{std::vector<ui::Widget*> widgets{&root};for(std::size_t i=0;i<widgets.size();++i){auto widget=widgets[i];if(!widget->isVisible())continue;for(auto child:widget->children())widgets.push_back(child);auto rect=widget->bounds()&bounds();if(rect.isEmpty())continue;ui::PaintMessage message(0,rect);widget->sendMessage(&message);}}catch(...){layer->setSurface(prior);throw;}layer->setSurface(prior);writeSmokeFrame(surface.get(),path);};
+ popup.setVisible(true);capture(popup,output/"new-dialog.bmp");popup.closeWindow(nullptr);showPreferences();preferenceTabs_[10]->Click();capture(*this,output/"preferences.bmp");resolve(false);
+ require(currentDocument().canvasPixels()==pixels&&currentDocument().revision()==revision&&currentDocument().historyPosition()==history,"Dimensions changed artwork/history");std::ofstream(output/"passed.txt")<<"Actual add/edit/delete/Cancel/Apply/normalization/storage reload, modal and long list scroll; new dialog dynamic dimensions/overflow/clipboard protection; artwork isolation passed";
+}
+
+void Editor::requestClose() {if(closingWorkspace_)return;if(scriptSaving_){scriptSaveClose_=true;return;}if(importSheetTask_)return;if(gradientIoDialogOpen_)return;if(DocumentLoadingDialog::deferClose([this]{requestClose();}))return;
+// Legacy hasDialog rejects exit before preparation; saves retain their existing
+// deferred-close path and inline layer-opacity edits settle at the IO boundary.
+if(pending_!=Pending::None&&pending_!=Pending::Saving&&pending_!=Pending::LayerOpacity)return;
+// Legacy useAppWindowLifecycle.prepare publishes software preferences before
+// a pending-gradient or unsaved-document choice, even if exit is cancelled.
+flushColorRoles();if(!smoke_)if(auto state=NativeWindowState::current())state->persist(false);
+if(!resolveGradientForIo())return;flushBrushSizePreferences();if(!backgroundSaves_.empty()||!queuedSaves_.empty()){closeAfterBackgroundSaves_=true;return;}if(pending_==Pending::Saving){closeAfterSave_=true;return;}ask(Pending::Close);}
 
 }

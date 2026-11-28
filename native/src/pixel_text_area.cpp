@@ -2,6 +2,7 @@
 #include "text_edit_navigation.h"
 #include "pixel_input_menu.h"
 #include "native_text_clipboard.h"
+#include "native_ime_message.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -174,6 +175,10 @@ PixelTextArea::CaretStop PixelTextArea::at(gfx::Point physical)const{
  }
 
 bool PixelTextArea::onProcessMessage(ui::Message* msg){
+ if(msg->type()==ImeResultMessage::messageType()){
+  if(isVisible()&&isEnabled())replace(static_cast<ImeResultMessage*>(msg)->text);
+  return true;
+ }
   auto editMenu=[&](gfx::Point position){
    PixelInputMenu menu(skin_);const bool selected=caret_!=anchor_;
    auto clipboard=ui::UISystem::instance()->clipboardDelegate();

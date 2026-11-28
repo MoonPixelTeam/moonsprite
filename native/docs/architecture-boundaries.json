@@ -152,8 +152,11 @@
     "moon-recovery": "codec",
     "moon-timelapse-io": "codec",
     "moon-atomic-file": "platform",
+    "moon-brush-preferences": "platform",
     "moon-screen-color": "platform",
-    "moon-extension-js": "extension"
+    "moon-extension-js": "extension",
+    "moon-extension-image-codec": "codec",
+    "moon-legacy-browser": "platform"
   },
   "testTargets": [
     "*-tests"
@@ -217,9 +220,34 @@
       "build/generated/public_header_reference_image_panel.cpp",
       "build/generated/public_header_free_tile_instances_panel.cpp",
       "build/generated/public_header_tileset_management_panel.cpp"
+    ],
+    "ui-lib": [
+      "build/generated/moonsprite_tooltips.cpp",
+      "build/generated/moonsprite_display.cpp"
     ]
   },
   "externalTargets": [
+    {
+      "patterns": [
+        "legacy_tool_normalizer.cpp",
+        "legacy_tool_normalizer.h"
+      ],
+      "module": "platform"
+    },
+    {
+      "patterns": [
+        "native_tool_import.cpp",
+        "native_tool_import.h"
+      ],
+      "module": "application"
+    },
+    {
+      "patterns": [
+        "leveldb",
+        "snappy"
+      ],
+      "module": "platform"
+    },
     {
       "patterns": [
         "ui-lib",
@@ -293,6 +321,96 @@
   "headers": [
     {
       "patterns": [
+        "legacy_extension_adapter.h"
+      ],
+      "module": "extension"
+    },
+    {
+      "patterns": [
+        "tool_rail_memory.h",
+        "popup_panel_sizes.h",
+        "symmetry_axis_hit.h"
+      ],
+      "module": "shared"
+    },
+    {
+      "patterns": [
+        "ink_preferences.h"
+      ],
+      "module": "core"
+    },
+    {
+      "patterns": [
+        "legacy_preference_bindings.h"
+      ],
+      "module": "shared"
+    },
+    {
+      "patterns": [
+        "legacy_browser_storage.h"
+      ],
+      "module": "shared"
+    },
+    {
+      "patterns": [
+        "native_home_import.h"
+      ],
+      "module": "application"
+    },
+    {
+      "patterns": [
+        "legacy_browser_storage.cpp"
+      ],
+      "module": "platform"
+    },
+    {
+      "patterns": [
+        "image_orientation.h",
+        "browser_raster_pixels.h",
+        "png_storage_decode.h",
+        "png_animation.h"
+      ],
+      "module": "codec"
+    },
+    {
+      "patterns": [
+        "legacy_brush_rotation_trig.h",
+        "document_slice_names.h"
+      ],
+      "module": "core"
+    },
+    {
+      "patterns": [
+        "canvas_adaptive_contrast.h",
+        "painting_cursor.h",
+        "painting_cursor_materials.h",
+        "canvas_gradient_guide.h",
+        "key_display.h",
+        "editor_key_display.h",
+        "canvas_device_tools.h",
+        "editor_device_tools.h",
+        "tablet_input_pad.h",
+        "editor_touch.h",
+        "editor_theme.h",
+        "native_tooltip_policy.h",
+        "native_tooltip_content.h",
+        "native_tooltip_check.h",
+        "native_app_luminance.h",
+        "native_tool_rail_grip.h",
+        "native_tool_icon_size.h",
+        "native_preference_search.h",
+        "home_link_icons.h"
+      ],
+      "module": "ui"
+    },
+    {
+      "patterns": [
+        "extension_image_codec.h"
+      ],
+      "module": "codec"
+    },
+    {
+      "patterns": [
         "history_commands.h",
         "playback_session.h",
         "ui_frame_capture.h",
@@ -316,7 +434,8 @@
         "system_string_compare.h",
         "system_winrt_apartment.h",
         "system_atomic_file.h",
-        "system_screen_color.h"
+        "system_screen_color.h",
+        "system_locale.h"
       ],
       "module": "platform"
     },
@@ -343,7 +462,8 @@
         "extension_form_image.h",
         "extension_form_window.h",
         "lua_script_window_host.h",
-        "lua_script_numeric_widgets.h"
+        "lua_script_numeric_widgets.h",
+        "background_preset_grid.h"
       ],
       "module": "ui"
     },
@@ -372,6 +492,13 @@
     }
   ],
   "externalHeaders": [
+    {
+      "patterns": [
+        "leveldb/*",
+        "helpers/memenv/*"
+      ],
+      "module": "platform"
+    },
     {
       "patterns": [
         "ui/*",
@@ -405,7 +532,8 @@
         "winerror.h",
         "propvarutil.h",
         "wrl/*",
-        "winsqlite/*"
+        "winsqlite/*",
+        "icu.h"
       ],
       "module": "platform"
     },

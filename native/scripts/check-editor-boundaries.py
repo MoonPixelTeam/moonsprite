@@ -120,7 +120,7 @@ def inspect(native):
     retired_view_fields = ("canvas_", "zoom_", "viewRotation_", "tileRepeat_", "layerScroll_",
                            "frameScroll_", "layerScrollRemainder_", "frameScrollRemainder_",
                            "paletteScrollPixels_", "frameSelectionExplicit_",
-                           "timelineSelectionGuidesVisible_", "recentColors_", "selectionPivot_",
+                           "timelineSelectionGuidesVisible_", "selectionPivot_",
                            "drawingAnchor_", "drawingAnchorVisible_", "drawFromCanvasCenter_",
                            "showSelectionOutline_", "selectionOutlineIdentity_", "luminanceDocumentIdentity_",
                            "selectionPivotVisible_", "paletteScrollXPixels_",
@@ -135,6 +135,14 @@ def inspect(native):
     for field in retired_view_fields:
         if re.search(r'\b' + re.escape(field) + r'\s*(?:[=,;{])', declaration):
             errors.append(f"Session view must not regain a duplicate Editor field: {field}")
+    # Actual legacy recent-colors.ts is application storage, not session view.
+    if re.search(r'\bRecentColors\s+recent\s*;', declaration):
+        errors.append("Recent colors must have one application owner, not a session copy")
+    # legacy eyedropper-source.ts reads global storage for every sample.
+    for name, path in files.items():
+        text = path.read_text(encoding="utf-8")
+        if re.search(r'currentTools\(\)\.eyedropperSource\b', text) or (name == "tool_session_state.h" and re.search(r'\bEyedropperSource\s+eyedropperSource\b', text)):
+            errors.append(f"{name}: Eyedropper source must have one application owner, not a session copy")
     retired_tool_fields = ("selectionTool_", "shapeTool_", "eyedropperTool_", "zoomTool_",
                            "gradientTool_", "fillTool_", "handTool_", "eraser_", "moveTool_",
                            "textTool_", "rotateTool_", "smoothTool_", "airbrushTool_", "liquifyTool_",
@@ -149,7 +157,7 @@ def inspect(native):
                            "pencilImageBrush_", "brushDynamics_", "airbrushSettings_", "liquifyOptions_",
                            "smoothStrength_", "smoothAngle_", "smoothBrush_", "temporaryBrushReturnProfile_",
                            "temporaryBrushCapture_", "temporaryBrushActive_", "moveAutoSelect_",
-                           "eyedropperSource_", "magicEraserContiguous_")
+                           "magicEraserContiguous_", "liquifyResetPosition_", "liquifyResetIdentity_", "liquifyResetRevision_")
     for field in retired_tool_fields:
         if re.search(r'\b' + re.escape(field) + r'\s*(?:[=,;{])', declaration):
             errors.append(f"Session tools must not regain a duplicate Editor field: {field}")
@@ -166,7 +174,7 @@ def inspect(native):
         errors.append("Refresh must not coordinate ordinary selection pivots")
     if re.search(r'\b(?:buildSpriteSheetImage|updateSpriteSheetPreview|spriteSheetPreviewTick)\s*\(|\bsheetPreviewTimer_\b', refresh):
         errors.append("Refresh must not compose or schedule sprite-sheet previews")
-    if re.search(r'currentView\(\)\.recent\s*=|\brecentDrag_\.reset\s*\(', refresh):
+    if re.search(r'currentView\(\)\.recent\s*=|\brecentColors_\s*=|\brecentDrag_\.reset\s*\(', refresh):
         errors.append("Refresh must not reset session recent colors")
     if re.search(r'\b(?:maskSelectionHistory|projectMaskSelectionHistory|bindTimelineSelection)\s*\(', refresh) or re.search(r'\.mask(?:Serial|Identity)\b', refresh):
         errors.append("Refresh must not bind or consume mask selection history")

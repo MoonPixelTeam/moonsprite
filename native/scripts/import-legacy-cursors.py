@@ -65,5 +65,11 @@ for name, variable, x, y in entries:
         else: shutil.copy2(path, target / filename)
         copied.add(filename)
     lines.append(f'{name} {filename} {x} {y}')
+# System-cursor preference retains the legacy built-in rotation fallback images.
+for variable in re.findall(r"builtinSource: (\w+)", table):
+    path = source / imports[variable]
+    if path.name not in copied:
+        shutil.copy2(path, target / path.name)
+        copied.add(path.name)
 (target/'cursors.txt').write_text('\n'.join(lines)+'\n', encoding='utf-8')
 print(f'Imported {len(entries)} cursor definitions, {len(copied)} images')

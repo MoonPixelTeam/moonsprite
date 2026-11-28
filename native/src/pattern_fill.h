@@ -1,5 +1,6 @@
 #pragma once
 #include "brush.h"
+#include "procedural_fill.h"
 #include <map>
 #include <stdexcept>
 #include <optional>
@@ -16,12 +17,14 @@ struct PatternBrush {
  std::vector<std::uint8_t> coverage;
  std::vector<std::uint32_t> colors,paintColors;
  bool selectionColorMapping=false;
+ int proceduralKind=-1;procedural::Settings proceduralSettings{};
 };
 struct PatternFillOptions {
  FillTexture texture=FillTexture::Solid;int textureScale=1,brushSize=1;
  PatternMode mode=PatternMode::Default;PatternPaintMode paintMode=PatternPaintMode::Paint;
  bool thresholdMode=false,invert=false;int threshold=128,blackPoint=0,whitePoint=255;
  PatternSettings settings;std::vector<PatternBrush> brushes;std::optional<std::uint32_t> randomSeed;
+ std::array<procedural::Settings,4> proceduralSettings=procedural::defaults();bool proceduralAntialias=false;int proceduralAntialiasStrength=20;
 };
 inline int patternWrapped(int x,int length){return (x%length+length)%length;}
 // The bitmaps are the actual legacy tools-pixel-edit.ts texturePatterns.
@@ -33,6 +36,10 @@ inline bool fillTextureContains(FillTexture texture,int x,int y,int scale=1){
  if(texture==FillTexture::Solid)return true;scale=std::clamp(scale,1,16);
  return patterns[int(texture)-1][patternWrapped(int(std::floor(double(y)/scale)),8)][patternWrapped(int(std::floor(double(x)/scale)),8)]=='1';
 }
+inline PatternBrush makeProceduralFillBrush(int kind,procedural::Settings settings){PatternBrush b;b.width=b.height=64;b.intrinsicSize=false;b.proceduralKind=kind;b.proceduralSettings=procedural::normalize(kind,settings);b.coverage.resize(4096);for(int y=0;y<64;++y)for(int x=0;x<64;++x)b.coverage[y*64+x]=std::uint8_t(procedural::coverage(kind,x,y,b.proceduralSettings));return b;}
+inline int proceduralFillCoverage(int coverage,int x,int y,const PatternFillOptions& p){static constexpr int dither[16]={0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};if(p.invert)coverage=255-coverage;coverage=std::clamp(int(std::floor((coverage-p.blackPoint)*255./std::max(1,p.whitePoint-p.blackPoint)+.5)),0,255);const int boundary=p.thresholdMode?p.threshold:dither[((y%4+4)%4)*4+(x%4+4)%4]*16;if(!p.proceduralAntialias)return p.thresholdMode?(coverage>=boundary?255:0):(coverage>boundary?255:0);if(coverage==0||coverage==255)return coverage;const int band=std::max(1,int(std::floor(std::min(100,p.proceduralAntialiasStrength)*.64+.5)));return coverage>=boundary+band?255:coverage>=boundary-band?128:0;}
+inline void writeProceduralFillSettings(std::ostream& out,const PatternFillOptions& p){out<<"procedural-fill-v1 "<<p.proceduralAntialias<<' '<<p.proceduralAntialiasStrength<<' '<<p.thresholdMode<<' '<<p.threshold<<' '<<p.blackPoint<<' '<<p.whitePoint<<' '<<p.invert;for(auto s:p.proceduralSettings)out<<' '<<s.seed<<' '<<s.scale<<' '<<s.detail<<' '<<s.variation<<' '<<s.angle;out<<'\n';}
+inline void readProceduralFillSettings(std::istream& in,PatternFillOptions& p){std::string tag;if(!(in>>tag))return;if(tag!="procedural-fill-v1")throw std::runtime_error("Invalid procedural fill settings");auto candidate=p;int aa,threshold,invert;if(!(in>>aa>>candidate.proceduralAntialiasStrength>>threshold>>candidate.threshold>>candidate.blackPoint>>candidate.whitePoint>>invert))throw std::runtime_error("Truncated procedural fill settings");candidate.proceduralAntialias=aa!=0;candidate.thresholdMode=threshold!=0;candidate.invert=invert!=0;candidate.proceduralAntialiasStrength=std::clamp(candidate.proceduralAntialiasStrength,1,100);candidate.threshold=std::clamp(candidate.threshold,0,255);candidate.blackPoint=std::clamp(candidate.blackPoint,0,255);candidate.whitePoint=std::clamp(candidate.whitePoint,0,255);for(int k=0;k<4;++k){auto& s=candidate.proceduralSettings[k];if(!(in>>s.seed>>s.scale>>s.detail>>s.variation>>s.angle))throw std::runtime_error("Truncated procedural brush settings");s=procedural::normalize(k,s);}p=std::move(candidate);}
 struct PatternSample {int coverage=0;std::uint32_t color=0;bool hasColor=false;};
 // Direct port of pattern-fill.ts spatial buckets and pattern-fill-sampler.ts.
 class PatternFillSampler {
@@ -40,7 +47,7 @@ class PatternFillSampler {
  PatternFillOptions options_;std::uint32_t foreground_;int originX_=0,originY_=0;double cell_=1;
  std::vector<Stamp> stamps_;std::map<std::pair<int,int>,std::vector<std::size_t>> bins_;
  PatternSample source(std::size_t i,int x,int y)const{
-  const auto& b=options_.brushes[i];const auto& colors=b.paintColors.empty()?b.colors:b.paintColors;
+  const auto& b=options_.brushes[i];if(b.proceduralKind>=0)return {proceduralFillCoverage(procedural::at(b.proceduralKind,x,y,64,b.proceduralSettings),x,y,options_),0,false};const auto& colors=b.paintColors.empty()?b.colors:b.paintColors;
   if(colors.size()==std::size_t(b.width)*b.height){auto c=colors[patternWrapped(y,b.height)*b.width+patternWrapped(x,b.width)];return (c>>24)?PatternSample{255,c,true}:PatternSample{};}
   const int size=options_.paintMode==PatternPaintMode::Paint?std::max(1,options_.brushSize):std::max(b.width,b.height);
   const int sx=b.intrinsicSize?patternWrapped(x,b.width):patternWrapped(x,size)*b.width/size;

@@ -14,7 +14,7 @@ class ScriptNumberEntry final:public PixelEntry {
  void normalize(){if(updating_)return;try{const auto parsed=evaluateExpression();if(!parsed)return;const auto next=normalized(*parsed);if(next!=value_){value_=next;if(changed)changed(value_);}if(next!=*parsed)displayValue();}catch(...){}}
  void displayValue(){std::ostringstream out;out.precision(17);out<<value_;updating_=true;setText(out.str());updating_=false;}
 public:
- std::function<void(double)> changed;std::function<void()> committed;
+ std::function<void(double)> changed;std::function<void()> committed,submitted;
  ScriptNumberEntry(const PixelFont& font,const Skin& skin,double value,double minimum,double maximum,double step,bool live=true):PixelEntry(font,skin),live_(live){
   numeric=true;numericSteppers=true;numericExpressionFilter=true;numericMinimum=minimum;numericMaximum=maximum;numericStep=std::isfinite(step)&&step!=0?std::abs(step):1;
   numericValue=[this]{return value_;};
@@ -22,13 +22,14 @@ public:
   Change.connect([this]{if(updating_||!live_)return;const auto s=text();if(s.size()>1&&s.find_first_of("+-*/()",1)!=std::string::npos)return;normalize();});
   accept=[this]{normalize();displayValue();};blur=[this]{normalize();displayValue();if(committed)committed();};sync(value);
  }
+ bool commitValue(){const bool valid=commitExpression();normalize();displayValue();return valid;}
  void sync(double value){value_=std::isfinite(value)?value:0;displayValue();}
  double value()const{return value_;}
  double normalized(double candidate)const{return std::isfinite(candidate)?std::clamp(candidate,numericMinimum,numericMaximum):value_;}
  bool onProcessMessage(ui::Message* msg)override{
   // Invalid/empty expressions revert to the last accepted numeric value.
   if(isEnabled()&&msg->type()==ui::kFocusLeaveMessage){if(!commitExpression())displayValue();else normalize();}
-  if(isEnabled()&&msg->type()==ui::kKeyDownMessage){const auto code=static_cast<ui::KeyMessage*>(msg)->scancode();if(code==ui::kKeyEnter||code==ui::kKeyEnterPad){const bool expression=text().find_first_of("+-*/()",1)!=std::string::npos;if(!commitExpression())displayValue();normalize();displayValue();if(!expression)releaseFocus();return true;}}
+  if(isEnabled()&&msg->type()==ui::kKeyDownMessage){const auto code=static_cast<ui::KeyMessage*>(msg)->scancode();if(code==ui::kKeyEnter||code==ui::kKeyEnterPad){const bool expression=text().find_first_of("+-*/()",1)!=std::string::npos;if(!commitExpression())displayValue();normalize();displayValue();if(!expression){releaseFocus();if(submitted)submitted();}return true;}}
   return PixelEntry::onProcessMessage(msg);
  }
 };

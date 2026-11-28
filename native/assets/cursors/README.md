@@ -1,5 +1,9 @@
 # legacy 指针素材
 
+2026-11-21 更新：已接通三种绘画指针、像素对齐、框选／切片指针开关、1–4×位图倍率和系统指针偏好。软件绘画指针复用已加载的主题／`--cursors`图像和热点，以原生画布绘制逐像素自动对比；不引入浏览器。位图倍率采用最近邻并将热点精确乘倍率，独立于2×界面缩放；圆点保留旧版CSS尺寸与界面缩放的关系。来源、后端差异及实际验收见[模块记录](../../docs/painting-pointer-migration-20261121.md)。以下保留早期阶段记录，早期“未接入”描述由本次结果取代。
+
+系统偏好的旋转备用素材原样来自 `legacy/src/renderer/src/assets/pixel-icons/cursor-rotate.png` 与同目录四张 `cursor-selection-rotate-{ne,se,sw,nw}.png`，对应旧 `cursor-theme.ts` 的 builtinSource。Windows/LAF没有浏览器 progress／grab／grabbing／copy 的同名系统接口，这些角色保留原有图像；有标准系统接口的角色采用系统指针，其大小由系统控制。自定义目录缺少上述备用文件时，保留该目录原有对应角色图像。
+
 来源：`legacy/src/renderer/src/platform/cursor-theme.ts` 的 `CURSOR_ICON_LIBRARY` 及其引用的原始素材。PNG 原样复制；两个像素 SVG 按其矩形路径无平滑转换为 32×32 PNG，SVG 源文件也保留。`cursors.txt` 保留旧版的 38 个指针语义和点击位置，多个语义可共用一张图片。
 
 当前接入：普通界面箭头、画笔／橡皮黑白指针、抓手及拖动。其余素材随包保留，等待对应功能迁移，不代表这些工具已实现。

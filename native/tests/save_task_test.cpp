@@ -30,10 +30,23 @@ void delayed(bool background,const std::function<void(Document&)>& edit,bool exp
  check(exact==expectedExact,"Wrong save generation acceptance");
  check(d.dirty()!=expectedExact&&path=="saved.moonsprite"&&d.projectId()=="saved-project"&&d.sourceArchive(),"Save baseline, path or dirty protection");
  check(d.pixels()==pixels&&d.historyPosition()==history,"Save acknowledgement changed live pixels/history");
+ check(d.name()==U"saved.moonsprite","Accepted native save did not publish target file name");
  if(d.strokeActive())d.cancelStroke();
 }
 }
 int main(){try{
+ for(bool portable:{false,true})for(bool stale:{false,true}){
+  auto document=Document::fromImage(2,1,{0,0},U"Original internal name");document.setSourceFilePath("source.png");dot(document,0,0xff123456);
+  const auto destination=std::filesystem::path(U"目录/另存 多句点.v2.MoonSprite");Job saved;saved.begin(document,destination,false,false,portable,100);saved.snapshot.reset();if(stale)dot(document,1,0xffabcdef);
+  const auto revision=document.revision(),history=document.historyPosition();std::filesystem::path path="old.moonsprite";
+  check(workspace::acceptSaveResult(document,path,saved,artifact(),noImage)==!stale,"Name publication changed save generation result");
+  check(document.name()==destination.filename().u32string()&&path==destination&&document.sourceFilePath()=="source.png"&&document.dirty()==stale&&document.revision()==revision&&document.historyPosition()==history,"Native/portable name publication changed content, provenance or savepoint");
+ }
+ {
+  auto document=Document::fromImage(2,1,{0,0},U"Original name");dot(document,0,0xff123456);Job saved;saved.begin(document,"rejected.moonsprite",false,false,false,100);saved.snapshot.reset();std::filesystem::path path="old.moonsprite";bool rejected=false;
+  try{workspace::acceptSaveResult(document,path,saved,Result{},noImage);}catch(const std::invalid_argument&){rejected=true;}
+  check(rejected&&document.name()==U"Original name"&&path=="old.moonsprite"&&document.dirty(),"Rejected native archive published its file name");
+ }
  for(bool sourceOnly:{false,true})for(bool stale:{false,true}){
   Document document(3,1);dot(document,0,0xff123456);document.setSourceFilePath("original.png");
   Job job;job.begin(document,"rejected.png",true,sourceOnly,false,100);job.snapshot.reset();if(stale)dot(document,1,0xffabcdef);

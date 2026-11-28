@@ -9,6 +9,8 @@ class QuickCommandBar : public ui::Widget {
  std::vector<Control*> controls_;ui::TooltipManager* tips_;
  quick::Bar bar_;gfx::Rect viewport_;bool translucent_=false,moving_=false;
  quick::Drag drag_{quick::Edge::Top,0};
+ os::SurfaceRef composite_;std::uint64_t compositeSignature_=0;
+ void paintComposite(ui::Graphics&);
  void layoutControls();
 public:
  std::function<void(const quick::Bar&)> changed;

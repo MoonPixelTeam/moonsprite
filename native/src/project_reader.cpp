@@ -3,12 +3,26 @@
 #include <algorithm>
 #include <limits>
 #include <set>
+#include <array>
 namespace moon::project {
 namespace {
 [[noreturn]] void corrupt(const std::string& message) {throw Error(ErrorKind::Corrupt,message);}
 void span(const Bytes& b,std::size_t at,std::size_t n) {if(at>b.size() || n>b.size()-at) corrupt("Truncated project archive");}
 std::uint16_t u16(const Bytes& b,std::size_t at) {span(b,at,2);return b[at]|std::uint16_t(b[at+1])<<8;}
 std::uint32_t u32(const Bytes& b,std::size_t at) {span(b,at,4);return b[at]|std::uint32_t(b[at+1])<<8|std::uint32_t(b[at+2])<<16|std::uint32_t(b[at+3])<<24;}
+std::uint64_t u64(const Bytes& b,std::size_t at) {span(b,at,8);return std::uint64_t(u32(b,at))|(std::uint64_t(u32(b,at+4))<<32);}
+std::uint32_t resource32(std::uint64_t value) {if(value>std::numeric_limits<std::uint32_t>::max())throw Error(ErrorKind::Limit,"ZIP64 resource exceeds native size representation");return static_cast<std::uint32_t>(value);}
+// ZIP64 fields occur only for sentinel-valued header fields, in this order.
+// Keep the existing bounded 32-bit resource owner; metadata is resolved in 64
+// bits before narrowing, so a large declaration never wraps into a small read.
+std::array<std::uint64_t,4> zip64Extra(const Bytes& b,std::size_t start,std::size_t length,std::array<std::uint64_t,4> values,const std::array<bool,4>& needed) {
+ if(std::none_of(needed.begin(),needed.end(),[](bool v){return v;}))return values;
+ span(b,start,length);const auto end=start+length;auto field=start;
+ while(field<end){if(end-field<4)corrupt("Truncated ZIP64 extra field");const auto tag=u16(b,field),size=u16(b,field+2);field+=4;if(size>end-field)corrupt("Truncated ZIP64 extra field");
+  if(tag==1){const auto stop=field+size;for(std::size_t i=0;i<needed.size();++i)if(needed[i]){const std::size_t width=i==3?4:8;if(width>stop-field)corrupt("Missing ZIP64 extra value");values[i]=i==3?u32(b,field):u64(b,field);field+=width;}return values;}
+  field+=size;
+ }corrupt("Missing ZIP64 extra field");
+}
 std::string text(const Bytes& b,std::size_t at,std::size_t n) {span(b,at,n);return std::string(b.begin()+at,b.begin()+at+n);}
 bool validUtf8Name(const std::string& value) {
   for(std::size_t i=0;i<value.size();){unsigned char first=value[i++];if(first<128)continue;
@@ -61,18 +75,28 @@ Archive::Archive(std::shared_ptr<const Bytes> bytes,Limits limits):bytes_(std::m
     if(end==minimum) corrupt("Missing ZIP directory");
     --end;
   }
-  const auto count=u16(b,end+10);
-  if(u16(b,end+4)!=0 || u16(b,end+6)!=0 || u16(b,end+8)!=count) throw Error(ErrorKind::Unsupported,"Split ZIP archives are unsupported");
-  centralOffset_=u32(b,end+16);const auto centralSize=u32(b,end+12);
-  if(count==0xffff || centralOffset_==0xffffffff || centralSize==0xffffffff) throw Error(ErrorKind::Unsupported,"ZIP64 project archives are unsupported");
-  if(count>limits.maxEntries) throw Error(ErrorKind::Limit,"Too many project archive entries");
-  if(centralOffset_>end || centralSize!=end-centralOffset_) corrupt("Invalid ZIP directory bounds");
+  const auto classicCount=u16(b,end+10),classicDiskCount=u16(b,end+8),disk=u16(b,end+4),directoryDisk=u16(b,end+6);
+  if((disk!=0&&disk!=0xffff)||(directoryDisk!=0&&directoryDisk!=0xffff))throw Error(ErrorKind::Unsupported,"Split ZIP archives are unsupported");
+  std::uint64_t count=classicCount,centralSize=u32(b,end+12),centralOffset=u32(b,end+16);std::size_t directoryEnd=end;
+  // Exactly 65535 entries can still use a classic directory without a locator.
+  const bool sentinel=centralSize==0xffffffff||centralOffset==0xffffffff||disk==0xffff||directoryDisk==0xffff;
+  const bool locator=end>=20&&u32(b,end-20)==0x07064b50;
+  if(sentinel&&!locator)corrupt("Missing ZIP64 directory locator");
+  if(locator){const auto at=end-20;if(u32(b,at+4)!=0||u32(b,at+16)!=1)throw Error(ErrorKind::Unsupported,"Split ZIP64 archives are unsupported");const auto record=u64(b,at+8);
+   if(record>at||at-record<56)corrupt("Invalid ZIP64 directory bounds");directoryEnd=static_cast<std::size_t>(record);if(u32(b,directoryEnd)!=0x06064b50)corrupt("Invalid ZIP64 directory record");const auto length=u64(b,directoryEnd+4);if(length<44||length!=at-directoryEnd-12)corrupt("Invalid ZIP64 directory record length");
+   if(u32(b,directoryEnd+16)!=0||u32(b,directoryEnd+20)!=0)throw Error(ErrorKind::Unsupported,"Split ZIP64 archives are unsupported");count=u64(b,directoryEnd+32);if(u64(b,directoryEnd+24)!=count)throw Error(ErrorKind::Unsupported,"Split ZIP64 entries are unsupported");centralSize=u64(b,directoryEnd+40);centralOffset=u64(b,directoryEnd+48);
+   if((classicCount!=0xffff&&classicCount!=count)||(classicDiskCount!=0xffff&&classicDiskCount!=count)||(u32(b,end+12)!=0xffffffff&&u32(b,end+12)!=centralSize)||(u32(b,end+16)!=0xffffffff&&u32(b,end+16)!=centralOffset))corrupt("ZIP64 directory metadata mismatch");
+  }else if(classicDiskCount!=classicCount)throw Error(ErrorKind::Unsupported,"Split ZIP archives are unsupported");
+  if(count>limits.maxEntries)throw Error(ErrorKind::Limit,"Too many project archive entries");
+  if(centralOffset>directoryEnd||centralSize!=directoryEnd-centralOffset)corrupt("Invalid ZIP directory bounds");centralOffset_=static_cast<std::size_t>(centralOffset);
+  if(count>centralSize/46)corrupt("Invalid ZIP directory entry count");
   std::size_t at=centralOffset_,expanded=0;
-  for(unsigned i=0;i<count;++i) {
+  for(std::uint64_t i=0;i<count;++i) {
     span(b,at,46);if(u32(b,at)!=0x02014b50) corrupt("Invalid ZIP directory entry");
-    ZipEntry e;e.madeBy=u16(b,at+4);e.externalAttributes=u32(b,at+38);e.flags=u16(b,at+8);e.method=u16(b,at+10);e.crc=u32(b,at+16);e.compressed=u32(b,at+20);e.size=u32(b,at+24);e.offset=u32(b,at+42);
-    const auto nameLen=u16(b,at+28),extra=u16(b,at+30),comment=u16(b,at+32);
-    if(u16(b,at+34)!=0 || e.size==0xffffffff || e.compressed==0xffffffff || e.offset==0xffffffff) throw Error(ErrorKind::Unsupported,"ZIP64 or split entries are unsupported");
+    ZipEntry e;e.madeBy=u16(b,at+4);e.externalAttributes=u32(b,at+38);e.flags=u16(b,at+8);e.method=u16(b,at+10);e.crc=u32(b,at+16);
+    const auto nameLen=u16(b,at+28),extra=u16(b,at+30),comment=u16(b,at+32);if(at>directoryEnd||46u+nameLen+extra+comment>directoryEnd-at)corrupt("Invalid ZIP directory entry length");
+    const std::array<std::uint64_t,4> fields{{u32(b,at+24),u32(b,at+20),u32(b,at+42),u16(b,at+34)}};const auto resolved=zip64Extra(b,at+46u+nameLen,extra,fields,{{fields[0]==0xffffffff,fields[1]==0xffffffff,fields[2]==0xffffffff,fields[3]==0xffff}});
+    if(resolved[3]!=0)throw Error(ErrorKind::Unsupported,"Split ZIP entries are unsupported");e.size=resource32(resolved[0]);e.compressed=resource32(resolved[1]);e.offset=resource32(resolved[2]);
     if(e.flags&1) throw Error(ErrorKind::Unsupported,"Encrypted project archives are unsupported");
     if(e.method!=0 && e.method!=8) throw Error(ErrorKind::Unsupported,"Unsupported ZIP compression method");
     e.rawName=text(b,at+46,nameLen);
@@ -100,9 +124,9 @@ Archive::Archive(std::shared_ptr<const Bytes> bytes,Limits limits):bytes_(std::m
     if(expandedSize>limits.expandedBytes-expanded) throw Error(ErrorKind::Limit,"Project archive exceeds expanded budget");
     expanded+=expandedSize;
     at+=46u+nameLen+extra+comment;
-    if(at>end) corrupt("Invalid ZIP directory entry length");
+    if(at>directoryEnd) corrupt("Invalid ZIP directory entry length");
   }
-  if(at!=end) corrupt("ZIP directory size mismatch");
+  if(at!=directoryEnd) corrupt("ZIP directory size mismatch");
 }
 Bytes Archive::read(const std::string& name,std::size_t limit) const {
   auto it=entries_.find(name);if(it==entries_.end()) corrupt("Missing project resource: "+name);
@@ -114,7 +138,8 @@ Bytes Archive::read(const std::string& name,std::size_t limit) const {
   if(text(b,at+30,n)!=e.rawName) corrupt("ZIP filename mismatch: "+name);
   const std::size_t start=at+30u+n+extra;
   if(start>centralOffset_ || e.compressed>centralOffset_-start) corrupt("ZIP resource overlaps directory: "+name);
-  if(!(e.flags&8) && (u32(b,at+14)!=e.crc || u32(b,at+18)!=e.compressed || u32(b,at+22)!=e.size)) corrupt("ZIP size/CRC header mismatch: "+name);
+  if(!(e.flags&8)){const std::array<std::uint64_t,4> fields{{u32(b,at+22),u32(b,at+18),0,0}};const auto resolved=zip64Extra(b,at+30u+n,extra,fields,{{fields[0]==0xffffffff,fields[1]==0xffffffff,false,false}});if(u32(b,at+14)!=e.crc||resolved[1]!=e.compressed||resolved[0]!=e.size)corrupt("ZIP size/CRC header mismatch: "+name);}
+
   Bytes out(e.size);
   if(e.method==0) {
     if(e.compressed!=e.size) corrupt("Stored ZIP resource length mismatch");

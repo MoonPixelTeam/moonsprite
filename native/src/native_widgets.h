@@ -112,7 +112,7 @@ struct Skin {
     auto v=i->second;return gfx::rgba(v&255,(v>>8)&255,(v>>16)&255,v>>24);
   }
   static Skin load(const std::filesystem::path& path);
-  bool draw(ui::Graphics& g,const std::string& slot,gfx::Rect rc,bool icon=false,int opacity=255) const;
+  bool draw(ui::Graphics& g,const std::string& slot,gfx::Rect rc,bool icon=false,int opacity=255,bool scaleIcon=false) const;
   // Every dialog uses the NewDocumentDialog sheet material, never panel_outer.
   void drawDialogBackground(ui::Graphics& g,gfx::Rect rc) const;
   // Logical skin pixels; checked state is independent of pointer/held state.
@@ -157,7 +157,9 @@ public:
   std::function<void(const ui::MouseMessage&)> pointerPress;
   bool centerCaption=false;
   int iconGroupIndex=0,iconGroupCount=0;
+  bool toolRailIcon=false;std::function<std::u32string()> toolRailShortcut;
   std::u32string caption;
+  std::u32string colorRoleLabel;
   std::string skinStyle;
   std::string icon;
   const Skin* iconSkin=nullptr;

@@ -7,6 +7,7 @@
 #include "native_canvas_color_sampling.h"
 #include "image_export.h"
 #include "ui_frame_capture.h"
+#include "ui/message_loop.h"
 namespace moon::editor {
 CanvasReferenceUiState::CanvasReferenceUiState(Editor& e):ui::Property("moonsprite.canvas-references"),importTimer(16,&e),animationTimer(16,&e){
  importTimer.Tick.connect([&e]{CanvasReferenceController::completeImport(e);});
@@ -61,7 +62,7 @@ CanvasReferenceUiState::Cached& canvasReferenceCached(Editor& e,const CanvasRefe
 }
 std::optional<std::uint32_t> CanvasReferenceController::sample(Editor& e,gfx::Point p){
  if(!e.documentOpen_||e.homeOpen_||!e.canvasViewport().contains(p))return {};
- auto order=canvasReferenceDrawOrder(e);for(auto it=order.rbegin();it!=order.rend();++it){const auto& r=**it;const auto screen=CanvasReferenceController::screen(e,r,r.floating.value_or(false));const auto atPoint=CanvasReferenceController::point(e,p,true);auto& c=canvasReferenceCached(e,r);if(c.failed)continue;if(const auto at=referenceSourcePoint(screen,atPoint,c.image.width,c.image.height))return c.image.pixels[std::size_t(at->y)*c.image.width+at->x];}return {};
+ auto order=canvasReferenceDrawOrder(e);for(auto it=order.rbegin();it!=order.rend();++it){const auto& r=**it;const auto screen=CanvasReferenceController::screen(e,r,r.floating.value_or(false));const auto atPoint=CanvasReferenceController::point(e,p,true);auto& c=canvasReferenceCached(e,r);if(c.failed)continue;if(const auto at=referenceSourcePoint(screen,atPoint,c.image.width,c.image.height))return c.image.samplePixel(at->x,at->y);}return {};
 }
 void CanvasReferenceController::paint(Editor& e,ui::Graphics& g){
  if(e.homeOpen_||!e.documentOpen_)return;
@@ -118,6 +119,7 @@ bool CanvasReferenceController::borderHit(const Editor& editor,const ReferencePl
  return false;
 }
 void CanvasReferenceController::properties(Editor& e,const std::string& id,gfx::Point position){
+ configurePreferencesLanguage(e,e.assets_,e.runtimePreferences_.index("general.language.Select"));
  auto& s=canvasReferenceState(e);if(s.dialog){s.dialog->closeWindow(nullptr);s.dialog.reset();}
  const auto owner=e.activeDocument_;const auto identity=owner->identity();s.selected[identity]=id;s.dialogId=id;
  auto read=[owner,id]{return owner->canvasReference(id);};
@@ -128,9 +130,9 @@ void CanvasReferenceController::properties(Editor& e,const std::string& id,gfx::
   else if(n==4)owner->resetCanvasReference(id);else if(n==5)owner->bringCanvasReferenceToFront(id);else if(n==6)owner->removeCanvasReference(id);
   if(n<4)owner->updateCanvasReference(id,p);
   if(n==2||n==6)canvasReferenceState(e).selected[owner->identity()].clear();e.refresh();};
- s.dialog=std::make_unique<CanvasReferenceDialog>(e.font_,e.skin_,e.toolIcons_,read,changed,action,[owner,id](bool end){if(end)owner->finishCanvasReference();else owner->beginCanvasReference(id);});
+ s.dialog=std::make_unique<CanvasReferenceDialog>(e.font_,e.skin_,e.toolIcons_,read,changed,action,[owner,id](bool end){if(end)owner->finishCanvasReference();else owner->beginCanvasReference(id);},preferencesLanguage(e));
  s.dialog->setDisplay(e.display(),false);const auto size=s.dialog->minimumDialogSize(0);const auto box=e.bounds();
- s.dialog->setBounds({std::clamp(position.x,box.x,std::max(box.x,box.x2()-size.w)),std::clamp(position.y,box.y,std::max(box.y,box.y2()-size.h)),size.w,size.h});s.dialog->openWindow();e.invalidate();
+ s.dialog->setBounds({std::clamp(position.x,box.x,std::max(box.x,box.x2()-size.w)),std::clamp(position.y,box.y,std::max(box.y,box.y2()-size.h)),size.w,size.h});s.dialog->openWindow();s.dialog->fields_[0]->requestFocus();e.invalidate();
 }
 void CanvasReferenceController::paste(Editor& e,TransformPoint at,double zoom,const std::string& replace){
  auto& s=canvasReferenceState(e);if(std::any_of(s.imports.begin(),s.imports.end(),[&](const auto& p){return p.request.paste&&p.request.identity==e.currentDocument().identity();}))return;
@@ -210,6 +212,29 @@ void Editor::smokeCanvasReferences(){CanvasReferenceController::check(*this);}
 void CanvasReferenceController::check(Editor& e){
  auto check=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};
  e.smoke_=true;e.documentOpen_=true;e.homeOpen_=false;e.pending_=Editor::Pending::None;
+
+ // The legacy preference belongs only to CanvasReferences <img>, not the
+ // separate reference-library panel. Exercise the actual loaded surface and
+ // transformed draw pass without resampling source data or changing history.
+ close(e);e.replaceDocumentForSmoke(Document(16,16));e.currentView().rotation={};e.refresh();e.requestFocus();
+ const auto previousPreferences=e.runtimePreferences_;e.runtimePreferences_.set("editing.referenceScaling.Select","0");
+ CanvasReference samplingReference;samplingReference.id="scaling-reference";samplingReference.name="sampling.png";samplingReference.src=std::make_shared<const std::string>(canvasReferenceDataUrl(encodeRgbaImagePng(2,1,{0xff000000,0xffffffff}).png));samplingReference.x=20;samplingReference.y=20;samplingReference.width=32;samplingReference.height=16;samplingReference.floating=true;e.currentDocument().addCanvasReference(samplingReference);
+ auto& scalingState=canvasReferenceState(e);scalingState.selected[e.currentDocument().identity()].clear();auto& cached=canvasReferenceCached(e,samplingReference);const auto originalSurface=cached.surface.get();const auto originalSource=cached.source;const auto scalingPixels=e.currentDocument().canvasPixels();const auto samplingViewport=e.canvasViewport();
+ const auto output=e.assets_.parent_path()/"reference-scaling-test-owned";std::filesystem::create_directories(output);std::ofstream(output/"test-owned.marker")<<"reference scaling module";
+ for(double angle:{0.,37.})for(bool flip:{false,true})for(double opacity:{1.,.5}){
+  // Use the real existing reference transaction, then freeze its revision for
+  // the preference-only comparison below.
+  ReferencePatch patch;patch.angle=angle;patch.flipX=flip;patch.opacity=opacity;e.currentDocument().updateCanvasReference(samplingReference.id,patch);
+  const auto settledHistory=e.currentDocument().historyPosition(),settledRevision=e.currentDocument().revision();
+  std::array<os::SurfaceRef,2> frames;std::array<std::optional<Pixel>,2> samples;
+  for(int mode=0;mode<2;++mode){e.runtimePreferences_.set("editing.referenceScaling.Select",std::to_string(mode));auto frame=os::instance()->makeRgbaSurface(e.bounds().x2(),e.bounds().y2());frame->clear();{ui::Graphics g(frame);g.fillRect(gfx::rgba(255,255,255,255),e.bounds());paint(e,g);}frames[mode]=frame;samples[mode]=sample(e,{samplingViewport.x+48,samplingViewport.y+50});if(angle==0&&!flip&&opacity==1){auto crop=os::instance()->makeRgbaSurface(96,64);crop->clear();{ui::Graphics g(crop);g.drawSurface(frame.get(),{samplingViewport.x+24,samplingViewport.y+24,96,64},{0,0,96,64},os::Sampling(),nullptr);}writeSmokeFrame(crop.get(),output/(mode?"pixelated.bmp":"smooth.bmp"));}}
+  bool different=false;for(int y=samplingViewport.y;y<samplingViewport.y2()&&!different;++y)for(int x=samplingViewport.x;x<samplingViewport.x2();++x)if(frames[0]->getPixel(x,y)!=frames[1]->getPixel(x,y)){different=true;break;}
+  check(different,"Reference scaling changes actual transformed raster");check(samples[0]==samples[1]&&samples[0].has_value(),"Reference scaling keeps original source eyedropper color");check(cached.surface.get()==originalSurface&&cached.source==originalSource&&cached.image.pixels==std::vector<Pixel>({0xff000000,0xffffffff}),"Reference scaling reuses decoded source pixels and surface");check(e.currentDocument().historyPosition()==settledHistory&&e.currentDocument().revision()==settledRevision&&e.currentDocument().canvasPixels()==scalingPixels,"Reference display filtering must not edit artwork/history");
+  if(angle==0&&!flip&&opacity==1){const int x=samplingViewport.x+40+31,y=samplingViewport.y+40+8;const auto smooth=frames[0]->getPixel(x,y),hard=frames[1]->getPixel(x,y);check(gfx::getr(smooth)>30&&gfx::getr(smooth)<220,"Smooth reference interpolates interior transition");check(gfx::getr(hard)==0||gfx::getr(hard)==255,"Pixelated reference preserves exact source transition");}
+ }
+ auto scalingRow=[&]()->PixelDropdown*{for(std::size_t i=0;i<preferences::catalog().size();++i)if(std::string(preferences::catalog()[i].id)=="editing.referenceScaling.Select")return dynamic_cast<PixelDropdown*>(e.preferenceRows_[i]);return nullptr;};
+ e.runtimePreferences_.set("editing.referenceScaling.Select","0");e.showPreferences();e.preferenceTabs_[5]->Click();auto field=scalingRow();check(field&&field->isEnabled(),"Reference scaling actual native preference enabled");field->setSelectedIndex(1,true);check(e.runtimePreferenceDraft_.index("editing.referenceScaling.Select")==1,"Reference scaling draft uses selected mode");e.resolve(false);check(e.runtimePreferences_.index("editing.referenceScaling.Select")==0,"Reference scaling Cancel keeps smooth");
+ const auto applyHistory=e.currentDocument().historyPosition(),applyRevision=e.currentDocument().revision();e.showPreferences();e.preferenceTabs_[5]->Click();field=scalingRow();field->setSelectedIndex(1,true);check(e.applyPreferences(),"Reference scaling actual Apply");e.resolve(false);check(e.runtimePreferences_.index("editing.referenceScaling.Select")==1&&e.currentDocument().historyPosition()==applyHistory&&e.currentDocument().revision()==applyRevision,"Reference scaling Apply persists without document changes");e.runtimePreferences_=previousPreferences;
  close(e);e.replaceDocumentForSmoke(Document(16,16));e.currentTools().handTool=e.currentTools().zoomTool=e.currentTools().rotateTool=e.currentTools().eyedropperTool=false;
  e.eyedropperHeld_=e.paletteSamplingHeld_=e.spaceHeld_=false;e.currentPlayback().playing=false;e.currentView().rotation={};e.currentView().zoom=2;e.refresh();
  const auto pixels=e.currentDocument().pixels();const auto content=e.currentDocument().contentRevision();
@@ -234,11 +259,16 @@ void CanvasReferenceController::check(Editor& e){
  check(pointer(ui::kMouseDownMessage,196,148,ui::kButtonRight)&&s.dialog&&s.dialog->isVisible(),"Locked reference reserves right pointer before painting");
  check(command(e,"deleteSelection")&&e.currentDocument().canvasReference(r.id),"Locked selected delete consumed");
  s.dialog->buttons_[2]->Click();check(!e.currentDocument().canvasReference(r.id)->locked,"Reference dialog unlock control");
- s.dialog->fields_[0]->setText("62.5");s.dialog->fields_[0]->Change();check(e.currentDocument().canvasReference(r.id)->x==62.5,"Reference numeric X field");
+ s.dialog->checkNumeric();s.dialog->fields_[0]->setText("62.5");s.dialog->fields_[0]->onChange();check(e.currentDocument().canvasReference(r.id)->x!=62.5,"Reference plain input committed before blur");s.dialog->fields_[0]->commitExpression();check(e.currentDocument().canvasReference(r.id)->x==62.5,"Reference numeric X field");
+ const auto stepHistory=e.currentDocument().historySize();const auto fieldBox=s.dialog->fields_[0]->bounds();const auto stepAt=gfx::Point(fieldBox.x2()-4*uiScale,fieldBox.y+4*uiScale);ui::MouseMessage stepDown(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,stepAt),stepUp(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,stepAt);s.dialog->fields_[0]->onProcessMessage(&stepDown);s.dialog->fields_[0]->adjustNumber(1);s.dialog->fields_[0]->onProcessMessage(&stepUp);check(e.currentDocument().historySize()==stepHistory+1,"Reference suffix-free stepper grouped history");
  const auto beforeSlider=e.currentDocument().historySize();s.dialog->sliders_[2]->interactionBegin();s.dialog->sliders_[2]->changed(60);s.dialog->sliders_[2]->changed(35);s.dialog->sliders_[2]->interactionCommit();check(e.currentDocument().historySize()==beforeSlider+1&&e.currentDocument().canvasReference(r.id)->opacity==.35,"Reference opacity slider groups one entry");
+ const auto wheelHistory=e.currentDocument().historySize();ui::MouseMessage wheel(ui::kMouseWheelMessage,os::PointerType::Mouse,ui::kButtonNone,ui::kKeyShiftModifier,s.dialog->sliders_[2]->bounds().center(),{0,-1});s.dialog->sliders_[2]->onProcessMessage(&wheel);check(std::abs(e.currentDocument().canvasReference(r.id)->opacity.value_or(1)-.45)<1e-9&&e.currentDocument().historySize()==wheelHistory+1,"Reference Shift opacity wheel");const auto keyHistory=e.currentDocument().historySize();ui::KeyMessage keyDown(ui::kKeyDownMessage,ui::kKeyRight,ui::kKeyNoneModifier,0,0),keyUp(ui::kKeyUpMessage,ui::kKeyRight,ui::kKeyNoneModifier,0,0);s.dialog->sliders_[2]->onProcessMessage(&keyDown);s.dialog->sliders_[2]->onProcessMessage(&keyDown);s.dialog->sliders_[2]->onProcessMessage(&keyUp);check(std::abs(e.currentDocument().canvasReference(r.id)->opacity.value_or(1)-.47)<1e-9&&e.currentDocument().historySize()==keyHistory+1,"Reference slider key repeat grouped history");
  s.dialog->buttons_[0]->Click();check(e.currentDocument().canvasReference(r.id)->flipX,"Reference flip control");s.dialog->buttons_[4]->Click();check(!e.currentDocument().canvasReference(r.id)->flipX,"Reference reset control");
  s.dialog->buttons_[3]->Click();check(!e.currentDocument().canvasReference(r.id)->floating.value_or(false),"Reference reattach control");s.dialog->buttons_[3]->Click();check(e.currentDocument().canvasReference(r.id)->floating.value_or(false),"Reference fixed control");
- ui::FocusMessage outside(ui::kFocusLeaveMessage,s.dialog->fields_[0],&e);s.dialog->onProcessMessage(&outside);check(!s.dialog->isVisible(),"Reference properties dismiss on outside focus");s.dialog.reset();e.requestFocus();
+ e.requestFocus();ui::FocusMessage outside(ui::kFocusLeaveMessage,s.dialog->fields_[0],&e);s.dialog->onProcessMessage(&outside);check(!s.dialog->isVisible(),"Reference properties dismiss on outside focus");s.dialog.reset();e.requestFocus();
+ const int referenceLocale=e.runtimePreferences_.index("general.language.Select");const auto languageHistory=e.currentDocument().historyPosition();
+ for(int locale=0;locale<9;++locale){e.runtimePreferences_.set("general.language.Select",std::to_string(locale));e.refresh();properties(e,r.id,{e.bounds().x+40,e.bounds().y+40});check(s.dialog->buttons_[0]->caption==preferenceMessage(e,U"reference.flipX"),"Reference localized mirror action");check(s.dialog->minimumDialogSize(0).w>=s.dialog->labelWidth_*uiScale,"Reference label sizing");if(locale==4){e.manager()->invalidate();bool painted=false;int ticks=0;ui::Timer paint(16,s.dialog.get());paint.Tick.connect([&]{if(++ticks==12){paint.stop();painted=true;}});paint.start();ui::MessageLoop loop(e.manager());while(!painted){loop.pumpMessages();e.manager()->flipAllDisplays();}check(s.dialog->isVisible(),"Reference language popup lost initial focus");writeSmokeFrame(e.display()->nativeSurface().get(),e.assets_.parent_path()/"canvas-reference-language-fr.bmp");}s.dialog->dismiss();s.dialog.reset();}
+ e.runtimePreferences_.set("general.language.Select",std::to_string(referenceLocale));e.refresh();check(e.currentDocument().historyPosition()==languageHistory,"Reference language open/close changed history");
  for(double angle:{0.,37.,90.,-45.}){
   ReferencePlacement placement;placement.x=30.25;placement.y=24.75;placement.width=96;placement.height=64;placement.angle=angle;
   borderHit(e,placement,stage.origin());check(bool(s.outline),"Reference outline surface");

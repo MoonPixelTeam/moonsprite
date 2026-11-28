@@ -7,7 +7,8 @@ namespace moon::quick {
 struct Command { std::string id; bool enabled=false; };
 enum class Edge { Top, Right, Bottom, Left, None };
 struct Bar {
-  std::string id;
+  // Preference identities are JavaScript strings; preserve every UTF-16 unit.
+  std::u16string id;
   std::u16string name;
   Edge edge=Edge::Top;
   double position=.5;

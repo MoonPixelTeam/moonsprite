@@ -54,8 +54,8 @@ VideoGeometry videoGeometry(const std::vector<Frame>& frames,Quality quality){
  const int scale=std::max(1,maximumDimension(quality)/std::max(width,height));const int drawWidth=width*scale,drawHeight=height*scale;return {drawWidth+(drawWidth&1),drawHeight+(drawHeight&1),drawWidth,drawHeight,scale};
 }
 VideoGeometry videoGeometry(const Settings& settings){return videoGeometry(settings.snapshots,settings.quality);}
-std::size_t videoFrameCount(std::size_t snapshots,int fps,int speed,const VideoOptions& options){
- if(!snapshots)return 0;if(options.durationMode&&!std::isfinite(options.durationSeconds))throw std::invalid_argument("Invalid video duration");fps=std::clamp(fps,1,60);const double seconds=options.durationMode?std::clamp(options.durationSeconds,.1,3600.):snapshots/double(fps)/std::clamp(speed,1,64);return std::max<std::size_t>(1,std::size_t(std::floor(seconds*fps+.5)));
+std::size_t videoFrameCount(std::size_t snapshots,int fps,double speed,const VideoOptions& options){
+ if(!snapshots)return 0;if(options.durationMode&&!std::isfinite(options.durationSeconds))throw std::invalid_argument("Invalid video duration");fps=std::clamp(fps,1,60);const double seconds=options.durationMode?std::clamp(options.durationSeconds,.1,3600.):snapshots/double(fps)/std::clamp(speed,1.,64.);return std::max<std::size_t>(1,std::size_t(std::floor(seconds*fps+.5)));
 }
 std::size_t videoFrameCount(const Settings& settings,const VideoOptions& options){return videoFrameCount(settings.snapshots.size(),settings.fps,settings.speed,options);}
 Image renderVideoFrame(const Image& source,const VideoGeometry& geometry){

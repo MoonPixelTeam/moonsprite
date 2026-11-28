@@ -21,7 +21,7 @@ class ColorEditorPopup final : public PixelDialog {
   ui::Timer copyFeedback_{900,this};int copiedSwatch_=0;
   std::function<void(const std::string&)> clipboard_=[](const auto& text){clip::set_text(text);};
   std::function<std::optional<std::string>()> readClipboard_=[]()->std::optional<std::string>{std::string text;if(clip::get_text(text))return text;return {};};
-  ui::TooltipManager* paletteTips_=nullptr;
+  ui::TooltipManager* paletteTips_=nullptr;ui::TooltipManager* controlTips_=nullptr;
   std::vector<ColorEditorPaletteEntry> paletteEntries_;
   PixelScrollBar* paletteBar_=nullptr;
   gfx::Rect paletteViewport_;int paletteScroll_=0,paletteTotal_=0;
@@ -103,6 +103,13 @@ class ColorEditorPopup final : public PixelDialog {
   std::array<PixelButton*,7> tabs_{};
   inline static std::vector<color_editor::Mode> sharedModes_=color_editor::defaults();
   inline static std::vector<ColorEditorPopup*> instances_;
+  inline static const void* languageProviderOwner_=nullptr;
+  inline static std::function<std::u32string(const std::u32string&)> languageProvider_;
+  std::u32string message(const char32_t* key,const char32_t* fallback)const{if(languageProvider_){auto text=languageProvider_(key);if(text!=key)return text;}return fallback;}
+  std::u32string displayRole()const{static const std::map<std::u32string,std::u32string> keys{{U"前景色",U"colorPicker.foreground"},{U"背景色",U"colorPicker.background"},{U"颜色",U"colorPicker.defaultLabel"},{U"文字颜色",U"textTool.color"}};const auto at=keys.find(role_);auto role=role_;if(at!=keys.end()&&languageProvider_){auto text=languageProvider_(at->second);if(text!=at->second)role=std::move(text);}if(!role.empty()&&message(U"colorEditor.title",U"颜色编辑")==U"颜色编辑"&&role.back()!=U'色')role+=U"色";return role;}
+  std::u32string title()const{const auto role=displayRole();return message(U"colorEditor.title",U"颜色编辑")+(role.empty()?U"":U" "+role);}
+  std::u32string copyMessage(const std::string& hex)const{auto text=message(U"colorEditor.copied",U"已复制 {hex}");const auto at=text.find(U"{hex}");if(at!=std::u32string::npos)text.replace(at,5,unicodeText(hex));return text;}
+  void refreshLanguage(){if(!controlTips_)return;auto tip=[this](ui::Widget* widget,const std::u32string& text){controlTips_->removeTooltipFor(widget);controlTips_->addTooltipFor(widget,utf8Text(text));};tip(close_,message(U"colorEditor.close",U"关闭颜色编辑"));tip(previousButton_,message(U"colorEditor.previous",U"旧颜色"));tip(currentButton_,message(U"colorEditor.current",U"当前颜色"));tip(sample_,message(U"colorEditor.eyedropper",U"从画布吸色"));tip(hex_,displayRole()+U" HEX");const auto fields=colorValueFields(mode_);for(int i=0;i<int(fields.size());++i){auto text=message(U"colorEditor.slider",U"{label} {field}滑块");for(const auto& item:std::array<std::pair<std::u32string,std::u32string>,2>{{{U"{label}",displayRole()},{U"{field}",unicodeText(fields[i].label)}}}){const auto at=text.find(item.first);if(at!=std::u32string::npos)text.replace(at,item.first.size(),item.second);}tip(sliders_[i],text);tip(entries_[i],displayRole()+U" "+unicodeText(fields[i].label));}refreshCopyFeedback();}
   inline static const void* paletteProviderOwner_=nullptr;
   inline static std::function<std::vector<ColorEditorPaletteEntry>()> paletteProvider_;
   std::array<PixelSlider*,5> sliders_{};
@@ -116,7 +123,7 @@ class ColorEditorPopup final : public PixelDialog {
   inline static constexpr ColorValueMode modes_[]{ColorValueMode::Hsv,ColorValueMode::Rgb,ColorValueMode::Lab,ColorValueMode::Gray,ColorValueMode::Palette,ColorValueMode::Hsl,ColorValueMode::Cmyk};
   PixelButton* button(std::u32string text,std::function<void()> action){auto b=new StatusToastControl<PixelButton>(copyToast_,font_,skin_,std::move(text),std::move(action));addChild(b);return b;}
   void refreshCopyFeedback(){
-    copyToast_.text=copiedSwatch_?U"已复制 "+unicodeText(colorValueHex(copiedSwatch_==1?previous_:committedColor_)):U"";
+    copyToast_.text=copiedSwatch_?copyMessage(colorValueHex(copiedSwatch_==1?previous_:committedColor_)):U"";
     previousButton_->active=copiedSwatch_==1;currentButton_->active=copiedSwatch_==2;
     previousButton_->invalidate();currentButton_->invalidate();
     if(!bounds().isEmpty())copyToast_.place(currentButton_->bounds(),bounds());
@@ -180,12 +187,12 @@ class ColorEditorPopup final : public PixelDialog {
     for(int i=0;i<7;++i){tabs_[i]->setVisible(color_editor::enabled(sharedModes_,i));tabs_[i]->active=mode_==modes_[i];tabs_[i]->invalidate();}
     for(auto b:paletteButtons_){b->active=b->swatch==current_;b->invalidate();}
     if(!hex_->hasFocus())hex_->setText(colorValueHex(current_));
-    previousButton_->swatch=previous_;currentButton_->swatch=committedColor_;updating_=false;if(!bounds().isEmpty())setBounds(bounds());layout();refreshCopyFeedback();
+    previousButton_->swatch=previous_;currentButton_->swatch=committedColor_;updating_=false;refreshLanguage();if(!bounds().isEmpty())setBounds(bounds());layout();refreshCopyFeedback();
   }
   void commitColor(){if(current_==committedColor_)return;committedColor_=current_;currentButton_->swatch=committedColor_;refreshCopyFeedback();if(committed_)committed_(current_);}
   void apply(std::uint32_t color,bool derive=true){if(!editingEnabled_)return;current_=color;sync(derive);if(changed_)changed_(color);}
   void updateField(int i,double value){const auto fields=colorValueFields(mode_);if(i>=int(fields.size())||!std::isfinite(value))return;values_[i]=std::clamp(value,double(fields[i].minimum),double(fields[i].maximum));apply(colorFromValues(mode_,values_,current_),false);}
-  void commitHex(){if(updating_||!editingEnabled_)return;std::uint32_t next;if(pickerParseRgbaHex(unicodeText(hex_->text()),next,int(current_>>24))&&next!=current_)apply(next);hex_->setText(colorValueHex(current_));commitColor();}
+  void commitHex(bool explicitAction=false){if(updating_||!editingEnabled_)return;std::uint32_t next;if(pickerParseRgbaHex(unicodeText(hex_->text()),next,int(current_>>24))&&(explicitAction||next!=current_))apply(next);hex_->setText(colorValueHex(current_));commitColor();}
   bool samplingFilters_=false;
   void samplingFilters(bool enabled){
     if(enabled==samplingFilters_)return;samplingFilters_=enabled;
@@ -240,7 +247,7 @@ public:
     close_=button(U"",[this]{commitHex();closeWindow(nullptr);});close_->iconSkin=&icons_;
     const char32_t* names[]{U"HSV",U"RGB",U"LAB",U"GRAY",U"PLT",U"HSL",U"CMYK"};
     for(int i=0;i<7;++i)tabs_[i]=button(names[i],[this,i]{commitHex();if(color_editor::enabled(sharedModes_,i)){if(mode_!=modes_[i])paletteScroll_=0;mode_=modes_[i];sync(true);}});
-    auto hex=new HexEntry(copyToast_,font_,skin_);hex_=hex;hex->pasteColor=[this]{pasteHex();};addChild(hex_);hex_->accept=[this]{commitHex();};hex_->blur=[this]{commitHex();};hex_->cancel=[this]{commitHex();closeWindow(nullptr);};
+    auto hex=new HexEntry(copyToast_,font_,skin_);hex_=hex;hex->pasteColor=[this]{pasteHex();};addChild(hex_);hex_->accept=[this]{commitHex(true);};hex_->blur=[this]{commitHex(true);};hex_->cancel=[this]{commitHex();closeWindow(nullptr);};
     previousButton_=new ComparisonSwatch(copyToast_,font_,skin_,U"",[this]{copySwatch(true);});addChild(previousButton_);
     currentButton_=new ComparisonSwatch(copyToast_,font_,skin_,U"",[this]{copySwatch(false);});addChild(currentButton_);
     previousButton_->recentColorSwatch=currentButton_->recentColorSwatch=true;previousButton_->swatchOpenEdges=2;currentButton_->swatchOpenEdges=1;
@@ -250,10 +257,12 @@ public:
     for(int i=0;i<5;++i){auto slider=new StatusToastControl<PixelSlider>(copyToast_,font_,skin_);addChild(slider);sliders_[i]=slider;slider->colorEditorInteraction=true;slider->numberSuffix=U"";slider->changed=[this,i](int v){updateField(i,v);};slider->interactionCommit=[this]{commitColor();};
       slider->colorGradient=[this,i](double t){auto next=values_;const auto fields=colorValueFields(mode_);if(i>=int(fields.size()))return current_;next[i]=fields[i].minimum+t*(fields[i].maximum-fields[i].minimum);return colorFromValues(mode_,next,current_);};
       auto entry=new StatusToastControl<PixelEntry>(copyToast_,font_,skin_);addChild(entry);entries_[i]=entry;entry->numeric=true;entry->numericSteppers=true;entry->numericExpressionFilter=true;entry->deferredNumeric=true;entry->numericValue=[this,i]{return std::floor(values_[i]+.5);};entry->deferredCommit=[this,i,entry]{if(updating_)return;try{std::size_t used=0;const double v=std::stod(entry->text(),&used);if(used==entry->text().size()&&std::isfinite(v)&&v!=std::floor(values_[i]+.5)){updateField(i,v);commitColor();}}catch(...){}};entry->wheel=[this,i,entry](int delta){const auto fields=colorValueFields(mode_);if(i>=int(fields.size()))return;const auto next=std::clamp(std::floor(values_[i]+.5)+delta,double(fields[i].minimum),double(fields[i].maximum));if(next!=std::floor(values_[i]+.5)){updateField(i,next);commitColor();}entry->restoreNumericDraft();};entry->blur=[this]{sync(false);};entry->accept=[entry]{entry->releaseFocus();};entry->cancel=[this]{commitHex();closeWindow(nullptr);};}
-    Close.connect([this](ui::CloseEvent&){static_cast<HexEntry*>(hex_)->cancelContextGesture();commitHex();if(sampling_)setSampling(false);paletteFilters(false);changed_={};committed_={};samplingChanged_={};try{std::filesystem::create_directories(storage_.parent_path());std::ofstream out(storage_);out<<bounds().w/uiScale<<' '<<bounds().h/uiScale;}catch(const std::exception&){ /* A read-only preference directory must not prevent closing. */ }});
-    mode_=modes_[availableModes().front()];instances_.push_back(this);
+    Close.connect([this](ui::CloseEvent&){static_cast<HexEntry*>(hex_)->cancelContextGesture();commitHex(true);if(sampling_)setSampling(false);paletteFilters(false);changed_={};committed_={};samplingChanged_={};try{std::filesystem::create_directories(storage_.parent_path());std::ofstream out(storage_);out<<bounds().w/uiScale<<' '<<bounds().h/uiScale;}catch(const std::exception&){ /* A read-only preference directory must not prevent closing. */ }});
+    controlTips_=new ui::TooltipManager;addChild(controlTips_);mode_=modes_[availableModes().front()];instances_.push_back(this);refreshLanguage();
     for(int i=0;i<7;++i)tabs_[i]->setVisible(color_editor::enabled(sharedModes_,i));
   }
+  static void setLanguageProvider(const void* owner,std::function<std::u32string(const std::u32string&)> provider){languageProviderOwner_=owner;languageProvider_=std::move(provider);}
+  static void clearLanguageProvider(const void* owner){if(languageProviderOwner_==owner){languageProvider_={};languageProviderOwner_=nullptr;}}
   static void setModePreferences(const std::vector<color_editor::Mode>& modes){
     sharedModes_=color_editor::normalize(modes);
     for(auto popup:instances_)popup->refreshModePreferences();
@@ -297,15 +306,16 @@ public:
   }
   // External controlled value update; retain popup geometry and previous swatch.
   void receiveColor(std::uint32_t color){if(color==current_)return;current_=committedColor_=color;sync(true);hex_->setText(colorValueHex(current_));}
+  void smokeLanguage(){refreshLanguage();const auto minimum=minimumDialogSize(bounds().w);if(bounds().w<minimum.w){auto r=bounds();r.w=minimum.w;setBounds(r);}if(font_.measure(title())+38>bounds().w/uiScale)throw std::runtime_error("Color editor localized title overflow");if(controlTips_->getTooltipFor(close_)!=utf8Text(message(U"colorEditor.close",U"关闭颜色编辑"))||controlTips_->getTooltipFor(sample_)!=utf8Text(message(U"colorEditor.eyedropper",U"从画布吸色")))throw std::runtime_error("Color editor localized tooltip");const auto before=current_;const auto priorClipboard=clipboard_;clipboard_=[](const std::string&){};copySwatch(false);if(copyToast_.text!=copyMessage(colorValueHex(committedColor_))||current_!=before)throw std::runtime_error("Color copy feedback changed value");copyFeedback_.stop();copiedSwatch_=0;clipboard_=priorClipboard;refreshCopyFeedback();}
   bool sampling()const{return sampling_;}
   void sampled(std::uint32_t color){apply(color);commitColor();}
   void finishSampling(){if(sampling_)setSampling(false);}
   void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());if(hex_)layout();}
   gfx::Size minimumDialogSize(int)const override {
     const auto visible=availableModes();int tabs=1-int(visible.size());for(int i:visible)tabs+=font_.measure(tabs_[i]->caption)+8;
-    return {(12+tabs+hex_->widthForValue(U"#FFFFFFFF")+40+22+6)*uiScale,preferredHeight()*uiScale};
+    return {std::max(12+tabs+hex_->widthForValue(U"#FFFFFFFF")+40+22+6,font_.measure(title())+38)*uiScale,preferredHeight()*uiScale};
   }
-  void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();{UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,U"颜色编辑 "+role_);const auto fields=colorValueFields(mode_);for(int i=0;i<int(fields.size());++i)font_.draw(g,unicodeText(fields[i].label),r.x+6,r.y+DialogLayout::bodyTop+DialogLayout::rowStep+i*DialogLayout::rowStep+5,skin_["text"]);if(mode_==ColorValueMode::Palette&&paletteButtons_.empty())font_.draw(g,U"颜色板为空",r.x+6,r.y+49,skin_["muted"]);}paintPaletteSelection(g,bounds().origin());copyToast_.paint(g,bounds().origin());}
+  void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();{UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,title());const auto fields=colorValueFields(mode_);for(int i=0;i<int(fields.size());++i)font_.draw(g,unicodeText(fields[i].label),r.x+6,r.y+DialogLayout::bodyTop+DialogLayout::rowStep+i*DialogLayout::rowStep+5,skin_["text"]);if(mode_==ColorValueMode::Palette&&paletteButtons_.empty())font_.draw(g,message(U"colorEditor.paletteEmpty",U"当前项目的颜色板为空"),r.x+6,r.y+49,skin_["muted"]);}paintPaletteSelection(g,bounds().origin());copyToast_.paint(g,bounds().origin());}
   bool onProcessMessage(ui::Message* msg)override{
     if(msg->type()==ui::kMouseDownMessage&&msg->fromFilter()&&isVisible()&&mode_==ColorValueMode::Palette){
       const auto mouse=static_cast<ui::MouseMessage*>(msg);const auto recipient=msg->recipient();
@@ -345,7 +355,7 @@ public:
     const auto initial=current_;const auto frame=bounds();
     previousButton_->Click();check(copied==std::vector<std::string>{colorValueHex(previous_)}&&copiedSwatch_==1&&previousButton_->active&&!currentButton_->active&&copyFeedback_.isRunning()&&copyFeedback_.interval()==900,"Previous clipboard feedback lifecycle");
     currentButton_->Click();check(copied.back()==colorValueHex(current_)&&copiedSwatch_==2&&currentButton_->active&&!previousButton_->active&&changes==0&&current_==initial,"Repeated clipboard copy color isolation");
-    check(copyToast_.text==U"已复制 "+unicodeText(copied.back()),"Copy toast actual HEX");
+    check(copyToast_.text==copyMessage(copied.back()),"Copy toast actual HEX");
     const auto focused=manager()->getFocus();snapshot(this,"color-editor-copy-smoke.bmp");check(manager()->getFocus()==focused,"Copy toast stole focus");
     copyFeedback_.Tick();check(!copiedSwatch_&&copyToast_.text.empty()&&!previousButton_->active&&!currentButton_->active&&!copyFeedback_.isRunning(),"Copy feedback expiry");
     tabs_[4]->Click();setBounds({frame.x+1,frame.y+1,frame.w,preferredHeight()*uiScale});
@@ -398,14 +408,14 @@ public:
       int commits=0,drafts=0;std::string copied;changed_=[&](auto){++drafts;};committed_=[&](auto){++commits;};clipboard_=[&](auto text){copied=text;};const auto initial=current_;
       auto key=[&](ui::MessageType type){ui::KeyMessage message(type,ui::kKeyRight,ui::kKeyShiftModifier,0,0);slider->onProcessMessage(&message);};
       key(ui::kKeyDownMessage);key(ui::kKeyUpMessage);if((current_&255)!=17||commits||drafts!=1||currentButton_->swatch!=initial)throw std::runtime_error("Color keyboard preview must await blur and ignore keyboard Shift");
-      currentButton_->Click();if(copied!=colorValueHex(initial)||copyToast_.text!=U"已复制 "+unicodeText(copied)||commits)throw std::runtime_error("Comparison copy must use confirmed color");
+      currentButton_->Click();if(copied!=colorValueHex(initial)||copyToast_.text!=copyMessage(copied)||commits)throw std::runtime_error("Comparison copy must use confirmed color");
       ui::MouseMessage wheel(ui::kMouseWheelMessage,os::PointerType::Mouse,ui::kButtonNone,ui::kKeyNoneModifier,slider->bounds().center(),{0,-1});slider->onProcessMessage(&wheel);if((current_&255)!=18||commits!=1||currentButton_->swatch!=current_)throw std::runtime_error("Color wheel must confirm pending keyboard draft immediately");
       key(ui::kKeyDownMessage);key(ui::kKeyUpMessage);if(commits!=1)throw std::runtime_error("Color key release confirmed early");slider->releaseFocus();manager()->dispatchMessages();if(commits!=2||currentButton_->swatch!=current_)throw std::runtime_error("Color keyboard blur confirmation missing");
       auto pointer=[&](ui::MessageType type,int numerator,bool shift=false){const auto r=slider->bounds();ui::MouseMessage message(type,os::PointerType::Mouse,ui::kButtonLeft,shift?ui::kKeyShiftModifier:ui::kKeyNoneModifier,{r.x+r.w*numerator/4,r.center().y});slider->onProcessMessage(&message);};
       pointer(ui::kMouseDownMessage,1);manager()->dispatchMessages();pointer(ui::kMouseMoveMessage,2);const auto preview=current_;if(commits!=2||currentButton_->swatch==preview||!slider->hasCapture())throw std::runtime_error("Color pointer preview confirmed early");pointer(ui::kMouseUpMessage,4,true);manager()->dispatchMessages();if(current_!=preview||commits!=3||slider->hasCapture()||slider->hasFocus()||currentButton_->swatch!=preview)throw std::runtime_error("Color pointer release must retain preview, confirm and blur");
       copyFeedback_.stop();copiedSwatch_=0;mode_=savedMode;current_=savedColor;committedColor_=savedAccepted;previous_=savedPrevious;changed_=savedChanged;committed_=savedCommitted;clipboard_=savedClipboard;sync(true);
     }
-    {const auto savedChanged=changed_,savedCommitted=committed_;const auto savedColor=current_,savedAccepted=committedColor_;int drafts=0,commits=0;changed_=[&](auto){++drafts;};committed_=[&](auto){++commits;};committedColor_=current_;apply(current_^1u);if(drafts!=1||commits)throw std::runtime_error("Color draft committed early");commitColor();commitColor();if(commits!=1)throw std::runtime_error("Color duplicate commit");hex_->setText(colorValueHex(current_^2u));commitHex();if(commits!=2||drafts!=2)throw std::runtime_error("Color HEX commit missing");current_=savedColor;committedColor_=savedAccepted;changed_=savedChanged;committed_=savedCommitted;sync(true);}
+    {const auto savedChanged=changed_,savedCommitted=committed_;const auto savedColor=current_,savedAccepted=committedColor_;int drafts=0,commits=0;changed_=[&](auto){++drafts;};committed_=[&](auto){++commits;};committedColor_=current_;apply(current_^1u);if(drafts!=1||commits)throw std::runtime_error("Color draft committed early");commitColor();commitColor();if(commits!=1)throw std::runtime_error("Color duplicate commit");hex_->setText(colorValueHex(current_^2u));commitHex();if(commits!=2||drafts!=2)throw std::runtime_error("Color HEX commit missing");commitHex(true);if(commits!=2||drafts!=3)throw std::runtime_error("Equal HEX must notify change without duplicate commit");commitHex();if(drafts!=3)throw std::runtime_error("Passive HEX flush duplicated change");current_=savedColor;committedColor_=savedAccepted;changed_=savedChanged;committed_=savedCommitted;sync(true);}
     {const auto savedChanged=changed_,savedCommitted=committed_;const auto savedColor=current_,savedAccepted=committedColor_;const auto savedMode=mode_;mode_=ColorValueMode::Rgb;sync(true);int commits=0;changed_=[](auto){};committed_=[&](auto){++commits;};committedColor_=current_;const auto next=((current_&255)+1)%256;entries_[0]->setText(std::to_string(next));entries_[0]->Change();if(current_!=savedColor||commits)throw std::runtime_error("Channel draft published early");entries_[0]->commitExpression();if((current_&255)!=next||commits!=1)throw std::runtime_error("Channel accept missing");entries_[0]->setText("2+3");entries_[0]->commitExpression();if((current_&255)!=5)throw std::runtime_error("Channel expression missing");const auto beforeSample=commits;sampled(current_^256u);sampled(current_);if(commits!=beforeSample+1)throw std::runtime_error("Sample commit deduplication missing");mode_=savedMode;current_=savedColor;committedColor_=savedAccepted;changed_=savedChanged;committed_=savedCommitted;sync(true);}
     {const auto initial=current_;setEditingEnabled(false);if(hex_->isEnabled()||entries_[0]->isEnabled()||sliders_[0]->isEnabled()||tabs_[0]->isEnabled()||!close_->isEnabled()||!previousButton_->isEnabled()||!currentButton_->isEnabled())throw std::runtime_error("Busy color control availability");sampled(initial^1u);if(current_!=initial)throw std::runtime_error("Disabled color accepted sample");setEditingEnabled(true);if(!hex_->isEnabled()||!entries_[0]->isEnabled()||!sliders_[0]->isEnabled())throw std::runtime_error("Color controls did not resume");}
     auto check=[](bool v,const char* why){if(!v)throw std::runtime_error(why);};

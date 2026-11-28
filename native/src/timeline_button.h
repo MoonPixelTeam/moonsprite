@@ -12,7 +12,7 @@ public:
   bool timelineSelected=false;
   bool timelineBackgroundHover=false;
   bool timelineParentPainted=false,timelineVisible=false;
-  int timelineCaptionPadding=0;
+  int timelineCaptionPadding=0,timelineCaptionRightPadding=0;
   os::SurfaceRef timelineImage;
   std::string timelineImageKey;
   std::function<void()> cancelTimelineImage;

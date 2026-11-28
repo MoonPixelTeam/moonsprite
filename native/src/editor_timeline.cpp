@@ -1,4 +1,8 @@
+#include "editor_theme.h"
+#include "loop_dialog_language.h"
 #include "editor.h"
+#include "dialog_background.h"
+#include "native_ui_motion_layers.h"
 #include "cel_thumbnail.h"
 #include "ui/system.h"
 #include "animation_crossfade_dialog.h"
@@ -15,6 +19,9 @@
 #include "frame_duration_palette_entry.h"
 #include "layer_label_separator.h"
 #include "gradient_stops_track.h"
+#include "text_tool_dialog.h"
+#include "ui_frame_capture.h"
+#include "ui/paint_event.h"
 #include "interaction_profile.h"
 #include "system_string_compare.h"
 #include "free_tile_instances_panel.h"
@@ -188,29 +195,29 @@ bool Editor::processLayerLabelResize(ui::Message* msg){
 
   }
 
-void Editor::showCustomGridSettings(int verify){CustomGridDialog popup(font_,skin_,toolIcons_,currentDocument().customGrid(),[this](GridSettings settings){currentDocument().setCustomGrid(currentDocument().showCustomGrid(),settings);refresh();});popup.setDisplay(display(),false);popup.setBounds({bounds().center().x-100*uiScale,bounds().center().y-73*uiScale,200*uiScale,146*uiScale});ui::Timer timer(30,&popup);if(verify){timer.Tick.connect([&]{timer.stop();popup.smoke(verify==2);});timer.start();}popup.openWindowInForeground();requestFocus();}
+void Editor::showCustomGridSettings(int verify){CustomGridDialog popup(font_,skin_,toolIcons_,currentDocument().customGrid(),[this](GridSettings settings){currentDocument().setCustomGrid(currentDocument().showCustomGrid(),settings);refresh();},preferencesLanguage(*this));popup.setDisplay(display(),false);popup.setBounds({bounds().center().x-100*uiScale,bounds().center().y-73*uiScale,200*uiScale,146*uiScale});ui::Timer timer(30,&popup);if(verify){timer.Tick.connect([&]{timer.stop();popup.smoke(verify==2);});timer.start();}popup.openWindowInForeground();requestFocus();}
 
-bool Editor::persistAnimationSettings(){if(smoke_)return true;if(!animationSettingsReadable_){status_=U"动画设置源损坏，保存已禁用";return false;}try{animationprefs::save(palettePreferencePath().parent_path()/"animation-settings.json",{onion_,skipDisabledFrames_});return true;}catch(const std::exception& e){status_=U"动画设置保存失败："+unicodeText(e.what());return false;}}
+bool Editor::persistAnimationSettings(){if(smoke_)return true;if(!animationSettingsReadable_){status_=U"动画设置源损坏，保存已禁用";return false;}try{animationprefs::save(palettePreferencePath().parent_path()/"animation-settings.json",{onion_,skipDisabledFrames_});persistIndependentThemeColors(*this,true);return true;}catch(const std::exception& e){status_=U"动画设置保存失败："+unicodeText(e.what());return false;}}
 
-void Editor::showAnimationSettings(bool verify){animationprefs::Settings settings{onion_,skipDisabledFrames_};std::unique_ptr<AnimationSettingsDialog> popup;popup=std::make_unique<AnimationSettingsDialog>(font_,skin_,toolIcons_,assets_/"color-picker",settings,[&,this]{onion_=settings.onion;skipDisabledFrames_=settings.skipDisabledFrames;const bool saved=persistAnimationSettings();popup->setError(saved?U"":animationSettingsReadable_?U"保存失败，请重试":U"原设置损坏，保存已禁用");refresh();});popup->setDisplay(display(),false);auto r=animationSettingsGeometry_;if(r.isEmpty()){const int w=220*uiScale,h=popup->minimumDialogSize(w).h;r={bounds().center().x-w/2,bounds().center().y-h/2,w,h};}popup->setBounds(r);if(!animationSettingsReadable_)popup->setError(U"原设置损坏，保存已禁用");ui::Timer timer(50,popup.get());if(verify){timer.Tick.connect([&]{timer.stop();popup->smoke();popup->closeWindow(nullptr);});timer.start();}popup->openWindowInForeground();animationSettingsGeometry_=popup->bounds();requestFocus();}
+void Editor::showAnimationSettings(bool verify){animationprefs::Settings settings{onion_,skipDisabledFrames_};std::unique_ptr<AnimationSettingsDialog> popup;popup=std::make_unique<AnimationSettingsDialog>(font_,skin_,toolIcons_,assets_/"color-picker",settings,[&,this]{onion_=settings.onion;skipDisabledFrames_=settings.skipDisabledFrames;const bool saved=persistAnimationSettings();popup->setError(saved?U"":animationText(*this,animationSettingsReadable_?"native.animation.saveFailed":"native.animation.corrupt"));refresh();},preferencesLanguage(*this));popup->setDisplay(display(),false);auto r=animationSettingsGeometry_;if(r.isEmpty()){const int w=220*uiScale,h=popup->minimumDialogSize(w).h;r={bounds().center().x-w/2,bounds().center().y-h/2,w,h};}popup->setBounds(r);if(!animationSettingsReadable_)popup->setError(animationText(*this,"native.animation.corrupt"));ui::Timer timer(50,popup.get());if(verify){timer.Tick.connect([&]{timer.stop();popup->smoke();popup->closeWindow(nullptr);});timer.start();}popup->openWindowInForeground();animationSettingsGeometry_=popup->bounds();requestFocus();}
 
 void Editor::showLayerQuickActions(bool verify){
 
     animationprefs::Settings panelAnimation{onion_,skipDisabledFrames_};
     std::unique_ptr<LayerQuickActionsDialog> popup;
 
-    popup=std::make_unique<LayerQuickActionsDialog>(font_,skin_,toolIcons_,layerQuickActions_,[this](const std::string& id){return menuCommands_.connected(id);},[&,this]{try{if(!smoke_)layerquick::save(palettePreferencePath().parent_path()/"layer-quick-actions.json",layerQuickActions_);popup->setError({});}catch(const std::exception&){popup->setError(U"保存失败，请重试");}refresh();});
+    popup=std::make_unique<LayerQuickActionsDialog>(font_,skin_,toolIcons_,layerQuickActions_,[this](const std::string& id){return menuCommands_.connected(id);},[&,this]{try{if(!smoke_)layerquick::save(palettePreferencePath().parent_path()/"layer-quick-actions.json",layerQuickActions_);popup->setError({});}catch(const std::exception&){popup->setError(animationText(*this,"native.animation.saveFailed"));}refresh();},preferencesLanguage(*this));
 
     popup->setDensity(timelineDensity_,[this](int value){setTimelineDensity(value);});
-    auto saveSide=[this](bool next){if(!smoke_){if(!layerSideDockReadable_)throw std::runtime_error("侧边隐藏设置源损坏，未覆盖");const std::string value=next?"true\n":"false\n";writeExportBytesAtomic(palettePreferencePath().parent_path()/"layer-side-dock-auto-hide.txt",{value.begin(),value.end()});}layerSideDockAutoHide_=next;refresh();};
-    popup->setPanelSettings(toolIcons_,timelineHidden_,layerSideDockAutoHide_,[&,this](bool hidden){try{setTimelineHidden(hidden);popup->setError({});}catch(const std::exception& e){popup->setError(unicodeText(e.what()));throw;}},[&,saveSide](bool value){try{saveSide(value);popup->setError({});}catch(const std::exception& e){popup->setError(unicodeText(e.what()));throw;}},panelAnimation,assets_/"color-picker",[&,this]{onion_=panelAnimation.onion;skipDisabledFrames_=panelAnimation.skipDisabledFrames;const bool saved=persistAnimationSettings();popup->setError(saved?U"":U"动画设置保存失败，原文件未覆盖");refresh();},[&,this,saveSide]{try{saveSide(true);setTimelineHidden(false);setTimelineDensity(0);panelAnimation={};onion_={};skipDisabledFrames_=true;if(!persistAnimationSettings())throw std::runtime_error("动画设置无法保存，原文件未覆盖");popup->setError({});refresh();}catch(const std::exception& e){popup->setError(unicodeText(e.what()));throw;}});
+    auto saveSide=[this](bool next){if(!smoke_){if(!layerSideDockReadable_)throw std::runtime_error(utf8Text(animationText(*this,"native.layerSettings.sideCorrupt")));const std::string value=next?"true\n":"false\n";writeExportBytesAtomic(palettePreferencePath().parent_path()/"layer-side-dock-auto-hide.txt",{value.begin(),value.end()});}layerSideDockAutoHide_=next;refresh();};
+    popup->setPanelSettings(toolIcons_,timelineHidden_,layerSideDockAutoHide_,[&,this](bool hidden){try{setTimelineHidden(hidden);popup->setError({});}catch(const std::exception& e){popup->setError(unicodeText(e.what()));throw;}},[&,saveSide](bool value){try{saveSide(value);popup->setError({});}catch(const std::exception& e){popup->setError(unicodeText(e.what()));throw;}},panelAnimation,assets_/"color-picker",[&,this]{onion_=panelAnimation.onion;skipDisabledFrames_=panelAnimation.skipDisabledFrames;const bool saved=persistAnimationSettings();popup->setError(saved?U"":animationText(*this,"native.layerSettings.animationSave"));refresh();},[&,this,saveSide]{try{saveSide(true);setTimelineHidden(false);setTimelineDensity(0);panelAnimation={};onion_={};skipDisabledFrames_=true;if(!persistAnimationSettings())throw std::runtime_error(utf8Text(animationText(*this,"native.layerSettings.animationSave")));popup->setError({});refresh();}catch(const std::exception& e){popup->setError(unicodeText(e.what()));throw;}},preferencesLanguage(*this));
 
 
-    popup->setDisplay(display(),false);popup->setQuickGeometry(layerQuickDialogGeometry_);gfx::Rect r;try{if(!smoke_){std::ifstream in(palettePreferencePath().parent_path()/"layer-settings-layout-v16.txt");int x,y,w,h;if(in>>x>>y>>w>>h)r={x,y,std::clamp(w,280*uiScale,640*uiScale),std::clamp(h,227*uiScale,760*uiScale)};}}catch(const std::exception&){popup->setError(U"图层设置位置读取失败，使用默认位置");}const auto minimum=popup->minimumDialogSize(r.w);if(r.isEmpty())r={bounds().center().x-minimum.w/2,bounds().center().y-minimum.h/2,minimum.w,minimum.h};r.w=std::max(r.w,minimum.w);r.h=std::max(r.h,minimum.h);popup->setBounds(r);
+    popup->setDisplay(display(),false);popup->setQuickGeometry(layerQuickDialogGeometry_);gfx::Rect r;try{if(!smoke_){std::ifstream in(palettePreferencePath().parent_path()/"layer-settings-layout-v16.txt");int x,y,w,h;if(in>>x>>y>>w>>h)r={x,y,std::clamp(w,280*uiScale,640*uiScale),std::clamp(h,227*uiScale,760*uiScale)};}}catch(const std::exception&){popup->setError(animationText(*this,"native.layerSettings.layoutRead"));}const auto minimum=popup->minimumDialogSize(r.w);if(r.isEmpty())r={bounds().center().x-minimum.w/2,bounds().center().y-minimum.h/2,minimum.w,minimum.h};r.w=std::max(r.w,minimum.w);r.h=std::max(r.h,minimum.h);popup->setBounds(r);
 
-    ui::Timer timer(50,popup.get());if(verify){timer.Tick.connect([&]{popup->smoke();timer.stop();popup->closeWindow(nullptr);});timer.start();}
+    ui::Timer timer(50,popup.get());if(verify){timer.Tick.connect([&]{timer.stop();popup->smoke();popup->closeWindow(nullptr);});timer.start();}
 
-    popup->openWindowInForeground();layerQuickDialogGeometry_=popup->quickGeometry();if(!smoke_)try{auto saveGeometry=[this](const char* name,gfx::Rect box){if(box.isEmpty())return;const auto text=std::to_string(box.x)+" "+std::to_string(box.y)+" "+std::to_string(box.w)+" "+std::to_string(box.h);writeExportBytesAtomic(palettePreferencePath().parent_path()/name,{text.begin(),text.end()});};saveGeometry("layer-settings-layout-v16.txt",popup->mainGeometry());saveGeometry("layer-quick-actions-layout-v1.txt",layerQuickDialogGeometry_);}catch(const std::exception&){status_=U"图层设置布局保存失败";}requestFocus();
+    popup->openWindowInForeground();layerQuickDialogGeometry_=popup->quickGeometry();if(!smoke_)try{auto saveGeometry=[this](const char* name,gfx::Rect box){if(box.isEmpty())return;const auto text=std::to_string(box.x)+" "+std::to_string(box.y)+" "+std::to_string(box.w)+" "+std::to_string(box.h);writeExportBytesAtomic(palettePreferencePath().parent_path()/name,{text.begin(),text.end()});};saveGeometry("layer-settings-layout-v16.txt",popup->mainGeometry());saveGeometry("layer-quick-actions-layout-v1.txt",layerQuickDialogGeometry_);}catch(const std::exception&){status_=animationText(*this,"native.layerSettings.layoutSave");}requestFocus();
 
   }
 
@@ -407,19 +414,19 @@ void Editor::togglePlayback(){if(timelineHidden_)return;const bool next=!current
 
 void Editor::playbackTick(){if(!currentPlayback().playing)return;if(pending_!=Pending::None || currentDocument().active() || currentPlayback().identity!=currentDocument().identity() || currentPlayback().revision!=currentDocument().revision()){currentPlayback().playing=false;currentPlayback().loop={};currentPlayback().tagCycle.clear();refresh();return;}const auto now=std::chrono::steady_clock::now();bool moved=false;int count=0;while(now>=currentPlayback().due && currentPlayback().playing && ++count<=10000){if(!currentPlayback().loop.current.sectionId.empty()){const auto* section=playbackSection(currentPlayback().loop.current.sectionId);const auto end=section?section->endFrameId:std::string{};const bool finite=section && section->repeatCount && !currentPlayback().loop.repeatIndefinitely;const auto step=timeline::advanceLoopPlayback(currentDocument().timeline().state(),currentPlayback().loop,currentDocument().frame().id);if(step.completed){if(!section){currentPlayback().playing=false;break;}if(currentPlayback().tagMode && finite){if(!continueTagPlayback(nextTagFrame(end))){currentPlayback().playing=false;break;}}else{completePlayback(false);moved=true;break;}}else currentDocument().selectFrame(step.frameId,AnimationFrameOrigin::Playback);}else if(currentPlayback().tagMode){if(!continueTagPlayback(nextTagFrame(currentDocument().frame().id))){currentPlayback().playing=false;break;}}else{const auto& frames=currentDocument().timeline().state().frames;auto index=currentDocument().activeFrameIndex()+1;while(index<frames.size() && frames[index].disabled)++index;if(index==frames.size()){if(currentPlayback().mode=="once"){completePlayback(true);moved=true;break;}index=0;while(index<frames.size() && frames[index].disabled)++index;}if(index==frames.size()){currentPlayback().playing=false;break;}currentDocument().selectFrame(frames[index].id,AnimationFrameOrigin::Playback);}currentPlayback().observedFrame=currentDocument().frame().id;currentPlayback().due+=playbackFrameDelay();moved=true;}if(moved)refresh(static_cast<RefreshScope>(unsigned(RefreshScope::Canvas)|unsigned(RefreshScope::Timeline)|unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));}
 
-void Editor::openLoopEditor(const std::string& id){currentPlayback().playing=false;cancelStroke();timeline::LoopSection draft;const auto& state=currentDocument().timeline().state();if(!id.empty()){const auto it=std::find_if(state.loopSections.begin(),state.loopSections.end(),[&](const auto& section){return section.id==id;});if(it==state.loopSections.end())return;draft=*it;}else{int n=1;for(;;++n){draft.name=U"循环节 "+unicodeText(std::to_string(n));if(std::none_of(state.loopSections.begin(),state.loopSections.end(),[&](const auto& section){return section.name==draft.name;}))break;}auto selected=currentDocument().selectedFrames();if(selected.empty())selected={currentDocument().frame().id};int left=int(state.frames.size()),right=0;for(int i=0;i<int(state.frames.size());++i)if(std::find(selected.begin(),selected.end(),state.frames[i].id)!=selected.end()){left=std::min(left,i);right=i;}draft.startFrameId=state.frames[left].id;draft.endFrameId=state.frames[right].id;}loopDraft_=draft;const auto range=timeline::loopRange(state,draft);loopInputs_[0]->setText(utf8Text(draft.name));loopInputs_[1]->setText(std::to_string(range.start+1));loopInputs_[2]->setText(std::to_string(range.end+1));loopFinite_=bool(draft.repeatCount);for(int i=1;i<4;++i){auto input=static_cast<LoopNumberEntry*>(loopInputs_[i]);input->maximum=i==3?9999:int(state.frames.size());input->setValue(i==1?range.start+1:i==2?range.end+1:draft.repeatCount.value_or(1));}updateLoopRepeat();updateLoopDirection();pending_=Pending::LoopSection;for(auto input:loopInputs_)input->setVisible(true);loopDirection_->setVisible(true);loopRepeat_->setVisible(true);menuBar_->setEnabled(false);discard_->caption=U"保存";discard_->setVisible(true);keep_->caption=U"取消";keep_->setVisible(true);dialogClose_->setVisible(true);refresh();loopInputs_[0]->requestFocus();loopInputs_[0]->selectAllText();}
+void Editor::openLoopEditor(const std::string& id){currentPlayback().playing=false;cancelStroke();timeline::LoopSection draft;const auto& state=currentDocument().timeline().state();if(!id.empty()){const auto it=std::find_if(state.loopSections.begin(),state.loopSections.end(),[&](const auto& section){return section.id==id;});if(it==state.loopSections.end())return;draft=*it;}else{int n=1;for(;;++n){draft.name=loopDefaultName(*this,n);if(std::none_of(state.loopSections.begin(),state.loopSections.end(),[&](const auto& section){return section.name==draft.name;}))break;}auto selected=currentDocument().selectedFrames();if(selected.empty())selected={currentDocument().frame().id};int left=int(state.frames.size()),right=0;for(int i=0;i<int(state.frames.size());++i)if(std::find(selected.begin(),selected.end(),state.frames[i].id)!=selected.end()){left=std::min(left,i);right=i;}draft.startFrameId=state.frames[left].id;draft.endFrameId=state.frames[right].id;}loopDraft_=draft;static_cast<PixelDropdown*>(loopDirection_)->setOptions({loopDirectionText(*this,0),loopDirectionText(*this,1),loopDirectionText(*this,2),loopDirectionText(*this,3)});loopRepeat_->caption=loopText(*this,"timeline.loopSectionRepeatCount");const auto range=timeline::loopRange(state,draft);loopInputs_[0]->setText(utf8Text(draft.name));loopInputs_[1]->setText(std::to_string(range.start+1));loopInputs_[2]->setText(std::to_string(range.end+1));loopFinite_=bool(draft.repeatCount);for(int i=1;i<4;++i){auto input=static_cast<LoopNumberEntry*>(loopInputs_[i]);input->maximum=i==3?9999:int(state.frames.size());input->setValue(i==1?range.start+1:i==2?range.end+1:draft.repeatCount.value_or(1));}updateLoopRepeat();updateLoopDirection();pending_=Pending::LoopSection;for(auto input:loopInputs_)input->setVisible(true);loopDirection_->setVisible(true);loopRepeat_->setVisible(true);menuBar_->setEnabled(false);discard_->caption=loopText(*this,"common.save");discard_->setVisible(true);keep_->caption=loopText(*this,"common.cancel");keep_->setVisible(true);dialogClose_->setVisible(true);refresh();loopInputs_[0]->requestFocus();loopInputs_[0]->selectAllText();}
 
 void Editor::updateLoopDirection(){const char* directions[]{"forward","reverse","ping-pong","ping-pong-reverse"};for(int i=0;i<4;++i)if(loopDraft_->direction==directions[i])static_cast<PixelDropdown*>(loopDirection_)->setSelectedIndex(i);}
 
-void Editor::updateLoopRepeat(){if(!loopRepeat_)return;loopRepeat_->active=loopFinite_;loopRepeat_->icon=loopFinite_?"checkboxChecked":"checkboxUnchecked";loopInputs_[3]->setEnabled(loopFinite_);if(!loopFinite_)loopInputs_[3]->setText("无限");invalidate();}
+void Editor::updateLoopRepeat(){if(!loopRepeat_)return;loopRepeat_->active=loopFinite_;loopRepeat_->icon=loopFinite_?"checkboxChecked":"checkboxUnchecked";loopInputs_[3]->setEnabled(loopFinite_);if(!loopFinite_)loopInputs_[3]->setText(utf8Text(loopText(*this,"timeline.loopSectionInfiniteShort")));invalidate();}
 
 void Editor::toggleLoopRepeat(){loopFinite_=!loopFinite_;static_cast<LoopNumberEntry*>(loopInputs_[3])->setValue(1);updateLoopRepeat();}
 
-std::u32string Editor::loopDisplayName()const{const auto raw=unicodeText(loopInputs_[0]->text());const auto name=javascriptTrim(raw);return name.empty()?U"循环节 1":std::u32string(name.substr(0,64));}
+std::u32string Editor::loopDisplayName()const{const auto raw=unicodeText(loopInputs_[0]->text());const auto name=javascriptTrim(raw);return name.empty()?loopDefaultName(*this,1):std::u32string(name.substr(0,64));}
 
 std::pair<int,int> Editor::loopDisplayRange()const{const int count=int(currentDocument().timeline().state().frames.size());const int a=int(std::trunc(std::clamp(static_cast<LoopNumberEntry*>(loopInputs_[1])->value,1.0,double(count)))),b=int(std::trunc(std::clamp(static_cast<LoopNumberEntry*>(loopInputs_[2])->value,1.0,double(count))));return {std::min(a,b),std::max(a,b)};}
 
-bool Editor::commitLoopEditor(){try{for(int i=1;i<4;++i)if(i!=3 || loopFinite_)static_cast<LoopNumberEntry*>(loopInputs_[i])->commitValue();auto draft=*loopDraft_;auto integer=[&](int index,int limit){const auto text=loopInputs_[index]->text();std::size_t used=0;const double raw=std::stod(text,&used);if(used!=text.size() || !std::isfinite(raw))throw std::invalid_argument("Loop field");return int(std::trunc(std::clamp(raw,1.0,double(limit))));};const int count=int(currentDocument().timeline().state().frames.size());int start=integer(1,count)-1,end=integer(2,count)-1;if(start>end)std::swap(start,end);draft.startFrameId=currentDocument().timeline().state().frames[start].id;draft.endFrameId=currentDocument().timeline().state().frames[end].id;draft.name=loopDisplayName();draft.repeatCount=loopFinite_?std::optional<int>{integer(3,9999)}:std::optional<int>{};if(!draft.id.empty()){const auto* existing=playbackSection(draft.id);if(existing && existing->name==draft.name && existing->startFrameId==draft.startFrameId && existing->endFrameId==draft.endFrameId && existing->direction==draft.direction && existing->repeatCount==draft.repeatCount)return true;}if(draft.id.empty())currentDocument().createLoopSection(draft);else currentDocument().updateLoopSection(draft);currentPlayback().loop={};return true;}catch(const std::exception&){status_=U"循环节帧范围或重复次数无效";invalidate();return false;}}
+bool Editor::commitLoopEditor(){try{for(int i=1;i<4;++i)if(i!=3 || loopFinite_)static_cast<LoopNumberEntry*>(loopInputs_[i])->commitValue();auto draft=*loopDraft_;auto integer=[&](int index,int limit){const auto text=loopInputs_[index]->text();std::size_t used=0;const double raw=std::stod(text,&used);if(used!=text.size() || !std::isfinite(raw))throw std::invalid_argument("Loop field");return int(std::trunc(std::clamp(raw,1.0,double(limit))));};const int count=int(currentDocument().timeline().state().frames.size());int start=integer(1,count)-1,end=integer(2,count)-1;if(start>end)std::swap(start,end);draft.startFrameId=currentDocument().timeline().state().frames[start].id;draft.endFrameId=currentDocument().timeline().state().frames[end].id;draft.name=loopDisplayName();draft.repeatCount=loopFinite_?std::optional<int>{integer(3,9999)}:std::optional<int>{};if(!draft.id.empty()){const auto* existing=playbackSection(draft.id);if(existing && existing->name==draft.name && existing->startFrameId==draft.startFrameId && existing->endFrameId==draft.endFrameId && existing->direction==draft.direction && existing->repeatCount==draft.repeatCount)return true;}if(draft.id.empty())currentDocument().createLoopSection(draft);else currentDocument().updateLoopSection(draft);currentPlayback().loop={};return true;}catch(const std::exception&){status_=loopText(*this,"native.loop.invalid");invalidate();return false;}}
 
 void Editor::openFramePropertiesFor(std::size_t index){if(pending_!=Pending::None || index>=currentDocument().timeline().state().frames.size())return;const auto id=currentDocument().timeline().state().frames[index].id;if(timelineGesture_.kind)finishTimelineGesture();currentDocument().selectFrame(id);showFrameDuration();}
 
@@ -441,7 +448,7 @@ bool Editor::commitFrameDurationDraft(){
 
 void Editor::closePaletteModal(){if(pending_==Pending::Saving){dismissSaveProgress();return;}if(pending_==Pending::FrameDuration)commitFrameDurationDraft();resolve(false);}
 
-void Editor::showFrameDuration() {currentPlayback().playing=false;cancelStroke();currentDocument().beginFrameDuration();pending_=Pending::FrameDuration;static_cast<FrameDurationPaletteEntry*>(paletteInput_)->durationMode=true;paletteInput_->numeric=false;paletteInput_->setText(std::to_string(currentDocument().frame().duration));paletteInput_->suffix=U"ms";menuBar_->setEnabled(false);discard_->setVisible(false);keep_->caption=U"关闭";keep_->setVisible(true);dialogClose_->setVisible(true);paletteInput_->setVisible(true);refresh();paletteInput_->requestFocus();paletteInput_->selectAllText();}
+void Editor::showFrameDuration() {currentPlayback().playing=false;cancelStroke();currentDocument().beginFrameDuration();pending_=Pending::FrameDuration;static_cast<FrameDurationPaletteEntry*>(paletteInput_)->durationMode=true;paletteInput_->numeric=false;paletteInput_->numericSteppers=true;paletteInput_->numericMinimum=1;paletteInput_->numericMaximum=60000;paletteInput_->numericStep=10;paletteInput_->numericValue=[this]{return double(currentDocument().frame().duration);};paletteInput_->wheel=[this](int delta){auto input=static_cast<FrameDurationPaletteEntry*>(paletteInput_);if(input->durationMode&&input->durationWheel)input->durationWheel(delta);};paletteInput_->setText(std::to_string(currentDocument().frame().duration));paletteInput_->suffix=U"ms";menuBar_->setEnabled(false);discard_->setVisible(false);keep_->caption=U"关闭";keep_->setVisible(true);dialogClose_->setVisible(true);paletteInput_->setVisible(true);refresh();paletteInput_->requestFocus();paletteInput_->selectAllText();}
 
 void Editor::saveOnionSettings(){persistAnimationSettings();refresh();}
 
@@ -571,7 +578,10 @@ void Editor::buildLayerContextMenu(PixelMenu* menu,int kind) {
 
     separator(menu);
 
-    add(menu,U"属性","properties",U"",[this,targets=contextLayerTargets_,identity=contextLayerIdentity_]{if(identity==currentDocument().identity() && !targets.empty())showLayerOpacity(targets);},contextLayerIdentity_==currentDocument().identity() && !contextLayerTargets_.empty());
+    auto propertyTargets=contextLayerTargets_;
+    if(currentDocument().selectedGroupId()&&currentDocument().selectedGroupIds().size()==1)
+      propertyTargets={*currentDocument().selectedGroupId()};
+    add(menu,U"属性","properties",U"",[this,targets=std::move(propertyTargets),identity=contextLayerIdentity_]{if(identity==currentDocument().identity() && !targets.empty())showLayerOpacity(targets);},contextLayerIdentity_==currentDocument().identity() && !contextLayerTargets_.empty());
 
     add(menu,U"删除","delete",U"Delete",[this]{currentDocument().deleteSelectedLayers();},currentDocument().canDeleteSelectedLayers());
 
@@ -652,15 +662,16 @@ void Editor::showCrossfadeTween(std::string start,std::string layer,int verify,s
  std::optional<CrossfadeTweenSource> source;TweenLayerScope sourceScope=TweenLayerScope::All;TweenBetweenMode sourceMode=TweenBetweenMode::Morph;
  std::optional<TransformTweenSource> transformSource;std::optional<TweenRegion> transformBounds;TransformTweenOptions sourceOptions,boundsOptions;
  std::optional<TransformTweenSource> endpointSource;TransformTweenOptions endpointSourceOptions,endpointShapeOptions;std::optional<timeline::Surface> endpointShape;bool endpointShapeReady=false;
- AnimationCrossfadeDialog popup(font_,skin_,toolIcons_,duration,between,loopRequested,std::move(loops),initialLoop,[&,this](const AnimationTweenDialogOptions& options,int step)->AnimationTweenDialogPreview{
+ configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));AnimationCrossfadeDialog popup(font_,skin_,toolIcons_,duration,between,loopRequested,std::move(loops),initialLoop,[&,this](const AnimationTweenDialogOptions& options,int step)->AnimationTweenDialogPreview{
   if(currentDocument().identity()!=identity||currentDocument().revision()!=revision)throw std::runtime_error("Tween source changed; reopen the dialog");
   AnimationTweenDialogPreview result;
   if(options.between){if(!source||sourceScope!=options.layerScope||sourceMode!=options.betweenMode){source.reset();source=prepareCrossfadeTweenSource(currentDocument().timeline(),start,layer,options.layerScope,selected,options.betweenMode,&tweenColors);sourceScope=options.layerScope;sourceMode=options.betweenMode;}const auto b=crossfadeTweenPreviewBounds(currentDocument().timeline(),*source,&tweenColors);result={b.width,b.height,compositeCrossfadeTweenPreview(currentDocument().timeline(),currentDocument().width(),currentDocument().height(),*source,options,step,b,&tweenColors,tweenColorId),b.x,b.y};}
   else{if(!transformSource||sourceOptions.scope!=options.scope||sourceOptions.layerScope!=options.layerScope||sourceOptions.loopSectionId!=options.loopSectionId){transformSource=prepareTransformTweenSource(currentDocument().timeline(),start,layer,options,selected,&tweenColors);sourceOptions=options;transformBounds.reset();}
    if(!transformBounds||boundsOptions.frameCount!=options.frameCount||boundsOptions.offsetX!=options.offsetX||boundsOptions.offsetY!=options.offsetY||boundsOptions.rotation!=options.rotation||boundsOptions.scale!=options.scale||boundsOptions.easing!=options.easing||boundsOptions.curve!=options.curve||boundsOptions.path.has_value()!=options.path.has_value()||(boundsOptions.path&&options.path&&!tweenPathEqual(*boundsOptions.path,*options.path))||boundsOptions.pathAnchor.has_value()!=options.pathAnchor.has_value()||(boundsOptions.pathAnchor&&options.pathAnchor&&(boundsOptions.pathAnchor->x!=options.pathAnchor->x||boundsOptions.pathAnchor->y!=options.pathAnchor->y))){transformBounds=transformTweenPreviewBounds(currentDocument().timeline(),*transformSource,options,&tweenColors);boundsOptions=options;}const auto b=*transformBounds;result={b.width,b.height,compositeTransformTweenPreview(currentDocument().timeline(),*transformSource,options,step,b,&tweenColors),b.x,b.y};result.pathAnchor=options.pathAnchor.value_or(TweenPathPoint{std::floor(transformSource->pivot.x+transformSource->pivot.width/2.),std::floor(transformSource->pivot.y+transformSource->pivot.height/2.)});
   }
+  result.layerCount=options.between?source->layerIds.size():transformSource->layerIds.size();
   if(verify&&(currentDocument().identity()!=identity||currentDocument().revision()!=revision||currentDocument().historySize()!=history||currentDocument().dirty()!=dirty))throw std::runtime_error("Tween preview modified source");return result;
- },[&,this](const AnimationTweenDialogOptions& options){if(currentDocument().identity()!=identity||currentDocument().revision()!=revision)throw std::runtime_error("Tween source changed; reopen the dialog");const bool generated=options.between?currentDocument().generateCrossfadeTween(start,layer,options,selected,currentView().pivot):currentDocument().generateTransformTween(start,layer,options,selected,currentView().pivot);if(generated){currentView().frameSelection=true;timelineSelectionIdentity_=identity;currentView().guides=true;refresh();}return generated;});
+ },[&,this](const AnimationTweenDialogOptions& options){if(currentDocument().identity()!=identity||currentDocument().revision()!=revision)throw std::runtime_error("Tween source changed; reopen the dialog");const bool generated=options.between?currentDocument().generateCrossfadeTween(start,layer,options,selected,currentView().pivot):currentDocument().generateTransformTween(start,layer,options,selected,currentView().pivot);if(generated){currentView().frameSelection=true;timelineSelectionIdentity_=identity;currentView().guides=true;refresh();}return generated;},preferencesLanguage(*this));
 
 
  const auto presetDirectory=verify>=13?std::filesystem::path("build/path-ui-presets-owned")/(std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64())):palettePreferencePath().parent_path();
@@ -675,14 +686,14 @@ void Editor::showCrossfadeTween(std::string start,std::string layer,int verify,s
   const auto translation=tweenTranslation(o,1);tweenEndpointX_=endpointShape->offsetX+std::floor(translation.x+.5);tweenEndpointY_=endpointShape->offsetY+std::floor(translation.y+.5);tweenEndpointIdentity_=identity;tweenEndpointRevision_=revision;invalidateRect(canvasViewport());
   if(verify&&(currentDocument().historySize()!=history||currentDocument().revision()!=revision||currentDocument().dirty()!=dirty))throw std::runtime_error("Endpoint preview modified source");return TweenRegion{int(tweenEndpointX_),int(tweenEndpointY_),tweenEndpointImage_->width(),tweenEndpointImage_->height()};
  },[this](gfx::Point p,bool beginning)->std::optional<TransformPoint>{if(beginning&&(!canvasViewport().contains(p)||topFloatingColumnAt(p)>=0||!currentTools().selectionTool||spaceHeld_||currentTools().handTool||currentPlayback().playing||selectionDragging_||floatingDragging_||gradientDragging_||shapeDragging_||currentDocument().active()))return {};return transformCanvasPoint(p);});
- popup.setCheckerboard(checkerboard_.light,checkerboard_.dark,checkerboard_.size);popup.setDisplay(display(),false);popup.setBounds({bounds().center().x-140*uiScale,bounds().center().y-252*uiScale,280*uiScale,504*uiScale});if(verify==7||verify==8)popup.setBounds({bounds().x+4*uiScale,bounds().y+4*uiScale,280*uiScale,504*uiScale});ui::Timer timer(50,&popup);if(verify){timer.Tick.connect([&]{timer.stop();if(verify==7||verify==8){os::Surface* cached=nullptr;const auto originalPixels=currentDocument().pixels();popup.smokeEndpoint(currentView().canvas.origin(),canvasScale(),verify==8,[&,this](int phase){if(currentDocument().identity()!=identity||currentDocument().revision()!=revision||currentDocument().historySize()!=history||currentDocument().dirty()!=dirty||currentDocument().pixels()!=originalPixels||currentDocument().floating()||currentDocument().active()||selectionDragging_||floatingDragging_)throw std::runtime_error("Endpoint gesture touched document");if(phase==6){if(tweenEndpointImage_)throw std::runtime_error("Endpoint toggle ghost leak");return;}if(!tweenEndpointImage_)throw std::runtime_error("Endpoint ghost missing");if(phase==0)cached=tweenEndpointImage_.get();if(phase>0&&phase<6&&cached!=tweenEndpointImage_.get())throw std::runtime_error("Endpoint translation/seek rerasterized");if(phase==2){auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();{ui::Graphics g(image);paintCanvas(g);}const int x=int(std::floor(currentView().canvas.x-bounds().x+(tweenEndpointX_+.5)*canvasScale()+.5)),y=int(std::floor(currentView().canvas.y-bounds().y+(tweenEndpointY_+.5)*canvasScale()+.5));if(x<0||y<0||x>=image->width()||y>=image->height())throw std::runtime_error("Endpoint alpha fixture outside canvas");const auto visible=image->getPixel(x,y);auto saved=tweenEndpointImage_;tweenEndpointImage_.reset();auto base=os::instance()->makeRgbaSurface(bounds().w,bounds().h);base->clear();{ui::Graphics g(base);paintCanvas(g);}tweenEndpointImage_=saved;const auto under=base->getPixel(x,y),source=saved->getPixel(0,0);auto checkChannel=[&](int actual,int color,int below){if(std::abs(actual-int(std::floor(color*.4+below*.6+.5)))>2)throw std::runtime_error("Endpoint render opacity must be .4");};checkChannel(gfx::getr(visible),gfx::getr(source),gfx::getr(under));checkChannel(gfx::getg(visible),gfx::getg(source),gfx::getg(under));checkChannel(gfx::getb(visible),gfx::getb(source),gfx::getb(under));}});}else if(verify==15)popup.smoke(true,true);else if(verify>=13)popup.smokePath(verify==14);else if(verify>=9)popup.smokeBetweenCrop(verify%2==0,verify<=10);else if(verify<=2)popup.smoke(verify==2);else popup.smokeTransform(verify==4||verify==6,verify>=5);});timer.start();}popup.openWindowInForeground();requestFocus();refresh();
+ popup.setCheckerboard(checkerboard_.light,checkerboard_.dark,checkerboard_.size);popup.setDisplay(display(),false);const auto dialogSize=popup.minimumDialogSize(0);popup.setBounds({bounds().center().x-dialogSize.w/2,bounds().center().y-dialogSize.h/2,dialogSize.w,dialogSize.h});if(verify==7||verify==8)popup.setBounds({bounds().x+4*uiScale,bounds().y+4*uiScale,360*uiScale,448*uiScale});ui::Timer timer(50,&popup);if(verify){timer.Tick.connect([&]{timer.stop();if(verify==16){popup.smokeLanguage();}else if(verify==7||verify==8){os::Surface* cached=nullptr;const auto originalPixels=currentDocument().pixels();popup.smokeEndpoint(gfx::Point(currentView().canvas.origin()),canvasScale(),verify==8,[&,this](int phase){if(currentDocument().identity()!=identity||currentDocument().revision()!=revision||currentDocument().historySize()!=history||currentDocument().dirty()!=dirty||currentDocument().pixels()!=originalPixels||currentDocument().floating()||currentDocument().active()||selectionDragging_||floatingDragging_)throw std::runtime_error("Endpoint gesture touched document");if(phase==6){if(tweenEndpointImage_)throw std::runtime_error("Endpoint toggle ghost leak");return;}if(!tweenEndpointImage_)throw std::runtime_error("Endpoint ghost missing");if(phase==0)cached=tweenEndpointImage_.get();if(phase>0&&phase<6&&cached!=tweenEndpointImage_.get())throw std::runtime_error("Endpoint translation/seek rerasterized");if(phase==2){auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();{ui::Graphics g(image);paintCanvas(g);}const int x=int(std::floor(currentView().canvas.x-bounds().x+(tweenEndpointX_+.5)*canvasScale()+.5)),y=int(std::floor(currentView().canvas.y-bounds().y+(tweenEndpointY_+.5)*canvasScale()+.5));if(x<0||y<0||x>=image->width()||y>=image->height())throw std::runtime_error("Endpoint alpha fixture outside canvas");const auto visible=image->getPixel(x,y);auto saved=tweenEndpointImage_;tweenEndpointImage_.reset();auto base=os::instance()->makeRgbaSurface(bounds().w,bounds().h);base->clear();{ui::Graphics g(base);paintCanvas(g);}tweenEndpointImage_=saved;const auto under=base->getPixel(x,y),source=saved->getPixel(0,0);auto checkChannel=[&](int actual,int color,int below){if(std::abs(actual-int(std::floor(color*.4+below*.6+.5)))>2)throw std::runtime_error("Endpoint render opacity must be .4");};checkChannel(gfx::getr(visible),gfx::getr(source),gfx::getr(under));checkChannel(gfx::getg(visible),gfx::getg(source),gfx::getg(under));checkChannel(gfx::getb(visible),gfx::getb(source),gfx::getb(under));}});}else if(verify==15)popup.smoke(true,true);else if(verify>=13)popup.smokePath(verify==14);else if(verify>=9)popup.smokeBetweenCrop(verify%2==0,verify<=10);else if(verify<=2)popup.smoke(verify==2);else popup.smokeTransform(verify==4||verify==6,verify>=5);});timer.start();}popup.openWindowInForeground();requestFocus();refresh();
 }
 
 void Editor::showCelProperties(const std::string& id,int verify){
 
-    const auto* slot=currentDocument().timeline().findCelById(id);if(!slot)return;const auto source=currentDocument().timeline().resolveSurface(id);if(!source.source)return;const double opacity=source.source->opacity.value_or(1);const int z=source.source->zIndex;const auto identity=currentDocument().identity();auto targets=currentDocument().timelineSelection().cels;if(std::find(targets.begin(),targets.end(),id)==targets.end()){currentDocument().selectTimelineCel(id);targets={id};}if(!currentDocument().beginCelProperties(id,targets))return;
+    const auto* slot=currentDocument().timeline().findCelById(id);if(!slot)return;const auto source=currentDocument().timeline().resolveSurface(id);if(!source.source)return;const double opacity=source.source->opacity.value_or(1);const int z=source.source->zIndex;int frameNumber=1;for(std::size_t i=0;i<currentDocument().timeline().state().frames.size();++i)if(currentDocument().timeline().state().frames[i].id==slot->frameId)frameNumber=int(i+1);const auto identity=currentDocument().identity();auto targets=currentDocument().timelineSelection().cels;if(std::find(targets.begin(),targets.end(),id)==targets.end()){currentDocument().selectTimelineCel(id);targets={id};}if(!currentDocument().beginCelProperties(id,targets))return;
 
-    try{CelPropertiesDialog popup(font_,skin_,toolIcons_,opacity,z,[this,identity](double opacity,int z){if(currentDocument().identity()==identity){currentDocument().previewCelProperties(opacity,z);refresh();}});popup.setDisplay(display(),false);popup.setBounds({bounds().center().x-170*uiScale/2,bounds().center().y-130*uiScale/2,170*uiScale,131*uiScale});ui::Timer timer(50,&popup);if(verify){timer.Tick.connect([&]{timer.stop();popup.smoke();ui::KeyMessage key(ui::kKeyDownMessage,verify==1?ui::kKeyEsc:ui::kKeyEnter,ui::kKeyNoneModifier,0,0);popup.onProcessMessage(&key);});timer.start();}popup.openWindowInForeground();if(currentDocument().identity()==identity)currentDocument().commitCelProperties();}catch(...){if(currentDocument().identity()==identity)currentDocument().cancelCelProperties();throw;}requestFocus();refresh();
+    try{CelPropertiesDialog popup(font_,skin_,toolIcons_,opacity,z,[this,identity](double opacity,int z){if(currentDocument().identity()==identity){currentDocument().previewCelProperties(opacity,z);refresh();}},preferencesLanguage(*this),targets.size(),frameNumber);popup.setDisplay(display(),false);const auto size=popup.minimumDialogSize(170*uiScale);popup.setBounds({bounds().center().x-size.w/2,bounds().center().y-size.h/2,size.w,size.h});ui::Timer timer(50,&popup);if(verify){timer.Tick.connect([&]{timer.stop();popup.smoke();ui::KeyMessage key(ui::kKeyDownMessage,verify==1?ui::kKeyEsc:ui::kKeyEnter,ui::kKeyNoneModifier,0,0);popup.onProcessMessage(&key);});timer.start();}popup.openWindowInForeground();if(currentDocument().identity()==identity)currentDocument().commitCelProperties();}catch(...){if(currentDocument().identity()==identity)currentDocument().cancelCelProperties();throw;}requestFocus();refresh();
 
   }
 
@@ -743,7 +754,7 @@ void Editor::hideTimelineSelectionGuides() {
 
 bool Editor::clearTimelineSelectionFromBlank(const ui::MouseMessage& mouse) {
 
-    if(integratedFreeTileInstances() || pending_!=Pending::None || !columnShown(2) || !documentOpen_ || homeOpen_ || timelineGesture_.kind || (!mouse.left() && !mouse.right()))return false;
+    if(integratedFreeTileInstances() || (pending_!=Pending::None && pending_!=Pending::LayerOpacity) || (pending_==Pending::LayerOpacity && dialogDisplayBounds().contains(mouse.position())) || !columnShown(2) || !documentOpen_ || homeOpen_ || timelineGesture_.kind || (!mouse.left() && !mouse.right()))return false;
 
     const auto rc=uiLogical(bounds());const auto l=columnLayout(rc,2);const auto point=mouse.position();
 
@@ -755,7 +766,7 @@ bool Editor::clearTimelineSelectionFromBlank(const ui::MouseMessage& mouse) {
 
     // row controls, frame headers and cels retain their own gesture handlers.
 
-    for(const auto& buttons:{layerRows_,layerEyes_,layerLocks_,layerAutoLinks_,frameHeaders_,frameCells_})for(auto button:buttons)
+    for(const auto& buttons:{layerRows_,layerEyes_,layerLocks_,layerAutoLinks_,layerContentIcons_,frameHeaders_,frameCells_})for(auto button:buttons)
 
       if(button->timelineVisible && button->bounds().contains(point) && (!button->paletteViewport || button->paletteViewport().contains(point)))return false;
 
@@ -925,6 +936,112 @@ void Editor::bindHiddenTimelineThumbnail(TimelineButton* button,const std::strin
  auto image=os::instance()->makeRgbaSurface(size,size);uploadRgbaRegion(*image,pixels.data(),size,size,size);if(button->timelineImageKey!=expected)return;button->timelineImage=std::move(image);invalidateTimelineGrid();});
 }
 
+// Legacy LayerTreeRow / useLayerContextActions: content entries do not start row gestures.
+void Editor::openLayerContentIcon(int row,const std::string& icon){
+ if(pending_!=Pending::None||currentDocument().active())return;
+ const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);
+ const auto* layer=rows.layer(row);if(!layer||rows.mask(row))return;
+ const auto id=layer->id,tileset=layer->tilemapTilesetId;
+ if(icon=="text"){
+  const auto* cel=currentDocument().timeline().findCel(id,currentDocument().frame().id);if(!cel)return;
+  const auto resolved=currentDocument().timeline().resolveSurface(cel->id);
+  auto data=resolved.source&&resolved.source->text?*resolved.source->text:newTextToolData(currentDocument().palette().primary);
+  data.originX=resolved.surface?resolved.surface->offsetX:0;data.originY=resolved.surface?resolved.surface->offsetY:0;
+  currentDocument().selectLayer(id);
+  editText(data,cel->id);return;
+ }
+ currentDocument().selectLayer(id);
+ if(icon=="gradientMap"){openGradientMapLayer();return;}
+ if(icon!="freeTile"){
+  currentDocument().clearTimelineSelection();currentView().maskSlots.clear();currentView().maskAnchor.reset();currentView().virtualSlots.clear();currentView().virtualAnchor.reset();currentView().frameSelection=false;
+ }
+ if(icon=="tilemap"){
+  if(!tileset.empty())currentDocument().setSelectedTileset(tileset);
+  tilesetPanelOpen_=true;initializeDocking();docking_.custom=true;docking_.select(11);
+ }
+ if(icon=="freeTile"){
+  const auto* cel=currentDocument().timeline().findCel(id,currentDocument().frame().id);
+  const auto resolved=cel?currentDocument().timeline().resolveSurface(cel->id):timeline::Resolution{};
+  if(!resolved.source||!resolved.source->freeTiles||resolved.source->freeTiles->instances.empty()){status_=U"没有可打开的实例";refresh();return;}
+  currentDocument().clearTimelineSelection();currentDocument().setFreeTileInstanceView(true);
+  if(freeTileInstancesSeparate_){freeTileInstancesOpen_=true;initializeDocking();docking_.custom=true;docking_.select(13);}
+ }
+ refresh();
+}
+void Editor::layoutLayerContentIcons(){
+ constexpr int slots=3,step=12;
+ // PixelUtilityIcon.text and tool-text-normal share the exact legacy paths and alpha.
+ // Reuse the existing editable sheet slice rather than duplicating its pixels.
+ for(const auto suffix:{"","-disabled"})if(!toolIcons_.assets.patches.count(std::string("text")+suffix)){
+  const auto source=toolIcons_.assets.patches.find(std::string("tool-text-normal")+suffix);
+  if(source!=toolIcons_.assets.patches.end())toolIcons_.assets.patches[std::string("text")+suffix]=source->second;
+ }
+ while(layerContentIcons_.size()<layerRows_.size()*slots){
+  const auto index=layerContentIcons_.size();
+  auto button=timelineButton(U"",[this,index,slots]{const auto icon=layerContentIcons_[index]->icon;openLayerContentIcon(currentView().layers+int(index/slots),icon);});
+  button->skinStyle="timeline-row";button->iconSkin=&toolIcons_;button->timelineParentPainted=true;
+  button->doubleClick=[]{};button->doubleClickLeftOnly=true;
+  button->hoverRepaint=[this]{invalidateTimelineGrid();};button->paletteViewport=[this]{return timelineRowViewport();};
+  layerContentIcons_.push_back(button);
+ }
+ const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);
+ for(std::size_t i=0;i<layerRows_.size();++i){
+  auto row=layerRows_[i];row->timelineCaptionRightPadding=0;
+  const auto* layer=rows.layer(currentView().layers+int(i));std::vector<std::pair<std::string,std::string>> icons;
+  if(layer&&!rows.mask(currentView().layers+int(i))&&row->timelineVisible){
+   if(layer->kind=="text")icons.push_back({"text","编辑文字"});
+   if(layer->kind=="adjustment")icons.push_back({"gradientMap","编辑渐变映射"});
+   if(layer->kind=="tilemap")icons.push_back({"tilemap","选择瓦片图层与瓦片集"});
+   if(layer->kind=="free-tile")icons.push_back({"freeTile","打开实例图层"});
+   if(layer->background)icons.push_back({"image","背景图层"});
+   if(!layer->linkedContentId.empty())icons.push_back({"linkedLayer","链接图层"});
+  }
+  row->timelineCaptionRightPadding=int(icons.size())*step;
+  for(int k=0;k<slots;++k){auto b=layerContentIcons_[i*slots+k];const bool shown=k<int(icons.size());b->timelineVisible=shown;b->setVisible(shown);if(!shown)continue;
+   b->icon=icons[k].first;b->active=row->active;b->setEnabled(pending_==Pending::None);b->setTransparent(columnFloating(2)||pending_!=Pending::None);
+   const auto r=row->bounds();b->setBounds({r.x2()-(int(icons.size())-k)*step*uiScale,r.y,step*uiScale,r.h});
+   if(layerTooltips_&&layerTooltips_->getTooltipFor(b)!=icons[k].second){layerTooltips_->removeTooltipFor(b);layerTooltips_->addTooltipFor(b,icons[k].second);}
+  }
+ }
+}
+
+void Editor::smokeLayerContentIcons(){
+ std::ofstream trace(assets_.parent_path()/"layer-content-icons-trace.txt");auto stage=[&](const char* text){trace<<text<<std::endl;};stage("start");
+ smoke_=true;documentOpen_=true;homeOpen_=false;pending_=Pending::None;currentPlayback().playing=false;
+ setBounds({0,0,1280,960});replaceDocumentForSmoke(Document(16,16));currentView().layers=0;refresh();
+ stage("initialized");
+ auto check=[&](const std::string& expected){
+  stage(expected.c_str());
+  refresh();const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);const int row=rows.index(currentDocument().layer().id)-currentView().layers;
+  if(row<0||row>=int(layerRows_.size()))throw std::runtime_error("Content icon fixture offscreen");
+  auto b=layerContentIcons_.at(row*3);
+  if(!b->timelineVisible||b->icon!=expected||b->bounds().x2()!=layerRows_[row]->bounds().x2()||b->bounds().h!=layerRows_[row]->bounds().h||layerRows_[row]->timelineCaptionRightPadding<12)throw std::runtime_error("Content icon geometry/type differs from legacy");
+  if(!toolIcons_.assets.patches.count(expected)||!toolIcons_.assets.patches.count(expected+"-disabled"))throw std::runtime_error("Missing legacy content icon material");
+  const auto selected=currentDocument().timelineSelection().layers;
+  manager()->setMouse(b);
+  stage("mouse");
+  ui::MouseMessage enter(ui::kMouseEnterMessage,os::PointerType::Mouse,ui::kButtonNone,ui::kKeyNoneModifier,b->bounds().center());b->onProcessMessage(&enter);
+  ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,b->bounds().center());b->onProcessMessage(&down);
+  stage("down");
+  if(timelineGesture_.kind||currentDocument().timelineSelection().layers!=selected)throw std::runtime_error("Content icon press leaked into row gesture");
+  ui::MouseMessage up(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,b->bounds().center());b->onProcessMessage(&up);
+  stage("up");
+  return b;
+ };
+ currentDocument().setLayerBackground(currentDocument().layer().id,true);currentDocument().selectTimelineLayer(currentDocument().layer().id);check("image");
+ if(!currentDocument().timelineSelection().layers.empty()||pending_!=Pending::None)throw std::runtime_error("Background icon must activate canvas context only");
+ currentDocument().createGradientMapLayer();check("gradientMap");if(pending_!=Pending::ColorAdjustment||!editingLayerAdjustment_)throw std::runtime_error("Adjustment icon failed to open content editor");resolve(false);
+ currentDocument().createTilemapLayer(2,2,U"瓦片图层");check("tilemap");if(!tilesetPanelOpen_||pending_!=Pending::None)throw std::runtime_error("Tilemap icon failed to show tileset panel");
+ currentDocument().createFreeTileLayer(U"自由瓦片");check("freeTile");if(currentDocument().freeTileInstanceView()||pending_!=Pending::None)throw std::runtime_error("Empty free tile icon should show status only");
+ replaceDocumentForSmoke(Document(16,16));auto text=newTextToolData(0xff123456);text.text=u"Text";timeline::Surface surface;surface.width=surface.height=1;surface.pixels={0xff123456};currentDocument().beginTextDraft(text,surface);currentDocument().commitTextDraft();
+ const auto history=currentDocument().historySize();check("text");if(currentDocument().historySize()!=history||currentDocument().textDraftActive()||pending_!=Pending::None)throw std::runtime_error("Text icon cancel modified content/history");
+ currentDocument().addLayer();const auto linked=currentDocument().createLinkedLayer(currentDocument().layer().id);if(linked.empty())throw std::runtime_error("Linked row fixture failed");currentDocument().selectLayer(linked);check("linkedLayer");
+ timelineHidden_=true;refresh();const TimelineRows linkedRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),false);const int linkedRow=linkedRows.index(linked)-currentView().layers;if(!layerContentIcons_.at(linkedRow*3)->timelineVisible)throw std::runtime_error("Ordinary mode lost special content entry");timelineHidden_=false;
+ currentDocument().createTilemapLayer(2,2,U"瓦片图层");currentDocument().createGradientMapLayer();currentDocument().addLayer();currentDocument().setLayerBackground(currentDocument().layer().id,true);refresh();
+ auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();{ui::Graphics g(image);ui::PaintEvent event(this,&g);onPaint(event);}writeSmokeFrame(image.get(),assets_.parent_path()/"layer-content-icons.bmp");
+ replaceDocumentForSmoke(Document(16,16));refresh();for(auto b:layerContentIcons_)if(b->timelineVisible)throw std::runtime_error("Recycled normal row retained special icon");
+}
+
 void Editor::layoutHiddenTimelineRows(){
  const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),false);
  auto ensure=[&](std::vector<TimelineButton*>& pool,int kind){while(pool.size()<layerRows_.size()){const auto slot=pool.size();auto b=new TimelineButton(font_,skin_,U"",[this,slot,kind]{const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),false);const auto* n=rows.at(int(slot)+currentView().layers);if(!n||!timelineHidden_)return;const auto owner=n->id,frame=currentDocument().frame().id;if(kind==0){currentDocument().exitAttachedMask();currentView().maskSlots.clear();currentDocument().selectTimelineLayer(owner);}else if(kind==1){currentDocument().selectAttachedMask(owner,frame,false);currentDocument().clearTimelineSelection();currentView().maskSlots.clear();currentView().virtualSlots.clear();currentView().virtualAnchor.reset();}else if(const auto* m=timeline::resolvedMask(currentDocument().timeline().state(),owner,frame))currentDocument().setMaskMoveWithOwner(owner,frame,!m->moveWithOwner);refresh();});if(kind==1)b->pointerPress=[this,b,slot](const ui::MouseMessage& mouse){const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),false);const auto* n=rows.at(int(slot)+currentView().layers);if(!n||!timelineHidden_)return;if(mouse.right()){showAttachedMaskMenu(n->id,currentDocument().frame().id);return;}if(mouse.altPressed()){toggleMaskIsolation(n->id,currentDocument().frame().id,mouse.shiftPressed());currentView().maskSlots.clear();currentView().maskAnchor.reset();currentDocument().clearTimelineSelection();refresh();}else b->Click();};b->skinStyle="timeline-row";b->timelineParentPainted=true;b->iconSkin=&toolIcons_;b->hoverRepaint=[this]{invalidateTimelineGrid();};b->paletteViewport=[this]{return timelineRowViewport();};addChild(b);pool.push_back(b);}};
@@ -960,7 +1077,7 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
 
     layoutFreeTileInstancePanel();
     if(integratedFreeTileInstances()&&documentOpen_&&!homeOpen_&&columnShown(2)){
-      for(const auto& controls:{layerRows_,layerEyes_,layerLocks_,layerAutoLinks_,frameHeaders_,frameCells_,hiddenCelThumbnails_,hiddenMaskThumbnails_,hiddenMaskLinks_})for(auto b:controls){b->timelineVisible=false;b->setVisible(false);}
+      for(const auto& controls:{layerRows_,layerEyes_,layerLocks_,layerAutoLinks_,layerContentIcons_,frameHeaders_,frameCells_,hiddenCelThumbnails_,hiddenMaskThumbnails_,hiddenMaskLinks_})for(auto b:controls){b->timelineVisible=false;b->setVisible(false);}
       for(auto b:timelineInactive_)b->setVisible(false);for(auto b:layerQuickButtons_)b->setVisible(false);
       for(ui::Widget* w:{static_cast<ui::Widget*>(layerProperties_),static_cast<ui::Widget*>(layerQuickSettings_),static_cast<ui::Widget*>(layerLabelSeparator_),static_cast<ui::Widget*>(timelineHorizontal_),static_cast<ui::Widget*>(timelineVertical_)})if(w)w->setVisible(false);
       return;
@@ -983,6 +1100,11 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
       auto row=i==0?layerRow_:timelineButton(U"",select);if(i==0)row->Click.connect(select);row->skinStyle="timeline-row";row->doubleClickLeftOnly=true;row->doubleClick=[this,i]{TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);if(rows.mask(currentView().layers+int(i)))showAttachedMaskMenu(rows.owner(currentView().layers+int(i)),currentDocument().frame().id);else openLayerPropertiesFor(currentView().layers+i);};row->context=[this,i]{prepareLayerContext(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id);showLayerContextMenu(1);};
 
       row->pointerPress=[this,i](const ui::MouseMessage& mouse){if(processGroupExpandGesture(const_cast<ui::MouseMessage*>(&mouse)))return;beginTimelineGesture(1,currentView().layers+int(i),-1,mouse);};
+      // This row alone remains interactive under the property form. Its
+      // pointer hook still rejects clicks covered by the actual form.
+      if(auto background=dynamic_cast<DialogBackground<TimelineButton>*>(row))
+        background->blocked=[this]{return pending_!=Pending::None && pending_!=Pending::LayerOpacity;};
+
 
       auto eye=i==0?layerEye_:timelineButton(U"",[this,i]{const auto id=TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id;currentDocument().beginVisibilityGesture();currentDocument().previewVisibilityGesture(id,!visibilityValue(id));currentDocument().commitVisibilityGesture();refresh();});eye->iconSkin=&toolIcons_;eye->skinStyle="timeline-row";eye->context=[this,i]{prepareLayerContext(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id);showLayerContextMenu(1);};eye->pointerPress=[this,i](const ui::MouseMessage& mouse){if(mouse.right()){prepareLayerContext(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id);showLayerContextMenu(1);return;}beginVisibilityGesture(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id,mouse);};
 
@@ -1000,7 +1122,7 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
 
       const bool shown=columnShown(2) && int(i)<capacity && int(i)+currentView().layers<visual.size();const int rowY=y+timelineRowsOffset()+int(i)*timelineRowHeight();
 
-      for(auto b:{layerRows_[i],layerEyes_[i],layerLocks_[i],layerAutoLinks_[i]}){b->timelineParentPainted=true;b->timelineVisible=shown;b->setTransparent(columnFloating(2) || pending_!=Pending::None);b->hoverRepaint=[this]{invalidateTimelineGrid();};b->paletteViewport=[this]{return timelineRowViewport();};b->setVisible(shown);b->setEnabled(pending_==Pending::None);}
+      for(auto b:{layerRows_[i],layerEyes_[i],layerLocks_[i],layerAutoLinks_[i]}){b->timelineParentPainted=true;b->timelineVisible=shown;b->setTransparent(columnFloating(2) || pending_!=Pending::None);b->hoverRepaint=[this]{invalidateTimelineGrid();};b->paletteViewport=[this]{return timelineRowViewport();};b->setVisible(shown);b->setEnabled(pending_==Pending::None || (pending_==Pending::LayerOpacity && b==layerRows_[i] && !visual.mask(int(i)+currentView().layers)));}
 
       if(!shown)continue;const auto* node=visual.at(int(i)+currentView().layers);const auto* layer=visual.layer(int(i)+currentView().layers);const auto* group=visual.group(int(i)+currentView().layers);auto row=layerRows_[i];row->caption=visual.mask(int(i)+currentView().layers)?(group?U"图层组蒙版":U"图层蒙版"):(group?group->name:layer->name);row->icon=visual.mask(int(i)+currentView().layers)?"layerMask":"";row->timelineDisplayColor=group?group->displayColor:layer->displayColor;row->iconSkin=&toolIcons_;row->timelineAncestorColors=visual.ancestorColors(int(i)+currentView().layers);const auto* nextRow=visual.at(int(i)+currentView().layers+1);row->timelineNextRowDepth=nextRow?nextRow->depth:0;row->timelineCaptionPadding=2+int(row->timelineAncestorColors.size())*TimelineButton::timelineIndentWidth;
       if(layerTooltips_){const auto tooltip=utf8Text(trimLayerDescription(group?group->description:layer->description));if(layerTooltips_->getTooltipFor(row)!=tooltip){layerTooltips_->removeTooltipFor(row);if(!tooltip.empty())layerTooltips_->addTooltipFor(row,tooltip);}}
@@ -1065,6 +1187,7 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
     layerQuickSettings_->setBounds(toDisplay(gfx::Rect(quickRight,y+19,15,16)));layerQuickSettings_->setVisible(columnShown(2));layerQuickSettings_->setEnabled(pending_==Pending::None);
 
     layoutHiddenTimelineRows();
+    layoutLayerContentIcons();
     if(priorLabelWidth!=timelineLabelWidth()){layoutLayers();return;}
 
     const bool enabled=pending_==Pending::None;
@@ -1075,9 +1198,14 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
 
   }
 
-double Editor::canvasScale() const {return currentView().zoom*uiScale;}
+double Editor::canvasScale() const {return currentView().zoom*canvasBackingScale;}
 
 bool Editor::modalControl(ui::Widget* w) const {
+    if(w&&w->id()=="replace-color-value")return pending_==Pending::ReplaceColor;
+    if(w&&w->id()=="image-resize-number-label")return pending_==Pending::ImageResize;
+    if(w&&w->id()=="loop-number-label")return pending_==Pending::LoopSection;
+    if(w&&w->id()=="preference-search")return pending_==Pending::Preferences;
+    if(w&&w->id()=="preference-color-trigger")return pending_==Pending::Preferences;
     for(auto current=w;current&&current!=this;current=current->parent())if((current->id()=="extension-preferences"||current->id()=="script-preferences"))return pending_==Pending::Preferences;
     if(dynamic_cast<QuickCommandDragHandle*>(w))return true;
 
@@ -1089,11 +1217,11 @@ bool Editor::modalControl(ui::Widget* w) const {
 
     if(w==convolutionScroll_ || w==convolutionTiled_ || w==convolutionLive_ || w==convolutionApply_ || std::find(convolutionPresets_.begin(),convolutionPresets_.end(),w)!=convolutionPresets_.end() || std::find(convolutionChannels_.begin(),convolutionChannels_.end(),w)!=convolutionChannels_.end())return true;
 
-    if(w==preferenceNavBar_ || w==preferenceContentBar_ || w==errorScrollBar_ || w==dialogClose_ || w==saveBeforeClose_ || w==discard_ || w==keep_ || w==paletteInput_ || w==layerOpacityRange_ || w==layerBlendMode_ || w==layerDescription_ || w==layerDisplayColor_ || w==layerNoColor_ || w==loopDirection_ || w==loopRepeat_ || w==replaceScopeButton_ || w==replacePreviewButton_ || w==replaceRememberButton_ || w==importSheetPreview_ || w==importSheetChoose_ || w==importSheetFit_ || w==importSheetLayout_ || w==importSheetPartial_ || w==importSheetPadding_ || w==gifRange_ || w==gifDirection_ || w==gifTrim_ || w==exportFormatButton_ || w==exportOpenFolderButton_ || w==sheetValue_ || w==sheetPreview_ || w==exportScaleInput_ || w==exportTrimButton_ || w==exportSelectionButton_ || w==resizeDetect_ || w==resizeLock_ || w==resizeMethod_ || w==adjustmentPreview_ || w==adjustmentColorize_ || std::find(adjustmentToneButtons_.begin(),adjustmentToneButtons_.end(),w)!=adjustmentToneButtons_.end() || w==curveEditor_ || w==curveChannelButton_ || w==curveResetButton_ || w==curveDeleteButton_ || w==extractNameInput_ || w==extractModeButton_)return true;
+    if(w==preferenceNavBar_ || w==preferenceContentBar_ || w==errorScrollBar_ || w==dialogClose_ || w==saveBeforeClose_ || w==discard_ || w==keep_ || w==paletteInput_ || w==layerOpacityRange_ || w==layerBlendMode_ || w==layerDescription_ || w==layerDisplayColor_ || w==layerNoColor_ || w==loopDirection_ || w==loopRepeat_ || w==replaceScopeButton_ || w==replacePreviewButton_ || w==replaceRememberButton_ || w==importSheetPreview_ || w==importSheetChoose_ || w==importSheetFit_ || w==importSheetLayout_ || w==importSheetPartial_ || w==importSheetPadding_ || w==gifRange_ || w==gifDirection_ || w==gifTrim_ || w==exportFormatButton_ || w==exportOpenFolderButton_ || w==sheetName_ || w==sheetSplitLayers_ || w==sheetSplitLoops_ || w==sheetFile_ || w==sheetOpenAfter_ || w==sheetLocation_ || w==sheetLivePreview_ || w==sheetValue_ || w==sheetPreview_ || w==exportScaleInput_ || w==exportTrimButton_ || w==exportSelectionButton_ || w==resizeDetect_ || w==resizeLock_ || w==resizeMethod_ || w==adjustmentPreview_ || w==adjustmentColorize_ || std::find(adjustmentToneButtons_.begin(),adjustmentToneButtons_.end(),w)!=adjustmentToneButtons_.end() || w==curveEditor_ || w==curveChannelButton_ || w==curveResetButton_ || w==curveDeleteButton_ || w==extractNameInput_ || w==extractModeButton_)return true;
 
     if(std::find(paletteSavePreview_.begin(),paletteSavePreview_.end(),w)!=paletteSavePreview_.end())return true;
 
-    if(w==exportFilename_ || w==exportLocation_)return true;for(auto field:layerPresetColors_)if(w==field)return true;for(auto row:preferenceColorRows_)if(w==row.first||w==row.second)return true;for(auto row:preferenceScaleRows_)if(w==row.first||w==row.second)return true;
+    if(w==exportFilename_ || w==exportLocation_)return true;for(auto field:layerPresetColors_)if(w==field)return true;for(auto row:preferenceColorRows_)if(w==row.first||w==row.second)return true;for(auto row:preferenceScaleRows_)if(w==row.first||w==row.second)return true;for(auto row:preferenceSizeRows_)if(w==row.width||w==row.height||w==row.remove)return true;
 
     if(w==exportPresets_.choices || w==exportPresets_.name || w==exportPresets_.save || w==exportPresets_.remove)return true;
 
@@ -1101,7 +1229,7 @@ bool Editor::modalControl(ui::Widget* w) const {
 
     auto contains=[w](const auto& items){return std::any_of(items.begin(),items.end(),[w](auto item){return item==w;});};
 
-    return w==preferenceApply_ || contains(preferenceTabs_) || contains(preferenceFields_) || contains(checkerboardFields_) || contains(preferenceRows_) || contains(loopInputs_) || contains(replaceInputs_) || contains(replaceSample_) || contains(importSheetInputs_) || contains(gifInputs_) || contains(sheetButtons_) || contains(resizeInputs_) || contains(adjustmentInputs_) || contains(adjustmentSliders_);
+    return w==preferenceApply_ || contains(preferenceTabs_) || contains(preferenceFields_) || contains(checkerboardFields_) || contains(preferenceRows_) || contains(loopInputs_) || contains(replaceInputs_) || contains(replaceSample_) || contains(importSheetInputs_) || contains(gifInputs_) || contains(sheetButtons_) || contains(sheetPages_) || contains(sheetLayouts_) || contains(resizeInputs_) || contains(adjustmentInputs_) || contains(adjustmentSliders_);
 
   }
 
@@ -1122,6 +1250,18 @@ bool Editor::timelineBorderHit(gfx::Point point) const {
   }
 
 void Editor::beginTimelineGesture(int kind,int row,int column,const ui::MouseMessage& mouse,bool outline){
+ // The property form is non-modal to row selection. Reuse the document's
+ // ordinary Ctrl/Shift selection rules without starting a content move.
+ if(pending_==Pending::LayerOpacity){
+  if(kind!=1 || !mouse.left() || dialogDisplayBounds().contains(mouse.position()))return;
+  TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);
+  const auto* target=rows.at(row);if(!target || rows.mask(row))return;
+  currentDocument().selectTimelineRow(*target,mouse.shiftPressed()?2:(mouse.ctrlPressed()||mouse.cmdPressed())?1:0);
+  currentView().virtualSlots.clear();currentView().virtualAnchor.reset();currentView().frameSelection=false;
+  timelineSelectionIdentity_=currentDocument().identity();currentView().guides=true;paletteFocused_=false;
+  refresh();return;
+ }
+
  if(pending_!=Pending::None||!documentOpen_||timelineGesture_.kind)return;
  // Mask row names select rows, whereas mask frame cells select/edit slots.
  // Legacy row clicks prefer Shift range over Ctrl toggle and never start a move.
@@ -1223,6 +1363,7 @@ std::vector<Editor::TimelineOutline> Editor::timelineOutlines()const{
 }
 
 void Editor::paintTimelineGrid(ui::Graphics& g) {InteractionScope interactionScope(10,"timeline-paint");
+    if(ui_motion::EmbeddedEntranceLayer::partitionColumns(*this,g,[this](ui::Graphics& target){paintTimelineGrid(target);},false))return;
 
     if(!documentOpen_ || !columnShown(2))return;
     if(integratedFreeTileInstances())return;
@@ -1280,7 +1421,7 @@ void Editor::paintTimelineGrid(ui::Graphics& g) {InteractionScope interactionSco
 
     // Keep vector identity and slot index instead of copying vectors and searching
     // them again for every painted control. Preserve the original paint order.
-    for(const auto* buttons:{&layerRows_,&layerEyes_,&layerLocks_,&layerAutoLinks_,&frameHeaders_,&frameCells_,&hiddenCelThumbnails_,&hiddenMaskThumbnails_,&hiddenMaskLinks_})for(std::size_t slot=0;slot<buttons->size();++slot) {
+    for(const auto* buttons:{&layerRows_,&layerEyes_,&layerLocks_,&layerAutoLinks_,&layerContentIcons_,&frameHeaders_,&frameCells_,&hiddenCelThumbnails_,&hiddenMaskThumbnails_,&hiddenMaskLinks_})for(std::size_t slot=0;slot<buttons->size();++slot) {
       auto b=(*buttons)[slot];
       const bool header=buttons==&frameHeaders_;
 
@@ -1364,11 +1505,12 @@ void Editor::paintTimelineGrid(ui::Graphics& g) {InteractionScope interactionSco
 
         }
 
+        // Match TimelineButton dots: center inside the cell after its top grid border.
         // Draw each complete run once: overlapping pairwise rounded caps
 
         // would leave dark seams inside runs of three or more cels.
 
-        if(!timelineThumbnailSize() && col-first>1)skin_.draw(g,"timeline.linked-dot",gfx::Rect(l.workX+5+timelineLabelWidth()+(timelineFrameWidth()-7)/2+1+first*timelineFrameWidth(),l.layerTop+timelineRowsOffset()+row*timelineRowHeight()+(timelineRowHeight()-7)/2,7+(col-first-1)*timelineFrameWidth(),7));
+        if(!timelineThumbnailSize() && col-first>1)skin_.draw(g,"timeline.linked-dot",gfx::Rect(l.workX+5+timelineLabelWidth()+(timelineFrameWidth()-7)/2+1+first*timelineFrameWidth(),l.layerTop+timelineRowsOffset()+row*timelineRowHeight()+1+(timelineRowHeight()-7)/2,7+(col-first-1)*timelineFrameWidth(),7));
 
         }
       }
@@ -1400,6 +1542,7 @@ void Editor::paintTimelineGrid(ui::Graphics& g) {InteractionScope interactionSco
   }
 
 void Editor::paintTimelineCached(ui::Graphics& g,const Layout& ll,gfx::Rect area) {
+    if(ui_motion::EmbeddedEntranceLayer::partitionColumns(*this,g,[this,&ll,area](ui::Graphics& target){paintTimelineCached(target,ll,area);},false))return;
     // Scrolled edge widgets may extend into the surrounding panel frame.
     // Fill only that overhang, then reuse the single timeline composition.
     if(!area.contains(g.getClipBounds())){
@@ -1494,7 +1637,7 @@ bool Editor::processTimelineInput(ui::Message* msg){
 
     if(pending_==Pending::None && columnShown(2) && msg->type()==ui::kDoubleClickMessage && static_cast<ui::MouseMessage*>(msg)->left()){const auto point=static_cast<ui::MouseMessage*>(msg)->position();for(std::size_t col=0;col<frameHeaders_.size();++col)if(frameHeaders_[col]->timelineVisible && frameHeaders_[col]->bounds().contains(point)){openFramePropertiesFor(currentView().frames+col);return true;}}
 
-    if(pending_==Pending::None && columnShown(2) && msg->type()==ui::kDoubleClickMessage && static_cast<ui::MouseMessage*>(msg)->left()){const auto point=static_cast<ui::MouseMessage*>(msg)->position();for(std::size_t row=0;row<layerRows_.size();++row)if(layerRows_[row]->timelineVisible && layerRows_[row]->bounds().contains(point)){TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);if(rows.mask(currentView().layers+int(row)))showAttachedMaskMenu(rows.owner(currentView().layers+int(row)),currentDocument().frame().id);else openLayerPropertiesFor(currentView().layers+row);return true;}}
+    if(pending_==Pending::None && columnShown(2) && msg->type()==ui::kDoubleClickMessage && static_cast<ui::MouseMessage*>(msg)->left()){const auto point=static_cast<ui::MouseMessage*>(msg)->position();for(auto icon:layerContentIcons_)if(icon->timelineVisible&&icon->bounds().contains(point)&&timelineRowViewport().contains(point))return true;for(std::size_t row=0;row<layerRows_.size();++row)if(layerRows_[row]->timelineVisible && layerRows_[row]->bounds().contains(point)){TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);if(rows.mask(currentView().layers+int(row)))showAttachedMaskMenu(rows.owner(currentView().layers+int(row)),currentDocument().frame().id);else openLayerPropertiesFor(currentView().layers+row);return true;}}
 
     if(msg->type()==ui::kFocusLeaveMessage)stopCelNavigation();
 

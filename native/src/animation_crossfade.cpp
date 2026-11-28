@@ -2,6 +2,7 @@
 #include "layer_compositor.h"
 #include "raster_geometry.h"
 #include "raster_color_context.h"
+#include "image_import_limits.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -15,7 +16,7 @@ std::optional<TweenRegion> contentBounds(const timeline::Surface* s,const Raster
 TweenRegion unite(std::optional<TweenRegion> a,std::optional<TweenRegion> b){if(!a)return b.value_or(TweenRegion{});if(!b)return *a;const int x=std::min(a->x,b->x),y=std::min(a->y,b->y);return {x,y,raster::coordinate(std::max(std::int64_t(a->x)+a->width,std::int64_t(b->x)+b->width)-x),raster::coordinate(std::max(std::int64_t(a->y)+a->height,std::int64_t(b->y)+b->height)-y)};}
 timeline::Pixel read(const timeline::Surface* s,int x,int y){if(!s)return 0;const auto sx=std::int64_t(x)-s->offsetX,sy=std::int64_t(y)-s->offsetY;if(sx<0||sy<0||sx>=s->width||sy>=s->height)return 0;return s->pixels[std::size_t(sy)*s->width+std::size_t(sx)];}
 unsigned byte(double n){return static_cast<unsigned>(std::clamp(std::floor(n+.5),0.,255.));}
-std::size_t canvasPixels(int width,int height){if(width<1||height<1||width>1024||height>1024)throw std::invalid_argument("Unsupported tween canvas");return std::size_t(width)*height;}
+std::size_t canvasPixels(int width,int height){validateImportedImageDimensions(width,height);return std::size_t(width)*height;}
 }
 void validateCrossfadeTweenOptions(const CrossfadeTweenOptions& o){if(o.frameCount<1||o.frameCount>120||o.duration<1||o.duration>60000||static_cast<unsigned>(o.layerScope)>2||static_cast<unsigned>(o.easing)>4||static_cast<unsigned>(o.betweenMode)>1||(o.easing==TweenEasing::Custom&&!validCurve(o.curve)))throw std::invalid_argument("Invalid crossfade tween options");}
 double tweenProgress(double progress,TweenEasing easing,const std::array<double,4>& curve){const auto t=std::clamp(progress,0.,1.);if(t==0||t==1)return t;if(easing==TweenEasing::EaseIn)return t*t;if(easing==TweenEasing::EaseOut)return 1-(1-t)*(1-t);if(easing==TweenEasing::EaseInOut)return t*t*(3-2*t);if(easing!=TweenEasing::Custom)return t;const auto c=validCurve(curve)?curve:std::array<double,4>{.42,0,.58,1};auto cubic=[](double u,double a,double b){return 3*((1-u)*(1-u))*u*a+3*(1-u)*u*u*b+u*u*u;};double low=0,high=1;for(int i=0;i<32;++i){const auto mid=(low+high)/2;if(cubic(mid,c[0],c[2])<t)low=mid;else high=mid;}return cubic((low+high)/2,c[1],c[3]);}

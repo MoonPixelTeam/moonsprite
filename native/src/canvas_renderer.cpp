@@ -1,11 +1,13 @@
 #include "canvas_renderer.h"
+#include "canvas_surface_draw.h"
+#include "os/skia/skia_surface.h"
+#include "include/core/SkImage.h"
 #include "relative_luminance.h"
 #include "layer_compositor.h"
 #include "cel_properties.h"
 #include "raster_geometry.h"
 #include "os/sampling.h"
 #include "ui/paint.h"
-#include "os/skia/skia_surface.h"
 #include "include/core/SkShader.h"
 #include "include/core/SkTileMode.h"
 #include <stdexcept>
@@ -114,7 +116,23 @@ void CanvasRenderer::syncFrame(const Document& doc,const std::string& frame){
  const RasterColorContext colors(doc.displayPalette().entries,doc.displayPalette().order(),doc.colorMode(),doc.pixelFormat());
  auto pixels=compositeNormalRegion(doc.displayTimeline(),frame,{0,0,doc.width(),doc.height()},{},nullptr,0,0,0,false,{},{},nullptr,nullptr,&colors);if(relativeLuminance_)for(auto& value:pixels)value=relativeLuminancePixel(value);uploadRgbaRegion(*content_,pixels.data(),doc.width(),doc.height(),doc.width());previewFrame_=frame;identity_=doc.identity();revision_=doc.contentRevision();documentRevision_=doc.revision();syncedRelativeLuminance_=relativeLuminance_;syncedOnionGeneration_=onionGeneration_;gradientRevision_=doc.gradientRevision();floatingRevision_=doc.floatingOverlayRevision();gradientBounds_=doc.gradientBounds();const auto* regions=doc.tilemapPreviewRegions();tilemapPreviewLocal_=regions!=nullptr;tilemapPreviewRegions_=regions?*regions:std::vector<PixelRegion>{};uploadedPixels_+=std::uint64_t(doc.width())*doc.height();++uploads_;pendingChange_={};pendingRevision_=0;
 }
-void CanvasRenderer::draw(ui::Graphics& g,const gfx::Rect& target,double pixelScale,gfx::Color a,gfx::Color b,int checkerSize) {
+void drawVirtualRgbaSurface(ui::Graphics& g,os::Surface& surface,const gfx::RectT<double>& target,const os::Paint& paint){
+ const auto visible=target.createIntersection(gfx::RectT<double>(g.getClipBounds()));if(visible.isEmpty())return;
+ constexpr double exactRange=8.*1024*1024;
+ if(surface.width()<exactRange&&surface.height()<exactRange&&std::abs(target.x)<exactRange&&std::abs(target.y)<exactRange&&std::abs(target.x2())<exactRange&&std::abs(target.y2())<exactRange&&target.w<exactRange&&target.h<exactRange&&std::trunc(target.x)==target.x&&std::trunc(target.y)==target.y&&std::trunc(target.w)==target.w&&std::trunc(target.h)==target.h){g.drawSurface(&surface,gfx::Rect(0,0,surface.width(),surface.height()),gfx::Rect(target),os::Sampling(),&paint);return;}
+ const double sx=target.w/surface.width(),sy=target.h/surface.height();
+ const int left=std::clamp(int(std::floor((visible.x-target.x)/sx)),0,surface.width()-1),top=std::clamp(int(std::floor((visible.y-target.y)/sy)),0,surface.height()-1);
+ const int right=std::clamp(int(std::ceil((visible.x2()-target.x)/sx)),left+1,surface.width()),bottom=std::clamp(int(std::ceil((visible.y2()-target.y)/sy)),top+1,surface.height());
+  auto* source=dynamic_cast<os::SkiaSurface*>(&surface);
+  auto* destination=dynamic_cast<os::SkiaSurface*>(g.getInternalSurface());
+  if(!source||!destination)throw std::runtime_error("Native canvas requires the configured Skia backend");
+  SkPixmap subset;if(!source->bitmap().pixmap().extractSubset(&subset,SkIRect::MakeLTRB(left,top,right,bottom)))throw std::runtime_error("Invalid visible canvas subset");
+  const auto image=SkImages::RasterFromPixmap(subset,nullptr,nullptr);
+  const double x=target.x+left*sx+g.getInternalDeltaX(),y=target.y+top*sy+g.getInternalDeltaY();
+  destination->canvas().drawImageRect(image,SkRect::MakeWH(float(right-left),float(bottom-top)),
+    SkRect::MakeXYWH(float(x),float(y),float((right-left)*sx),float((bottom-top)*sy)),SkSamplingOptions(),&paint.skPaint(),SkCanvas::kStrict_SrcRectConstraint);
+}
+void CanvasRenderer::draw(ui::Graphics& g,const gfx::RectT<double>& target,double pixelScale,gfx::Color a,gfx::Color b,int checkerSize) {
   if(!content_) throw std::runtime_error("Canvas cache must be synchronized before drawing");
   if(checker_.empty() || checkerA_!=a || checkerB_!=b) {
     // legacy uses a fixed 2x2 tile; never allocate a viewport-sized checker.
@@ -126,17 +144,33 @@ void CanvasRenderer::draw(ui::Graphics& g,const gfx::Rect& target,double pixelSc
     }
     tile.setImmutable();checker_=tile;checkerA_=a;checkerB_=b;
   }
+  // Clip in virtual coordinates before narrowing to the drawing backend.
+  // Rebase the immutable bitmap subset to zero to keep SkScalar precision at
+  // the final pixel of a thin sheet; no full-size copy or upload is introduced.
+  const gfx::RectT<double> clip(g.getClipBounds());
+  const auto visible=target.createIntersection(clip);if(visible.isEmpty())return;
+  // Keep the established cache/GPU path for ordinary representable canvases.
+  // A visible subset is needed only when full-rectangle/source float precision
+  // cannot retain individual device pixels. This is not an admission limit.
+  constexpr double exactRange=8.*1024*1024;
+  const bool cached=content_->width()<exactRange&&content_->height()<exactRange&&
+    std::abs(target.x)<exactRange&&std::abs(target.y)<exactRange&&std::abs(target.x2())<exactRange&&std::abs(target.y2())<exactRange&&
+    target.w<exactRange&&target.h<exactRange&&std::trunc(target.x)==target.x&&std::trunc(target.y)==target.y&&std::trunc(target.w)==target.w&&std::trunc(target.h)==target.h;
   ui::Paint background(a);
   // legacy canvas-render-background.ts: document-anchored fixed 2x2 tile,
   // light first; cells below two display pixels collapse to solid light.
   const double cell=std::clamp(checkerSize,1,256)*pixelScale;
   if(cell>=2) {
-    const auto matrix=SkMatrix::MakeAll(float(cell),0,float(target.x+g.getInternalDeltaX()),
-                                      0,float(cell),float(target.y+g.getInternalDeltaY()),0,0,1);
+    const auto matrix=SkMatrix::MakeAll(float(cell),0,float(cached?target.x+g.getInternalDeltaX():std::fmod(target.x+g.getInternalDeltaX(),2*cell)),
+                                      0,float(cell),float(cached?target.y+g.getInternalDeltaY():std::fmod(target.y+g.getInternalDeltaY(),2*cell)),0,0,1);
     background.skPaint().setShader(checker_.makeShader(SkTileMode::kRepeat,SkTileMode::kRepeat,SkSamplingOptions(),matrix));
   }
-  g.drawRect(target,background);
+  if(cached){
+    g.drawRect(gfx::Rect(target),background);ui::Paint composite;composite.blendMode(os::BlendMode::SrcOver);
+    g.drawSurface(content_.get(),gfx::Rect(0,0,content_->width(),content_->height()),gfx::Rect(target),os::Sampling(),&composite);return;
+  }
+  g.drawRect(gfx::Rect(int(std::floor(visible.x)),int(std::floor(visible.y)),int(std::ceil(visible.x2())-std::floor(visible.x)),int(std::ceil(visible.y2())-std::floor(visible.y))),background);
   ui::Paint composite;composite.blendMode(os::BlendMode::SrcOver);
-  g.drawSurface(content_.get(),gfx::Rect(0,0,content_->width(),content_->height()),target,os::Sampling(),&composite);
+  drawVirtualRgbaSurface(g,*content_,target,composite);
 }
 }

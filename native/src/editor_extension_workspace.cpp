@@ -29,7 +29,7 @@ extension::WorkspaceServices Editor::extensionWorkspaceServices(){
  extension::WorkspaceServices services;
  services.projects=[this]{std::vector<extension::ProjectSummary> result;if(!documentOpen_)return result;ensureProjects();result.reserve(projects_.size());for(std::size_t i=0;i<projects_.size();++i)result.push_back(summary(projectDocument(i)));return result;};
  services.active=[this]()->std::optional<extension::ProjectSummary>{if(!documentOpen_)return {};return summary(currentDocument());};
- services.activate=[this](const winrt::hstring& id){ensureProjects();for(std::size_t i=0;i<projects_.size();++i)if(workspaceText(std::to_string(projectDocument(i).identity()))==id){activateProject(i);return;}throw std::invalid_argument("工程不存在。");};
+ services.activate=[this](const winrt::hstring& id){ensureProjects();for(std::size_t i=0;i<projects_.size();++i)if(workspaceText(std::to_string(projectDocument(i).identity()))==id){activateProject(i,false);return;}throw std::invalid_argument("工程不存在。");};
  services.layers=[this]{std::vector<extension::LayerSummary> result;if(documentOpen_)for(auto it=currentDocument().timeline().state().layers.rbegin();it!=currentDocument().timeline().state().layers.rend();++it)result.push_back({workspaceText(it->id),workspaceText(utf8Text(it->name)),workspaceText(it->blendMode),it->visible,it->opacity});return result;};
  services.frames=[this]{std::vector<extension::FrameSummary> result;if(documentOpen_)for(const auto& frame:currentDocument().timeline().state().frames)result.push_back({workspaceText(frame.id),frame.duration});return result;};
  services.tool=[this]()->std::optional<winrt::hstring>{
@@ -44,14 +44,19 @@ extension::WorkspaceServices Editor::extensionWorkspaceServices(){
  services.setTool=[this](const winrt::hstring& value){
   if(!documentOpen_||pending_!=Pending::None||historyGestureBusy())return;
   const auto id=winrt::to_string(value);
+  const auto current=activeRailTool();
+  const bool same=current==id||current.rfind(id+".",0)==0;
+  if(gradientPending_&&!same)return;
+  // Legacy setTool commits a floating paste before availability and before
+  // the same-tool no-op, while a locked gesture/pending different tool waits.
+  const bool hadFloating=bool(currentDocument().floating());
+  currentDocument().commitFloatingPaste();if(hadFloating)refresh();
   if(!isToolAvailableForSession(id.c_str()))return;
-  if(gradientPending_)return;
   // Runtime selects a tool category, preserving the user's shape/selection
   // subtype. Keyboard focus and home visibility must not swallow API calls.
-  const auto current=activeRailTool();
-  if(current==id||current.rfind(id+".",0)==0)return;
+  if(same)return;
   if(id=="selection")useSelectionTool();
-  else if(id=="line")useShapeTool(currentTools().shapeKind==ShapeKind::Curve?ShapeKind::Curve:ShapeKind::Line);
+  else if(id=="line")useShapeTool(currentTools().lineToolKind);
   else if(id=="fill"&&currentTools().rememberGradientTool)useGradientTool();
   else runToolCommand("tool."+id);
  };
@@ -116,6 +121,8 @@ void Editor::smokeExtensionWorkspace(){
  currentDocument().redo();checkMode(L"grayscale");
  currentDocument().undo();require(currentDocument().historyPosition()==history,"Extension summary mode history restoration");
  auto activate=[&](const std::string& id){JsonObject params;params.Insert(L"projectId",JsonValue::CreateStringValue(workspaceText(id)));return call("workspace.activateProject",params);};
+ showHome(true);require(homeOpen_,"Runtime home activation fixture");require(activate(second).GetNamedBoolean(L"ok")&&homeOpen_,"Same runtime project dismissed home");require(activate(first).GetNamedBoolean(L"ok")&&homeOpen_&&std::to_string(currentDocument().identity())==first,"Runtime project switch dismissed home");require(activate(second).GetNamedBoolean(L"ok")&&homeOpen_&&currentDocument().historyPosition()==history,"Runtime home switch changed history");showHome(false);
+ {const auto before=currentDocument().pixels();SelectionClipboard paste;paste.width=paste.height=1;paste.pixels={0xffba1234};require(currentDocument().beginFloatingPaste(paste,6,4),"Runtime project floating fixture");require(activate(second).GetNamedBoolean(L"ok")&&currentDocument().floating()&&currentDocument().historyPosition()==history,"Same runtime project committed floating paste");require(activate(first).GetNamedBoolean(L"ok")&&!projectDocument(1).floating()&&projectDocument(1).historyPosition()==history+1,"Different runtime project did not settle old floating once");require(activate(second).GetNamedBoolean(L"ok")&&currentDocument().pixels()[34]==0xffba1234,"Runtime floating project pixel lost");currentDocument().undo();require(currentDocument().pixels()==before&&currentDocument().historyPosition()==history,"Runtime project floating undo did not restore");}
  require(activate(first).GetNamedBoolean(L"ok")&&std::to_string(currentDocument().identity())==first&&currentDocument().historyPosition()==firstHistory,"Real project activation/history");
  require(activeRailTool()=="selection.ellipse"&&currentTools().selectionMode==2&&currentTools().gradientDither==7&&currentTools().wandOptions.tolerance==73&&currentTools().brushProfiles[0].size==17&&currentTools().smoothStrength==63,"First project tool configuration was not restored");
  require(currentTools().pencilImageBrush&&currentTools().pencilImageBrush->colors==sessionImage.colors&&currentTools().pencilImageBrushId=="missing-local-resource"&&currentTools().pencilImageBrush->paintColors.size()==2,"Project image snapshot was reloaded or lost");
@@ -147,6 +154,7 @@ void Editor::smokeExtensionWorkspace(){
  require(activeRailTool()=="shape.ellipse"&&currentTools().shapeRadius==19&&currentTools().gradientDither==3&&currentTools().wandOptions.tolerance==22&&currentTools().brushProfiles[0].size==5&&currentTools().smoothStrength==31,"Second project tool configuration was not restored");
  // Shared roles reach inactive documents without changing locked palettes/history.
  paletteLocked_=true;const auto colorHistory=currentDocument().historyPosition();
+ {JsonObject params;auto color=extension::colorSnapshot({0,0,0,255});color.SetNamedValue(L"r",JsonValue::CreateNumberValue(std::nextafter(.5,0.)));color.SetNamedValue(L"g",JsonValue::CreateNumberValue(.5));color.SetNamedValue(L"b",JsonValue::CreateNumberValue(std::nextafter(254.5,0.)));params.Insert(L"color",color);const auto colorRevision=currentDocument().contentRevision();require(call("colors.setPrimary",params).GetNamedBoolean(L"ok")&&currentDocument().palette().primary==0xfffe0100&&projectDocument(0).palette().primary==0xfffe0100&&currentDocument().historyPosition()==colorHistory&&currentDocument().contentRevision()==colorRevision,"Runtime half-boundary shared color/history");}
  auto setColor=[&](const char* method,Pixel value){JsonObject params;params.Insert(L"color",extension::colorSnapshot({int(value&255),int((value>>8)&255),int((value>>16)&255),int(value>>24)}));return call(method,params);};
  require(setColor("colors.setPrimary",0x80443322).GetNamedBoolean(L"ok")&&setColor("colors.setSecondary",0x99665544).GetNamedBoolean(L"ok"),"Runtime shared color request");
  require(currentDocument().palette().primary==0x80443322&&projectDocument(0).palette().primary==0x80443322&&projectDocument(0).palette().secondary==0x99665544&&currentDocument().historyPosition()==colorHistory,"Shared color inactive propagation/history");
@@ -175,6 +183,7 @@ void Editor::smokeExtensionWorkspace(){
  for(const auto* id:extension::runtimeToolIds){require(setTool(id).GetNamedBoolean(L"ok"),"Runtime tool request failed");if(result("tools.getActive").GetString()!=workspaceText(id))throw std::runtime_error(std::string("Runtime tool did not reach editor: ")+id+" -> "+activeRailTool());}
  setTool("pencil");currentDocument().selectLayer(currentDocument().timeline().state().layers.front().id);setTool("airbrush");require(result("tools.getActive").GetString()==L"pencil","Unavailable hidden-layer tool was selected");currentDocument().selectLayer(currentDocument().timeline().state().layers.back().id);
  require(currentDocument().historyPosition()==toolHistory&&currentDocument().contentRevision()==toolRevision,"Tool selection changed content/history");
+ for(bool selection:{false,true}){if(selection)useSelectionTool(1);else setTool("pencil");const auto before=currentDocument().pixels();const auto position=currentDocument().historyPosition();SelectionClipboard paste;paste.width=paste.height=1;paste.pixels={0xffab3210};require(currentDocument().beginFloatingPaste(paste,6,4),"Runtime same-tool floating fixture");require(setTool(selection?"selection":"pencil").GetNamedBoolean(L"ok")&&!currentDocument().floating()&&currentDocument().pixels()[34]==0xffab3210&&currentDocument().historyPosition()==position+1,"Same runtime tool did not commit floating paste once");require(!selection||activeRailTool()=="selection.ellipse","Same tool reset selection subtype");currentDocument().undo();require(currentDocument().pixels()==before&&currentDocument().historyPosition()==position,"Same runtime tool floating undo");}
  useSelectionTool(1);setTool("selection");require(activeRailTool()=="selection.ellipse","Same tool reset selection subtype");
  setTool("pencil");currentDocument().beginStroke({0,0},0xffabcdef);setTool("eraser");require(currentDocument().strokeActive()&&result("tools.getActive").GetString()==L"pencil","Runtime tool cancelled live drawing");currentDocument().cancelStroke();
  homeOpen_=true;paletteFocused_=true;setTool("eraser");require(homeOpen_&&paletteFocused_&&result("tools.getActive").GetString()==L"eraser","Home/focus swallowed runtime tool selection");homeOpen_=false;paletteFocused_=false;

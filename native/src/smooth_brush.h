@@ -13,10 +13,10 @@
 namespace moon {
 struct SmoothBrushArea {
  std::vector<std::size_t> visited;std::unordered_set<std::size_t> membership;std::set<std::pair<int,int>> outsidePreview;
- void collect(int width,int height,SelectionPoint from,SelectionPoint to,BrushOptions brush,int angle,const std::optional<SelectionMask>& selection,bool outside=false){
+ void collect(int width,int height,SelectionPoint from,SelectionPoint to,BrushOptions brush,double angle,const std::optional<SelectionMask>& selection,bool outside=false){
   brush.size=std::clamp(brush.size,1,64);const auto footprint=selectionBrushFootprint(brush,angle);const int ax=footprint.width/2,ay=footprint.height/2;
   auto stamp=[&](SelectionPoint c){for(auto row:footprint.spans){const int y=c.y-ay+row.y;if(!outside&&(y<0||y>=height))continue;const int left=c.x-ax+row.left,right=c.x-ax+row.right;for(int x=outside?left:std::max(0,left);x<=(outside?right:std::min(width-1,right));++x){if(x<0||y<0||x>=width||y>=height){outsidePreview.insert({x,y});continue;}const auto key=std::size_t(y)*width+x;if((!selection||selectionContains(selection,x,y))&&membership.insert(key).second)visited.push_back(key);}}};
-  if(brush.shape==BrushShape::Line&&brush.size>1&&std::abs(angle%180)>=.0001){for(auto p:selectionContinuousLine(from,to,true))stamp(p);return;}
+  if(brush.shape==BrushShape::Line&&brush.size>1&&std::abs(std::fmod(angle,180.))>=.0001){for(auto p:selectionContinuousLine(from,to,true))stamp(p);return;}
   const double radius=std::max(.5,std::min(64.0,brush.size/2.0)),step=brush.shape==BrushShape::Line?1:std::max(1.0,radius/4);const int n=std::max(1,int(std::ceil(std::hypot(double(to.x)-from.x,double(to.y)-from.y)/step)));for(int i=0;i<=n;++i)stamp({int(std::floor(from.x+(double(to.x)-from.x)*i/n+.5)),int(std::floor(from.y+(double(to.y)-from.y)*i/n+.5))});
  }
 };

@@ -12,6 +12,17 @@ for(const groups of [a.PREVIOUS_DEFAULT_QUICK_COMMAND_GROUPS,a.EARLIER_DEFAULT_Q
 inputs.push(JSON.stringify([{id:'quick-command-bar-2',name:'Quick Command Bar 1',commands:[]},{id:'quick-command-bar-2',name:'duplicate'},{id:'extra',name:'快捷指令栏 2',edge:'none',commands:a.createQuickCommandPreferences(['undo','redo','resetView','rotateViewClockwise90','rotateViewCounterClockwise90'])}]));
 inputs.push(JSON.stringify([null,null,null,null,{}]));
 inputs.push(JSON.stringify([{id:' z ',name:'\ufeff😀'.repeat(30)+'\u3000',edge:'left',position:-1,expanded:true,commands:a.QUICK_COMMAND_IDS.map(id=>({id,enabled:false}))}]));
+// Actual JS object/UTF-16 preference boundaries: arrays are objects;
+// names slice at32 UTF-16 units and distinct lone-surrogate IDs stay distinct.
+for(const bars of [
+ [[],{id:'custom',name:'Mine'}],
+ [null,[],{id:'custom',name:'Mine'}],
+ [{id:'\ud800',name:'first'},{id:'\ud801',name:'second'},{id:'\ufffd',name:'replacement'}],
+ [{id:'custom',name:'A'.repeat(31)+'🌙'}],
+ [{id:'custom',name:'\ud800Middle\udfff'}],
+ [{id:'custom',name:'\ufeff\u2000Title\u3000'}],
+ [{id:'quick-command-bar-4',name:'Custom'},{id:'quick-command-bar-4-1',name:'Another'}]
+])inputs.push(JSON.stringify(bars));
 let seed=71291;function random(){return seed=(Math.imul(seed,1664525)+1013904223)>>>0;}
 for(let n=0;n<100;n++)inputs.push(JSON.stringify(Array.from({length:random()%8},(_,i)=>({id:random()%3?'id'+(random()%5):'',name:random()%2?'  My '+i+'  ':null,edge:['top','right','bottom','left','none','invalid'][random()%6],position:(random()%400-150)/100,expanded:random()%2===0,commands:Array.from({length:random()%45},()=>({id:[...a.QUICK_COMMAND_IDS,'unknown'][random()%39],enabled:random()%3===0?true:random()%2}))}))));
 const literal=s=>'R"QC('+s+')QC"';
@@ -27,3 +38,17 @@ const reorderCases=[];
 for(const source of ['cut','copy','paste','unknown'])for(const target of ['cut','copy','paste','unknown'])for(const after of [false,true]){const items=[{id:'cut',enabled:true},{id:'copy',enabled:false},{id:'paste',enabled:true}];const next=context.reorder(items,source,target,after,item=>item.id);reorderCases.push('{"'+source+'","'+target+'",'+after+','+literal(JSON.stringify(next))+'}');}
 fs.appendFileSync('native/tests/fixtures/quick_command_legacy.h','struct ReorderOracle {const char* source;const char* target;bool after;const char* expected;};\ninline const ReorderOracle reorderOracle[]={\n'+reorderCases.join(',\n')+'\n};\n');
 console.log(reorderCases.length+' unchanged legacy reorder cases');
+
+// Execute the real toggle closure as evidence for global preference ownership.
+// These obsolete session.view fields are initialized but never written here.
+const quickSource=fs.readFileSync('legacy/src/renderer/src/components/app/QuickCommandBar.tsx','utf8');
+const toggleSource=quickSource.slice(quickSource.indexOf('  const toggleExpanded ='),quickSource.indexOf('  const startMoving ='));
+if(!toggleSource.includes('onBarChange'))throw Error('Missing real toggle boundary');
+for(const [activeId,expanded] of [['a',false],['a',true],['b',true]]){
+ const sessionViews={a:{quickCommandBarPositionX:.5,quickCommandBarExpanded:false},b:{quickCommandBarPositionX:.5,quickCommandBarExpanded:false}};
+ const before=JSON.stringify(sessionViews);let nextActive=activeId,nextBar;
+ const toggleContext=vm.createContext({activeId,documentId:'a',expanded,bar:{id:'bar',position:.25,expanded},useWorkspace:{getState:()=>({setActive:id=>{nextActive=id}})},onBarChange:bar=>{nextBar=bar}});
+ vm.runInContext(stripTypeScriptTypes(toggleSource,{mode:'transform'})+'\ntoggleExpanded();',toggleContext);
+ if(nextActive!=='a'||nextBar.expanded!==(activeId==='a'?!expanded:true)||JSON.stringify(sessionViews)!==before||nextBar.position!==.25)throw Error('Legacy quick-bar state contract changed');
+}
+console.log('3 actual legacy active/inactive toggle closures preserve session view and change global bar preferences');

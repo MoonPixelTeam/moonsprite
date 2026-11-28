@@ -1,15 +1,39 @@
+#include "image_import_limits.h"
 #include "project_import.h"
 #include "document.h"
 #include "palette_layout.h"
 #include "tilemap_project_json.h"
 #include "layer_blend.h"
+#include "project_zip_writer.h"
+#include <winrt/Windows.Data.Json.h>
 #include <algorithm>
 #include <codecvt>
 #include <locale>
 #include <set>
 #include <map>
 #include <limits>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <objbase.h>
 namespace moon::project {
+Document createIndependentDocument(PreparedImport imported){
+ GUID guid;if(FAILED(CoCreateGuid(&guid)))throw std::runtime_error("Cannot create opened document identity");
+ wchar_t text[40];if(!StringFromGUID2(guid,text,40))throw std::runtime_error("Cannot format opened document identity");
+ imported.id="doc-native-";for(const wchar_t c:std::wstring(text))imported.id.push_back(char(c));
+ if(imported.sourceArchive){
+  // Reuse the old explicit-duplicate archive adaptation. The encoder checks
+  // that its imported baseline and live ID agree; retain all admitted resources.
+  const Limits limits;Archive archive(imported.sourceArchive,limits);std::map<std::string,Bytes> files;
+  for(const auto& [name,entry]:archive.entries())files.emplace(name,archive.read(name,limits.expandedBytes));
+  auto& manifest=files.at("manifest.json");
+  auto root=winrt::Windows::Data::Json::JsonObject::Parse(winrt::to_hstring(std::string(manifest.begin(),manifest.end())));
+  root.GetNamedObject(L"document").SetNamedValue(L"id",winrt::Windows::Data::Json::JsonValue::CreateStringValue(winrt::to_hstring(imported.id)));
+  const auto json=winrt::to_string(root.Stringify());manifest.assign(json.begin(),json.end());
+  imported.sourceArchive=std::make_shared<const Bytes>(encodeResourceArchive(files,limits,1));
+ }
+ return createEditableDocument(std::move(imported));
+}
 Document createEditableDocument(PreparedImport imported){
  PaletteState palette;palette.entries.clear();palette.slots=std::move(imported.palette.slots);palette.setOrder(std::move(imported.palette.order));palette.nextId=imported.palette.nextId;palette.columns=imported.palette.columns;
  for(auto& e:imported.palette.entries)palette.entries.push_back({e.id,std::move(e.name),e.color});
@@ -28,7 +52,7 @@ std::u32string unicode(const std::string& text) {
  catch(const std::range_error&) {throw Error(ErrorKind::Corrupt,"Invalid UTF-8 name");}
 }
 void raster(const ManifestRaster& s) {
- unsupported(s.format!=RasterFormat::Rgba,"Indexed raster editing is not migrated yet");
+ unsupported(s.format!=RasterFormat::Rgba&&s.format!=RasterFormat::Indexed,"Unsupported raster format");
  corrupt(s.width<1||s.height<1,"Invalid raster size");
  const auto w=std::size_t(s.width),h=std::size_t(s.height);
  corrupt(w>std::numeric_limits<std::size_t>::max()/h||w*h!=s.pixels.size(),"Raster pixel count mismatch");
@@ -66,10 +90,10 @@ std::optional<ReadManifest> repairImportedLinks(const ReadManifest& m){
  std::vector<std::size_t> activeSlots(m.layers.size(),none);for(std::size_t i=0;i<count;++i)if(m.cels[i].frameId==m.activeFrameId)activeSlots[owners.at(m.cels[i].layerId)]=i;
  struct Displayed{std::shared_ptr<const ManifestRaster> surface;double opacity=1;const ManifestCel* payload=nullptr;};std::vector<Displayed> displayed(m.layers.size());
  for(std::size_t owner=0;owner<m.layers.size();++owner){const auto& layer=m.layers[owner];corrupt(!layer.surface,"Missing layer raster during linked Cel repair");displayed[owner].opacity=layer.opacity;const auto index=activeSlots[owner];if(index!=none){const auto& source=m.cels[initialRoots[index]==none?index:initialRoots[index]];displayed[owner].payload=&source;if(source.surface){displayed[owner].surface=source.surface;displayed[owner].opacity=source.opacity.value_or(layer.opacity);}}
-  if(!displayed[owner].surface){auto blank=std::make_shared<ManifestRaster>();blank->width=layer.surface->width;blank->height=layer.surface->height;blank->offsetX=layer.surface->offsetX;blank->offsetY=layer.surface->offsetY;blank->pixels.assign(layer.surface->pixels.size(),0);displayed[owner].surface=std::move(blank);}fixed.layers[owner].surface=displayed[owner].surface;fixed.layers[owner].opacity=displayed[owner].opacity;
+  if(!displayed[owner].surface){auto blank=std::make_shared<ManifestRaster>();blank->format=layer.surface->format;blank->width=layer.surface->width;blank->height=layer.surface->height;blank->offsetX=layer.surface->offsetX;blank->offsetY=layer.surface->offsetY;blank->pixels.assign(layer.surface->pixels.size(),0);displayed[owner].surface=std::move(blank);}fixed.layers[owner].surface=displayed[owner].surface;fixed.layers[owner].opacity=displayed[owner].opacity;
  }
  const BlankImportedPayloads blanks(m);
- for(std::size_t i=0;i<count;++i)if(roots[i]==i){auto& c=fixed.cels[i];const auto owner=owners.at(c.layerId);if(!c.surface){if(c.frameId==m.activeFrameId)c.surface=displayed[owner].surface;else{auto blank=std::make_shared<ManifestRaster>();blank->width=blank->height=1;blank->pixels={0};c.surface=std::move(blank);}}if(!c.opacity)c.opacity=displayed[owner].opacity;const auto& layer=m.layers[owner];if((layer.kind=="tilemap"&&!c.tilemap)||(layer.kind=="free-tile"&&!c.freeTiles))blanks.assign(c,layer);}
+ for(std::size_t i=0;i<count;++i)if(roots[i]==i){auto& c=fixed.cels[i];const auto owner=owners.at(c.layerId);if(!c.surface){if(c.frameId==m.activeFrameId)c.surface=displayed[owner].surface;else{auto blank=std::make_shared<ManifestRaster>();blank->format=m.layers[owner].surface->format;blank->width=blank->height=1;blank->pixels={0};c.surface=std::move(blank);}}if(!c.opacity)c.opacity=displayed[owner].opacity;const auto& layer=m.layers[owner];if((layer.kind=="tilemap"&&!c.tilemap)||(layer.kind=="free-tile"&&!c.freeTiles))blanks.assign(c,layer);}
  // Root metadata is immutable while aliases are flattened; direct invalid
  // links and input-order cycle roots retain their own fallback payload.
  for(std::size_t i=0;i<count;++i){auto& c=fixed.cels[i];if(roots[i]==i)c.linkedCelId.clear();else{const auto& root=fixed.cels[roots[i]];c.linkedCelId=root.id;c.zIndex=root.zIndex;c.opacity=root.opacity;c.text=root.text;c.tilemap=root.tilemap;c.freeTiles=root.freeTiles;c.surface=root.surface;}}
@@ -101,14 +125,14 @@ ImportPalette prepareEditablePalette(const ReadManifest& m){
 PreparedImport prepareEditableImport(const ReadManifest& m) {
  if(!m.unsupported.empty()) throw Error(ErrorKind::Unsupported,"Unsupported project content: "+m.unsupported.front());
  corrupt(m.id.empty()||m.width<1||m.height<1,"Invalid document identity or dimensions");
- unsupported(m.width>32768||m.height>32768||std::uint64_t(m.width)*m.height>64ull*1024*1024,"Canvas exceeds native coordinate or 256 MiB pixel budget");
- unsupported(!color_mode::rgbaStorageMode(m.colorMode),"Only RGBA and grayscale projects are editable");
+ unsupported(!editableImageDimensions(m.width,m.height),"Canvas exceeds native coordinate or 256 MiB pixel budget");
+ unsupported(!color_mode::supportedMode(m.colorMode),"Unsupported document color mode");
  unsupported(!color_mode::pixelFormat(m.pixelFormat),"Unsupported pixel format");
  // Per-Cel format is independent from document mode, even for inactive and
- // fallback storage. Never admit indexed IDs as packed RGBA via a mixed file.
+ // fallback storage. Preserve format so indexed IDs never become packed RGBA.
  for(const auto& l:m.layers)if(l.surface)raster(*l.surface);
  for(const auto& c:m.cels)if(c.surface)raster(*c.surface);
- for(const auto& mask:m.masks)if(mask.surface)raster(*mask.surface);
+ for(const auto& mask:m.masks)if(mask.surface){unsupported(mask.surface->format!=RasterFormat::Rgba,"Indexed mask storage is invalid");raster(*mask.surface);}
  // Legacy refreshActiveAnimationFrame clears missing ordinary slots while
  // preserving displayed geometry; ensureAnimationDocument later materializes
  // active blank storage and 1x1 inactive storage on editing/saving.
@@ -124,7 +148,7 @@ PreparedImport prepareEditableImport(const ReadManifest& m) {
    do{c.id="import-blank-cel-"+std::to_string(++serial);}while(!importedIds.insert(c.id).second);
    c.layerId=l.id;c.frameId=f.id;c.opacity=l.opacity;
    blanks.assign(c,l);
-   auto surface=std::make_shared<ManifestRaster>();
+   auto surface=std::make_shared<ManifestRaster>();surface->format=l.surface->format;
    if(f.id==m.activeFrameId){surface->width=l.surface->width;surface->height=l.surface->height;surface->offsetX=l.surface->offsetX;surface->offsetY=l.surface->offsetY;}else if(l.kind=="free-tile"){surface->width=m.width;surface->height=m.height;}else surface->width=surface->height=1;
    const auto count=std::size_t(surface->width)*surface->height;corrupt(count>64u*1024*1024-pixels,"Blank slot pixels exceed import budget");pixels+=count;surface->pixels.resize(count);c.surface=surface;normalized.cels.push_back(std::move(c));
   }
@@ -223,14 +247,16 @@ PreparedImport prepareEditableImport(const ReadManifest& m) {
  // Legacy refreshActiveAnimationFrame projects the active Cel over the layer
  // fallback. Both resources were validated above; stale caches are not artwork.
  auto out=state.cels.begin()+index;
- if(c.linkedCelId.empty()){timeline::Surface owned;owned.width=s.width;owned.height=s.height;owned.offsetX=s.offsetX;owned.offsetY=s.offsetY;owned.pixels=s.pixels;out->surface=std::move(owned);}
+ if(c.linkedCelId.empty()){timeline::Surface owned;owned.format=s.format==RasterFormat::Indexed?timeline::RasterFormat::Indexed:timeline::RasterFormat::Rgba;owned.width=s.width;owned.height=s.height;owned.offsetX=s.offsetX;owned.offsetY=s.offsetY;owned.pixels=s.pixels;out->surface=std::move(owned);}
 
  }
  }
 
+ std::set<std::string> indexedSpecial;for(const auto& c:state.cels)if(c.surface&&c.surface->format==timeline::RasterFormat::Indexed&&(c.tilemap||c.freeTiles))indexedSpecial.insert(c.id);
  try{tilejson::validateAndRender(state,m.colorMode=="grayscale");for(const auto& l:state.layers)if(l.kind=="free-tile"){if(!l.freeTiles)throw std::invalid_argument("Missing free tile sources");for(auto& c:state.cels)if(c.layerId==l.id&&!c.linkedCelId&&!c.runtimeSharedCelId){if(!c.freeTiles||!c.surface)throw std::invalid_argument("Missing free tile instance surface");c.surface->pixels=free_tiles::render(*l.freeTiles,*c.freeTiles,state.tilesets,c.surface->width,c.surface->height,m.colorMode=="grayscale");}}}catch(const std::exception& e){throw Error(ErrorKind::Corrupt,e.what());}
+ for(auto& c:state.cels)if(c.surface&&indexedSpecial.count(c.id)){c.surface->format=timeline::RasterFormat::Indexed;for(auto& pixel:c.surface->pixels)pixel=std::uint32_t(color_mode::paletteColorIdForCanvas(m.palette,m.paletteOrder,pixel));}
  std::map<std::pair<std::string,std::string>,const ManifestRaster*> linkedRasters;
- for(const auto& layer:m.layers)if(!layer.linkedContentId.empty())for(const auto& frame:m.frames){const auto* root=rootCel(m.cels[slotIndex(layer.id,frame.id)]);corrupt(!root->surface,"Missing associated raster");const auto& raster=*root->surface;const auto key=std::make_pair(layer.linkedContentId,frame.id);const auto found=linkedRasters.emplace(key,&raster);if(!found.second){const auto& previous=*found.first->second;corrupt(previous.width!=raster.width||previous.height!=raster.height||previous.pixels!=raster.pixels,"Linked layer raster content mismatch");}}
+ for(const auto& layer:m.layers)if(!layer.linkedContentId.empty())for(const auto& frame:m.frames){const auto* root=rootCel(m.cels[slotIndex(layer.id,frame.id)]);corrupt(!root->surface,"Missing associated raster");const auto& raster=*root->surface;const auto key=std::make_pair(layer.linkedContentId,frame.id);const auto found=linkedRasters.emplace(key,&raster);if(!found.second){const auto& previous=*found.first->second;corrupt(previous.format!=raster.format||previous.width!=raster.width||previous.height!=raster.height||previous.pixels!=raster.pixels,"Linked layer raster content mismatch");}}
  // Legacy document.layers is bottom-to-top; native compositor is top-to-bottom.
  std::reverse(state.layers.begin(),state.layers.end());
  PreparedImport result;result.colorMode=m.colorMode;result.pixelFormat=m.pixelFormat;result.width=m.width;result.height=m.height;result.activeLayerId=m.activeLayerId;result.activeFrameId=m.activeFrameId;result.loop=m.loop;result.id=m.id;result.name=unicode(m.name);result.timeline=std::move(state);result.sourceArchive=m.sourceArchive;

@@ -1,8 +1,11 @@
 #include "document.h"
+#include "shell_thumbnail_check.h"
 #include "document_snapshot.h"
+#include "save_task.h"
 #include "selection_tools.h"
 #include "layer_compositor.h"
 #include "project_encode.h"
+#include "project_zip_writer.h"
 #include "project_preview.h"
 #include "project_file.h"
 #include "project_import.h"
@@ -13,6 +16,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <algorithm>
+#include <limits>
 namespace moon {
 struct RasterHistoryFixture {
  static void install(Document& d,timeline::Surface surface){
@@ -152,16 +156,56 @@ void projectRollbackOwnedCheck(){const auto folder=std::filesystem::current_path
   current.beginStroke({0,0},0xff00ff00);const auto activeHistory=current.historyPosition();check(!current.rollbackProject(previous)&&current.active()&&current.historyPosition()==activeHistory,"Active preview rejects rollback");current.cancelStroke();
   const auto beforeFailure=load(path);const auto beforeArchive=current.sourceArchive();const auto blocker=root/"blocked-root";{std::ofstream out(blocker);out<<"owned test blocker";}auto bad=policy;bad.directory=blocker;bool backupFailed=false;try{saveDocumentAtomic(current,path,bad);}catch(const std::exception&){backupFailed=true;}check(backupFailed&&*load(path)==*beforeFailure&&current.sourceArchive()==beforeArchive&&current.dirty(),"Backup failure preserves file and baseline");
   const auto disabledPath=root/"disabled.moonsprite";auto disabled=policy;disabled.enabled=false;Document noBackup(1,1);saveDocumentAtomic(noBackup,disabledPath,disabled);dot(noBackup,0,0,0xff112233);saveDocumentAtomic(noBackup,disabledPath,disabled);check(listProjectBackups(disabledPath,policy.directory).empty(),"Disabled backup created backup");
+  // Rust retains supplementary Han in the display prefix; the Windows native
+  // classifier formerly dropped it and could not discover these legacy backups.
+  const auto unicodeProject=root/std::filesystem::path(U"\U00020000.moonsprite");
+  const auto hash=backupPathHash(unicodeProject);
+  const auto legacyGroup=policy.directory/std::filesystem::path(std::u32string(U"\U00020000-")+std::u32string(hash.begin(),hash.end()));
+  std::filesystem::create_directories(legacyGroup);
+  const auto legacyBackup=legacyGroup/"backup-owned.moonsprite";
+  {std::ofstream file(legacyBackup,std::ios::binary);file<<"legacy-owned";}
+  const auto foreignGroup=policy.directory/"foreign-0000000000000000";
+  std::filesystem::create_directories(foreignGroup);
+  {std::ofstream file(foreignGroup/"backup-owned.moonsprite");file<<"unrelated";}
+  {std::ofstream file(legacyGroup/"backup-owned.pending");file<<"unpublished";}
+  const auto unicodeRecords=listProjectBackups(unicodeProject,policy.directory);
+  check(unicodeRecords.size()==1&&unicodeRecords[0].path==legacyBackup,"Supplementary Unicode legacy backup directory missing or foreign/pending backup included");
+  const auto nativeGroup=policy.directory/"native-v1"/backupProjectDirectory(unicodeProject);
+  std::filesystem::create_directories(nativeGroup);
+  const auto nativeBackup=nativeGroup/"backup-native-owned.moonsprite";
+  {std::ofstream file(nativeBackup);file<<"native-owned";}
+  const auto combined=listProjectBackups(unicodeProject,policy.directory);
+  check(combined.size()==2&&std::count_if(combined.begin(),combined.end(),[&](const auto& record){return record.path==legacyBackup;})==1&&std::count_if(combined.begin(),combined.end(),[&](const auto& record){return record.path==nativeBackup;})==1,"Legacy and native backups must coexist without duplicate records");
   // Keep owned fixtures: asynchronous retention may still be inspecting this directory.
  }
 }
 // Keep each independent fixture on its own stack frame: the combined Windows
 // test frame exceeded the default 1 MiB before reaching the save assertions.
+__declspec(noinline) void checkSymmetryPreviewStorage(){
+ // Actual old previewSymmetryCenter changes session state only; committing persists once.
+ {Document d(5,4);const auto initial=d.storedSymmetryCenter();const auto saveVersion=workspace::SaveVersion::capture(d);const auto revision=d.revision(),history=d.historyPosition();const bool dirty=d.dirty();d.previewSymmetryCenter({.5,1.5});check(d.symmetryCenter().x==.5&&d.storedSymmetryCenter().x==initial.x&&d.revision()==revision&&d.historyPosition()==history&&d.dirty()==dirty,"Symmetry live preview does not commit metadata");check(saveVersion.matches(d),"Session symmetry preview does not invalidate save acknowledgement");
+  auto checkStored=[&](const EncodedProject& encoded,SymmetryCenter expected){auto loaded=prepareEditableImport(readProjectManifest(encoded.bytes));check(loaded.symmetryCenter&&loaded.symmetryCenter->first==expected.x&&loaded.symmetryCenter->second==expected.y,"Unconfirmed symmetry preview excluded from encoded document");};
+  checkStored(encodeEditableProject(d),initial);checkStored(encodeRecoveryProject(d),initial);checkStored(encodeHistoryProject(d),initial);DocumentSnapshot frozen(d);d.previewSymmetryCenter({1,2});check(frozen.matches(d),"Uncommitted center preview does not invalidate persistent snapshot");while(!frozen.advance(d,std::chrono::steady_clock::now()+std::chrono::seconds(1))){}auto frozenDocument=frozen.finish();checkStored(encodeEditableProject(frozenDocument),initial);d.previewSymmetryCenter({.5,1.5});
+  // Cancel/lock-release keeps the session preview; no stored center/revision change.
+  check(d.symmetryCenter().x==.5&&d.revision()==revision,"Encoding does not settle symmetry preview");d.setSymmetryCenter(d.symmetryCenter());check(d.revision()==revision+1&&d.symmetryCenter().x==.5&&d.storedSymmetryCenter().x==.5,"Symmetry release commits preview to document once");checkStored(encodeEditableProject(d),{.5,1.5});check(!saveVersion.matches(d),"Committed symmetry center invalidates old save acknowledgement");
+  d.previewSymmetryCenter({2,3});d.setImportedSymmetryCenter({1.25,2.75});check(d.symmetryCenter().x==1.25&&d.storedSymmetryCenter().y==2.75,"Imported center replaces transient preview without quantizing");bool rejected=false;try{d.previewSymmetryCenter({std::numeric_limits<double>::infinity(),0});}catch(const std::invalid_argument&){rejected=true;}check(rejected&&d.symmetryCenter().x==1.25,"Invalid preview rejected without changing center");
+ }
+}
+__declspec(noinline) void checkSymmetryPreviewRollback(){
+ Document live(5,4),backup(3,6);live.setImportedSymmetryCenter({1.25,2.75});backup.setImportedSymmetryCenter({.75,4.25});live.previewSymmetryCenter({4,3});backup.previewSymmetryCenter({2,1});
+ const auto identity=live.identity();const auto history=live.historyPosition();check(live.rollbackProject(backup),"Rollback with live and backup symmetry previews");check(live.identity()==identity&&live.historyPosition()==history+1&&live.width()==3&&live.symmetryCenter().x==.75&&live.symmetryCenter().y==4.25,"Rollback rebuilds session center from backup document, ignoring both previews");
+ auto center=prepareEditableImport(readProjectManifest(encodeEditableProject(live).bytes)).symmetryCenter;check(center&&center->first==.75&&center->second==4.25,"Rollback persisted center matches visible restored center");
+ live.previewSymmetryCenter({2,2});live.undo();check(live.width()==5&&live.symmetryCenter().x==1.25&&live.symmetryCenter().y==2.75&&live.historyPosition()==history,"Undo rollback resets session center from prior document");
+ live.previewSymmetryCenter({3,1});live.redo();check(live.width()==3&&live.symmetryCenter().x==.75&&live.symmetryCenter().y==4.25,"Redo rollback clears later session preview");
+ live.previewSymmetryCenter({2.5,1.5});const auto revision=live.revision(),position=live.historyPosition();bool reject=true;live.setRecordingSession({}, {},[&](const timelapse::Settings&){if(reject){reject=false;throw std::runtime_error("Owned rollback settings refusal");}});bool failed=false;try{live.rollbackProject(backup);}catch(const std::runtime_error&){failed=true;}check(failed&&live.revision()==revision&&live.historyPosition()==position&&live.symmetryCenter().x==2.5&&live.storedSymmetryCenter().x==.75,"Rejected rollback preserves preview, document center and history");live.setRecordingSession({},{});
+ live.beginStroke({0,0},0xff123456);check(!live.rollbackProject(backup)&&live.symmetryCenter().x==2.5,"Active edit rollback refusal preserves symmetry preview");live.cancelStroke();
+}
 __declspec(noinline) void checkPaintRoundtrip(){
  {Document d(1,1);d.setSelectedFramesDisabled(true);d.addFrame();d.selectFrame(d.timeline().state().frames.front().id);auto encoded=encodeEditableProject(d);auto manifest=readProjectManifest(encoded.bytes);check(manifest.frames[0].disabled&&!manifest.frames[1].disabled,"Disabled manifest flags");auto opened=imported(encoded.bytes);check(opened.timeline().state().frames[0].disabled&&!opened.timeline().state().frames[1].disabled,"Disabled frame reopen");opened.setSelectedFramesDisabled(false);check(!readProjectManifest(encodeEditableProject(opened).bytes).frames[0].disabled,"Disabled flag removal");}
 
  {Document d(2,1);dot(d,0,0,0xff112233);d.addLayer();dot(d,1,0,0x80445566);d.addLayer();dot(d,0,0,0xff778899);auto hidden=d.layer().id;d.setLayerVisible(false);d.addFrame();std::vector<std::vector<Pixel>> expected;for(const auto& f:d.timeline().state().frames)expected.push_back(compositeNormalRegion(d.timeline(),f.id,{0,0,2,1}));d.mergeVisibleLayers();auto saved=prepareEditableImport(readProjectManifest(encodeEditableProject(d).bytes));check(saved.timeline.layers.size()==2&&saved.timeline.layers[1].id==hidden&&!saved.timeline.layers[1].visible,"Visible merge save hidden layer");timeline::Timeline t(saved.timeline);for(std::size_t i=0;i<expected.size();++i)check(compositeNormalRegion(t,t.state().frames[i].id,{0,0,2,1})==expected[i],"Visible merge save every frame");}
 
+ checkSymmetryPreviewStorage();checkSymmetryPreviewRollback();
  {Document d(5,4);d.setSymmetryCenter({1.5,2.5});auto saved=prepareEditableImport(readProjectManifest(encodeEditableProject(d).bytes));check(saved.symmetryCenter && saved.symmetryCenter->first==1.5 && saved.symmetryCenter->second==2.5,"Symmetry center project roundtrip");auto recovered=prepareEditableImport(readProjectManifest(encodeRecoveryProject(d).bytes));check(recovered.symmetryCenter && recovered.symmetryCenter==saved.symmetryCenter,"Symmetry center recovery roundtrip");}
  {Document d(20,20);ShapeSpec s;s.kind=ShapeKind::RectangleOutline;s.bounds={3,4,10,10};s.strokeWidth=2;const auto clean=d.pixels();check(d.beginShapePreview() && d.updateShapePreview(s,0xff0000ff),"Shape independent preview");const auto preview=*d.gradientPreviewPixels();check(std::count(preview.begin(),preview.end(),0xff0000ff)==64 && preview[6*20+5]==0 && preview[8*20+4]==0xff0000ff,"Legacy inward rectangle width2 fixture");check(d.pixels()==clean && !d.dirty() && d.historySize()==0,"Shape preview leaves document clean");check(d.commitShapePreview() && d.historySize()==1,"Shape one history");d.undo();check(d.pixels()==clean,"Shape undo");d.redo();check(d.pixels()==preview,"Shape redo");s.strokeWidth=64;d.beginShapePreview();d.updateShapePreview(s,0xff00ff00);check(std::count(d.gradientPreviewPixels()->begin(),d.gradientPreviewPixels()->end(),0xff00ff00)==100,"Narrow shape thick fill");d.cancelShapePreview();check(d.pixels()==preview && d.historySize()==1,"Shape cancel keeps baseline");}
  {Document d(8,6);ShapeSpec s;s.kind=ShapeKind::Line;s.start={0,0};s.end={7,2};s.brush={1,100,BrushShape::Round};d.beginShapePreview();d.updateShapePreview(s,0x800000ff);const auto& p=*d.gradientPreviewPixels();const int ys[]{0,0,1,1,1,2,2,2};for(int x=0;x<8;++x)check(p[ys[x]*8+x]==0x800000ff,"Legacy balanced stair line");const auto forward=p;d.cancelShapePreview();std::swap(s.start,s.end);d.beginShapePreview();d.updateShapePreview(s,0x800000ff);check(*d.gradientPreviewPixels()==forward,"Balanced line reversal");d.cancelShapePreview();d.commitSelection({},SelectionMask{3,1,3,2,{}});d.beginShapePreview();d.updateShapePreview(s,0xff00ff00);check((*d.gradientPreviewPixels())[1*8+2]==0 && (*d.gradientPreviewPixels())[1*8+3]==0xff00ff00,"Line clipped output selection");d.cancelShapePreview();d.setLayerLocked(true);check(!d.beginShapePreview(),"Locked shape rejected");d.setLayerLocked(false);d.setLayerVisible(false);check(!d.beginShapePreview(),"Hidden shape rejected");}
@@ -173,6 +217,11 @@ __declspec(noinline) void checkPaintRoundtrip(){
  {Document g(5,2);GradientSpec s;s.end={4,0};s.first=0xff0000ff;s.last=0xffff0000;g.beginGradient({0,0});g.updateGradient(s,{});check(g.gradientContextValid(),"IO gradient context initially valid");g.previewSelection(SelectionMask{0,0,1,1,{}});check(!g.gradientContextValid(),"IO gradient context rejects selection change");g.cancelGradient();check(!g.gradientContextValid(),"IO gradient context rejects absent preview");g.previewSelection({});g.beginGradient({0,0});g.setLayerLocked(true);check(!g.gradientContextValid(),"IO gradient context rejects locked layer");}
  {Document g(5,1);g.commitSelection({},SelectionMask{0,0,5,1,{1,0,0,0,1}});GradientSpec s;s.end={4,0};s.first=0xff0000ff;s.last=0xffff0000;check(g.beginGradient({0,0}) && g.updateGradient(s,{}),"Masked gradient");check((*g.gradientPreviewPixels())[4]==s.last && (*g.gradientPreviewPixels())[1]==0,"Gradient selection clips output without blocking flood");g.cancelGradient();check(!g.beginGradient({1,0}),"Gradient rejects unselected seed");}
  {Document g(3,1);g.fillPixels({0,0},0x00112233);WandOptions o;o.tolerance=255;GradientSpec s;s.end={2,0};s.first=0;s.last=0xff0000ff;g.beginGradient({0,0},o);g.updateGradient(s,o);check((*g.gradientPreviewPixels())[0]==0x00112233 && (*g.gradientPreviewPixels())[1]==0x800000ff,"Transparent RGB and normalized ramp");g.cancelGradient();s.stops={{0,0},{1,0xff0000ff}};g.beginGradient({0,0},o);g.updateGradient(s,o);check((*g.gradientPreviewPixels())[1]==0x80000080,"Freeform keeps transparent RGB");}
+ {GradientSpec ellipse;ellipse.start={0,0};ellipse.end={8,4};ellipse.radial=true;ellipse.first=0xff000000;ellipse.last=0xffffffff;
+  GradientSampler sample(ellipse);check(sample.sample(4,2)==ellipse.first&&sample.sample(8,2)==ellipse.last&&sample.sample(4,4)==ellipse.last,"DR-006 ellipse center and both axes");
+  ellipse.angle=90;GradientSampler rotated(ellipse);check(rotated.sample(4,6)==ellipse.last&&rotated.sample(4,4)==0xff808080,"DR-006 rotated independent axes");
+  ellipse.angle=0;ellipse.end={4,0};GradientSampler flat(ellipse);check(flat.sample(2,0)==ellipse.first&&flat.sample(0,0)==ellipse.last&&flat.sample(2,1)==ellipse.last,"DR-006 zero axis stays finite");
+ }
  {GradientSpec s;s.start={0,0};s.end={8,4};s.radial=true;GradientSampler radial(s);check(radial.sample(4,2)==s.first && radial.sample(0,2)==s.last,"Legacy bounding radial ellipse");GradientDragGeometry drag;drag.update(s,{8,4},false,false,false);drag.update(s,{8,4},false,false,true);drag.update(s,{4,6},false,false,true);check(std::abs(s.angle-63.4349488229)<.00001,"Radial Alt rotation");const auto rotated=resolveGradientGeometry(s);drag.update(s,{5,7},false,false,false);check(resolveGradientGeometry(s).center.x==rotated.center.x && resolveGradientGeometry(s).radiusX==rotated.radiusX,"Alt release preserves ellipse");s.radial=false;s.start={2,3};s.end={-5,7};s.stops={{0,0xff000000},{.3,0xff0000ff},{1,0xffffffff}};for(int d=1;d<=8;++d){s.dither=d;GradientSampler sampler(s);Pixel row[17];sampler.row(-3,-8,9,row);for(int x=-8;x<9;++x)check(row[x+8]==sampler.sample(x,-3),"Legacy phase span equals point sampler");}check(gradientDitherStage(2,1,0)==8 && gradientDitherStage(2,0,1)==12 && gradientDitherStage(3,1,0)==32,"Legacy Bayer expansion");}
  {Document f(5,3);dot(f,2,0,0xff0000ff);dot(f,2,1,0xff0000ff);dot(f,2,2,0xff0000ff);const auto before=f.pixels();const auto h=f.historySize();check(f.fillPixels({0,1},0xff112233),"Bucket empty connected region");check(f.historySize()==h+1 && f.pixels()[4]==0 && f.pixels()[5]==0xff112233,"Bucket barrier/single history");f.undo();check(f.pixels()==before,"Bucket run undo");f.redo();check(f.pixels()[5]==0xff112233,"Bucket run redo");}
  {Document f(3,3);dot(f,0,0,0xff0000ff);dot(f,1,1,0xff0000ff);f.addLayer();timeline::Surface target;target.width=target.height=3;target.pixels.resize(9);RasterHistoryFixture::install(f,std::move(target));WandOptions o;o.visibleLayers=true;o.connectivity=8;check(f.fillPixels({0,0},0xff0000aa,o),"Visible layer source");check(f.pixels()[0]==0xff0000aa && f.pixels()[4]==0xff0000aa && f.pixels()[8]==0,"Visible eight connected fill");}
@@ -338,7 +387,59 @@ auto legacyParsed=readProjectManifest(legacyEncoded.bytes);same(legacy,legacyPar
  std::filesystem::remove(target);check(std::filesystem::is_empty(folder),"Atomic writer leaked temporary files");std::filesystem::remove(folder);
 }
 
+void checkZip64ProjectRoundtrip(const std::filesystem::path& directory){
+ std::filesystem::create_directories(directory);Document original(2,2);dot(original,0,0,0xff123456);dot(original,1,1,0x80010203);const auto initial=encodeEditableProject(original);const Archive base(initial.bytes);auto bytes=*initial.bytes;const auto end=bytes.size()-22;auto read16=[&](std::size_t at){return unsigned(bytes.at(at))|(unsigned(bytes.at(at+1))<<8);};auto read32=[&](std::size_t at){return std::uint64_t(read16(at))|(std::uint64_t(read16(at+2))<<16);};const auto count=read16(end+10);const auto size=read32(end+12),offset=read32(end+16);bytes.resize(end);auto put16=[&](std::uint64_t value){bytes.push_back(value&255);bytes.push_back((value>>8)&255);};auto put32=[&](std::uint64_t value){put16(value);put16(value>>16);};auto put64=[&](std::uint64_t value){put32(value);put32(value>>32);};
+ // Keep every real manifest/raster byte; only the archive directory envelope changes.
+ put32(0x06064b50);put64(44);put16(45);put16(45);put32(0);put32(0);put64(count);put64(count);put64(size);put64(offset);put32(0x07064b50);put32(0);put64(end);put32(1);put32(0x06054b50);put16(0);put16(0);put16(0xffff);put16(0xffff);put32(0xffffffff);put32(0xffffffff);put16(0);
+ const auto encoded=std::make_shared<const Bytes>(std::move(bytes));{std::ofstream output(directory/"zip64-import.moonsprite",std::ios::binary);output.write(reinterpret_cast<const char*>(encoded->data()),encoded->size());check(bool(output),"ZIP64 full-project input fixture write");}auto opened=createEditableDocument(prepareEditableImport(readProjectManifest(encoded)));check(opened.pixels()==original.pixels()&&opened.projectId()==initial.projectId,"ZIP64 full project import pixels and identity");const auto history=opened.historySize();const auto source=opened.sourceArchive();Limits limit;limit.maxEntries=count-1;bool rejected=false;try{encodeEditableProject(opened,limit);}catch(const Error& e){rejected=e.kind==ErrorKind::Limit;}check(rejected&&opened.sourceArchive()==source&&opened.pixels()==original.pixels()&&opened.historySize()==history,"ZIP64 full project save limit preserves document");
+ const auto target=directory/"zip64-resaved.moonsprite";saveDocumentAtomic(opened,target);const auto saved=load(target);const Archive archive(saved);check(archive.entries().size()==count,"ZIP64 save preserves imported resource count");for(const auto& [name,entry]:base.entries())if(name!="manifest.json"&&name!="preview.png")check(archive.read(name,256*1024*1024)==base.read(name,256*1024*1024),"ZIP64 save preserves real raster resources");auto reopened=createEditableDocument(prepareEditableImport(readProjectManifest(saved)));check(reopened.pixels()==original.pixels()&&reopened.projectId()==initial.projectId&&reopened.layer().id==opened.layer().id&&reopened.frame().id==opened.frame().id&&reopened.cel().id==opened.cel().id,"ZIP64 full project save and reopen stable document");check(!opened.dirty()&&opened.historySize()==history,"ZIP64 atomic save changes no content history");
+}
+
+__declspec(noinline) std::unique_ptr<Document> openIndependentFixture(const std::filesystem::path& path){
+ auto result=std::unique_ptr<Document>(new Document(createIndependentDocument(prepareEditableImport(readProjectManifest(load(path))))));
+ result->setSourceFilePath(path);return result;
+}
+void checkIndependentFileOpen(const std::filesystem::path& directory){
+ const auto root=directory/(std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));std::filesystem::create_directories(root);
+ const auto source=root/L"重复打开.moonsprite",copy=root/"same-identity.moonsprite";
+ auto seed=std::make_unique<Document>(3,1);dot(*seed,0,0,0xff123456);seed->fillPixels({2,0},0x00112233);seed->addLinkedFrame(true);
+ check(seed->addReferenceImage({"reference",1,1,std::make_shared<const std::vector<Pixel>>(1,0x00123456)}),"Reference fixture");
+ const auto encoded=encodeEditableProject(*seed);Archive archive(encoded.bytes);std::map<std::string,Bytes> files;
+ for(const auto& [name,entry]:archive.entries())files.emplace(name,archive.read(name,256*1024*1024));
+ const auto bytes=encodeResourceArchive(files);
+ for(const auto& path:{source,copy}){std::ofstream out(path,std::ios::binary);out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());check(bool(out),"Independent open fixture write");}
+ auto a=openIndependentFixture(source),b=openIndependentFixture(source),c=openIndependentFixture(copy);
+ check(a->identity()!=b->identity()&&a->identity()!=c->identity()&&b->identity()!=c->identity(),"Repeated opens share runtime identity");
+ check(a->projectId()!=b->projectId()&&a->projectId()!=c->projectId()&&b->projectId()!=c->projectId()&&a->projectId()!=encoded.projectId,"Repeated opens share script/document ID");
+ const auto original=a->pixels();
+ for(const auto* d:{a.get(),b.get(),c.get()}){
+  check(d->pixels()==seed->pixels()&&d->pixels()[2]==0x00112233&&!d->dirty()&&!d->canUndo(),"Open changed raw pixels or clean history");
+  check(d->referenceImages().size()==1&&d->referenceImages()[0].pixels->at(0)==0x00123456&&d->timeline().state().frames.size()==2&&d->cel().linkedCelId,"Open lost resources or linked frames");
+  check(d->layer().id==seed->layer().id&&d->frame().id==seed->frame().id&&d->cel().id==seed->cel().id,"Fresh document ID changed internal resource IDs");
+  const auto baseline=readProjectManifest(d->sourceArchive());check(baseline.id==d->projectId(),"Independent import baseline ID");
+  Archive opened(d->sourceArchive());for(const auto& [name,entry]:archive.entries())if(name!="manifest.json")check(opened.read(name,256*1024*1024)==archive.read(name,256*1024*1024),"Independent open changed resource bytes");
+ }
+ check(*load(source)==bytes&&*load(copy)==bytes,"Opening changed source files");
+ dot(*a,1,0,0xffabcdef);const auto aPixels=a->pixels();const auto aHistory=a->historyPosition();const auto aArchive=a->sourceArchive();
+ check(a->dirty()&&b->pixels()==original&&c->pixels()==original&&!b->dirty(),"Edit crossed open sessions");
+ a->undo();check(a->pixels()==original&&b->pixels()==original,"Undo crossed sessions");a->redo();check(a->pixels()==aPixels&&b->pixels()==original,"Redo crossed sessions");
+ workspace::SaveTask<EncodedProject> job;job.begin(*a,source,false,false,false,100);const auto saved=encodeEditableProject(*a);
+ std::filesystem::path aPath=source,bPath=source;bool rejected=false;
+ try{workspace::acceptSaveResult(*b,bPath,job,saved,[](Document&,const std::filesystem::path&,bool,bool){throw std::runtime_error("Unexpected image save");});}catch(const std::runtime_error&){rejected=true;}
+ check(rejected&&!b->dirty()&&b->pixels()==original&&bPath==source,"Same-path save acknowledgement accepted another session");
+ dot(*a,0,0,0xff998877);const auto newer=a->pixels();
+ check(!workspace::acceptSaveResult(*a,aPath,job,saved,[](Document&,const std::filesystem::path&,bool,bool){throw std::runtime_error("Unexpected image save");})&&a->dirty()&&a->pixels()==newer,"Older own acknowledgement cleared later edits");
+ saveDocumentAtomic(*b,source);check(a->dirty()&&a->pixels()==newer&&a->historyPosition()==aHistory+1&&b->pixels()==original&&!b->dirty()&&c->pixels()==original,"Saving same path changed another session");
+ auto disk=openIndependentFixture(source);check(disk->pixels()==original,"Independent same-path save did not persist its owner");
+ saveDocumentAtomic(*a,source);auto latest=openIndependentFixture(source);check(latest->pixels()==newer&&!a->dirty()&&b->pixels()==original&&!b->dirty(),"Last committed owner or peer history changed");
+ check(latest->referenceImages().size()==1&&latest->referenceImages()[0].pixels->at(0)==0x00123456&&*load(copy)==bytes,"Save lost reference data or overwrote separate path");
+ check(aArchive!=a->sourceArchive(),"Successful saves did not update own baseline");
+ std::cout<<"Independent same-path/copied-project opens, fresh IDs, raw pixels/resources, Undo/Redo and owner-bound saves passed\n";
+}
 int main(int argc,char** argv) {try {
+ if(argc==3&&std::string(argv[1])=="--independent-open"){checkIndependentFileOpen(std::filesystem::u8path(argv[2]));return 0;}
+ if(argc==3&&std::string(argv[1])=="--zip64-roundtrip"){checkZip64ProjectRoundtrip(std::filesystem::u8path(argv[2]));std::cout<<"ZIP64 valid project import/atomic save/reopen and limit preservation passed\n";return 0;}
+ if(argc==4&&std::string(argv[1])=="--shell-thumbnail-check"){checkShellThumbnailDll(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]));return 0;}
  checkOlderSaveBaseline();
  if(argc==2&&std::string(argv[1])=="--project-rollback-check"){projectRollbackOwnedCheck();std::cout<<"Committed backup/decoded rollback/history/failure checks passed\n";return 0;}
  checkAbsentSlotEncoding();

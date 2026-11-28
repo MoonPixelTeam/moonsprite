@@ -1,5 +1,10 @@
 # 原生迁移计划与实际进度
 
+> 2026-11-25 剩余工作核对：见[当前剩余工作](remaining-migration-20261125.md)。该清单区分明确缺口、已有待决问题与整体未验收边界；瓦片资源权威撤销语义已按用户决定完成。下列历史阶段表不能计算完成率。
+
+
+> 2026-11-22 当前复核：整体 INCOMPLETE。四档界面动画设置已启用且通过真实启动/取消/应用/持久化检查，正式 Release 构建成功。本文前部阶段表和下文“构建中/设置禁用”包含历史状态；最新结果见文末与同一动画模块记录，不能用早期表格计算完成率。
+
 2026-11-20 最新范围决定：用户取消独立皮肤编辑器；保留运行时主题。扩展复用软件原生组件，以 Aseprite 式宿主 API 承接实际功能，不实现通用 HTML/DOM 浏览器兼容层。见[范围决定](scope-decisions-20261120.md)；下文历史记录中的编辑器/HTML技术载体描述不再作为额外待办。
 
 2026-11-16 画布参考图阶段：接入[文档、资源、历史及原生交互](canvas-references-migration-20261116.md)，含变换／属性／取色、固定、异步工程隔离和工程重开。真实旧版 38 项、24,064 组几何对照及原生核心检查通过；唯一正式 Release 和 canvas-references-ui 通过。SVG 浏览器 CSS／SMIL／foreignObject／外部资源等价仍未验证，整体 INCOMPLETE。本阶段无性能优化，按用户要求减少重复检查。
@@ -8469,3 +8474,1947 @@ extension-js-tests最终退出0，包含真实异步读取、失败/超限、等
 按 workspace-commands-history.ts 的undo/redo和setHistoryPosition、workspace-commands-document-io.ts保存完成入口，接入history.undo/history.redo与document.saved editor-event。历史命令只有真实位置变化才发送；跳转沿用已有优化回放，按经过条目发送，空历史/原位置/局部预览及浮动取消不发完成。前台/后台统一保存结果被接受后发送实际owner身份和detail.fullySaved，旧版本已保存但当前有新修改时为false；取消/失败没有接受结果不发送。既有dirty转clean的document-saved是另一旧版协议，保持独立。
 
 唯一正式Release最终构建成功（quickjs-history-save-final-build.log）；正式主题/指针 --script-entry-check以Start-Process -Wait -PassThru取得真实退出0，覆盖真实撤销/重做、两步跳转各两次、空重做/原位置跳转不发，真实异步磁盘保存fullySaved=true、实际落盘旧快照接受fullySaved=false，以及原有JS/表单/素材/状态/拖入链路。首轮在后续拖入断言失败，原因是夹具读取上轮formal-drop残留；JS activate清理夹具自身两键并等待本次count/name后通过，不清理用户数据。源码来源1058文件、架构637源码/283目标、编辑器边界与diff通过；本阶段未重复无关核心测试，未人工鼠标/图像验收。绘制/填充/导出/色样完成通知仍待接线，整体INCOMPLETE，保留main.cpp既有修改。
+
+
+## 2026-11-20 宠物素材处理与加密的原生宿主能力
+
+直接依据 export-pet-package.mjs 的 previewSprite/combineAnimations/packageCrypto，接入实际 QuickJS 窗口异步 images.inspect/preview/compose、crypto.randomBytes/aesGcmEncrypt/aesGcmDecrypt。复用共享 PNG 解码/图片预算、Skia 与 Windows 系统加密，保留最大非透明帧选择、96/88 预览、镜像、帧序和底部/水平对齐、帧/像素限制及 WebCrypto 密文/标签字节协议；不将宠物业务塞进宿主。组合处理一次预约全部工作内存，关闭/重试取消和丢弃陈旧响应。来源登记和接口/适配边界见 quickjs-native-runtime.md。
+
+新增 extension-media 实际通过：公开 AES 向量、损坏认证拒绝、旧版真实 74 帧月猫包解密/尺寸、预览/镜像/透明边界、帧提取可见像素与真实 QuickJS 原生异步往返。唯一正式 Release 构建退出0，正式主题/指针下 --script-entry-check --operation-events-only 实际退出0；最终 extension-media 与 extension-form-image 两项 CTest 通过（0.39秒），含预算等待取消。中文绝对路径的夹具参数改为 Windows 宽字符入口后通过。来源1063文件和641源码/285目标架构边界通过。没有全量测试或人工图像验收；管理脚本资源适配、素材上传解码、宠物显示交互和条件动画仍未完成，整体 INCOMPLETE。保留 main.cpp 原有差异及全部用户文件。
+
+
+## 2026-11-20 实际宠物管理与上传、宠物包往返
+
+基于旧版实际随包管理/运行时脚本做确定性原生资源转换，复用创建、条件槽、上传/清除、排序、镜像/缩放、加密包导入导出及回滚。新增PNG/GIF/WebP/JPEG/BMP原生解码和UTF8/Base64数据接口，保留192px缩放、逐帧数量/时长、透明与处置；GIF相同画面不得合并。原生微任务分段校验，独立任务中断上限与泵调度预算分离。正式启动使用既有内置包内容修订及原子安装，不改版本，不恢复已卸载包。详细来源、实际定向证据和已知边界见 pet-companion-native-migration-20261120.md。唯一正式Release最终构建退出0，正式程序脚本通知入口退出0；extension-js/extension-media/pet-companion-native三项CTest全部通过（30.25秒），来源1066文件、642源码/286目标边界与diff检查通过，无全量测试或物理鼠标/截图验收；显示/交互/条件播放仍未接入，整体INCOMPLETE，保留main.cpp原差异与全部用户数据。
+
+## 2026-11-20 宠物原生显示与输入定向验收
+
+实际宠物播放/条件/拖动脚本已接入原生sprite组件，复用UILayer、共享图片队列、原生消息及像素字体/皮肤；源码已超出上一阶段“显示未接入”的范围。现有pet-sprite-runtime记录通过IDLE、撤销动画、拖动阈值/位置、点击提示、管理共存、隐藏恢复和停用。此次对照旧版修正中键误报左键，唯一正式Release增量构建退出0（pet-sprite-middle-build.log），正式主题/指针 --script-entry-check --sprite-ui-only 实际退出0；覆盖逐像素alpha/命中、镜像、奇数物理原点、捕获、叠放、弹窗遮挡及关闭清理。单独核对生成的中英文气泡位图；来源1069文件和证据快照通过。没有重跑全量测试或未改动的脚本测试，没有物理鼠标/整窗图像验收。全部条件/提醒、最大包往返及DPI/长期运行继续登记为缺口，整体INCOMPLETE。详见[专项记录](pet-companion-native-migration-20261120.md#原生宠物显示与输入接入)。
+
+## 2026-11-20 宠物条件与提醒实际脚本往返
+
+在既有pet-sprite-runtime中执行实际转换包的独立自建宠物会话，检查16类宿主事件对应帧、播放及悬浮重复退出、保存提醒的实际距离查询/提示、未来clock阈值的未保存分钟替换与clean后取消。复用旧版元数据/PNG及合法帧输入，没有替换业务实现或等待真实分钟。首轮夹具遗漏保存事件必需projectId，按既有协议修正后，定向Release测试目标构建及唯一受影响CTest通过（3.78秒）；不重建正式GUI，不运行无关测试。此为真实脚本/宿主消息验证，presentation为边界替身；多宠物最近者、时钟本地化、休息/空闲/冷却/优先级组合及物理桌面验收仍待闭环，整体INCOMPLETE。详见[条件与提醒记录](pet-companion-native-migration-20261120.md#条件与提醒的实际脚本往返)。
+
+## 2026-11-20 宠物时钟本地化与ICO解码生产接入
+
+新增Runtime/窗口通用纯数据API moonsprite.locale.formatTime(timestamp, locale)，通过Windows系统ICU按本地时区和BCP47语言默认小时周期输出两位小时/分钟；实际宠物转换脚本只替换旧toLocaleTimeString的格式化边界，保留半小时去重、提醒开关/模板和最近宠物选择。新增ICO静态解码，复用Skia及既有共享预算、192px缩放、PNG输出和125ms时长；旧文件筛选不变。
+
+首轮三项定向CTest通过（8.65秒），正式程序链接暴露系统icu.lib与既有Skia静态ICU同名冲突；改为从Windows系统目录显式加载icu.dll的C接口，保留Skia原依赖。最终唯一正式Release构建退出0（pet-locale-ico-system-build.log）；正式主题/指针 --script-entry-check --sprite-ui-only 实际退出0。最终extension-media（0.14秒）和pet-companion-native（1.62秒）通过，覆盖ICO尺寸/alpha/可见像素/时长、九语言格式和非法参数。pet-sprite-runtime首轮在安装夹具目录rename时拒绝访问，事务已回滚，未进入动画断言；核对进程退出、空安装目录及夹具内目录移动权限后，单独复核通过（1.14秒），含真实转换包“时钟 13:00”提醒。保留全部夹具及日志，未给生产安装器加重试，偶发rename根因仍未定位。
+
+来源1070文件及快照、645源码/287目标架构边界通过；没有全量回归、发布、版本修改或用户数据清理。系统ICU语言数据不保证与所有浏览器版本逐字节相同。SVG等未接格式、多宠物竞争、其余条件/提醒/容量与物理桌面验收继续迁移，整体INCOMPLETE。
+
+## 2026-11-20 纠正宠物SVG上传的假设缺口
+
+直接在现有浏览器运行真实legacy decodeImage/scaleSurface/decodeStill，并核对三段函数与实际随包宠物管理页逐字一致：PNG/ICO未指定MIME的Blob可解码，SVG不可；相同SVG字节指定image/svg+xml后正向对照成功。新增一次性定向证据脚本check-legacy-pet-image-formats.cjs，结果和源码SHA256保留于native/build/legacy-pet-image-formats.json（Edge157.0.4341.60）。据此纠正此前未验证的“宠物SVG上传尚待迁移”判断，不添加旧版没有的能力；正式程序保持现有明确拒绝。参考图SVG来自另一条入口，其现有兼容缺口保持。没有把此边界核对当作整体迁移完成；未扩大原生回归范围。
+
+## 2026-11-21 宠物伴侣模块统一收拢
+
+管理/显示/输入/24类条件/提醒/宠物包及最大容量链已接入，统一范围和完整证据见[模块收拢记录](pet-companion-native-migration-20261120.md#模块收拢与验收2026-11-21)，不再按单个细节另立一轮。修复捕获丢失的当前帧alpha、合法大包VM/字节转换/正则校验/复制预算问题，原业务与各容量上限保留。实际12MiB包及近8MiB PNG→导入→加密导出→独立再导入通过；正式真实菜单/渲染层/原生表单创建落盘/停用清理入口退出0。四项相关CTest全通过（43.45秒），来源1071文件及快照通过。生成输入配置后45份内容/时间戳保持，减少无关重编译，未取消检查。
+
+宠物模块功能接入已收拢；物理鼠标、多显示器/DPI、整窗图像与持续使用属替换验收未完成，不能宣布模块无条件完成。安装/原子替换偶发拒绝访问继续追踪，未加生产盲目重试。整体功能迁移继续INCOMPLETE，未提交生成物或改版本。
+
+## 2026-11-21 索引色工程读写与恢复模块
+
+完成已有索引色及混合RGBA/索引Cel工程的可编辑导入、保存/独立重开和恢复链路。保留Cel独立format、空帧/修复fallback格式、特殊资源重建后的索引映射，继续拒绝未知格式及索引蒙版。修复活动帧投影后旧显示缓存资源未清理、导致保存产物重开被判未识别内容的问题：只回收原清单登记且不再引用的栅格资源，原文件不改。
+
+既有实际legacy样本覆盖60组存储/布局、48组隐藏ID重映射、78组帧/瓦片投影、4组混合格式缓存，通过可编辑打开→保存重开→恢复的格式/原始ID/偏移/合成颜色对比。相关三个目标直接运行通过（3.67秒），含53组旧版合成、12组内容及八种RGBA像素精度回归。首轮正式夹具把原始ID当RGBA选色，产生正确的无变化笔画；改用既有已解析取色接口后，唯一正式Release构建及 --script-entry-check --indexed-lifecycle-only 实际退出0，覆盖真实加载、笔画、菜单Undo/Redo、savePath及独立重开。仅复核受改动的reader样本（2.43秒），未跑全量测试。来源1071文件、645源码/287目标边界通过。详见[模块记录](indexed-project-lifecycle-20261121.md)。
+
+新建对话框、转换菜单及Lua新建索引色工程守卫尚未解除；本模块没有把这些独立入口登记为完成。整体迁移继续INCOMPLETE，无版本修改、打包或用户数据清理。
+
+
+## 2026-11-21 索引色新建与模式转换模块
+
+新建对话框、预设、MSE工作区新建和Lua Sprite索引色创建已接通，颜色模式菜单开放 indexed 并直接复用已有转换事务。GUI保持用户指定32色板并增加透明ID0；Lua保持旧版0/1/2默认色板、继承源工程颜色模式，不把第三参数扩展为模式选择。创建使用真实indexed Cel，不产生初始转换历史；修复Lua新建统计把非零ID误按RGBA透明度计数的问题。格式不匹配在采纳前拒绝。
+
+两个相关核心目标构建及执行通过，含工厂/默认色板/原始ID/转换UndoRedo/保存恢复及真实Lua执行器；唯一正式Release最终构建退出0，--script-entry-check --indexed-creation-only 和既有 --script-entry-check 实际退出均0。首次正式编译的默认回调mode变量错误、首次Lua夹具误用第三参数均已修正并登记，不以重试掩盖失败。没有全量回归、人工鼠标/DPI验收、发布或版本修改。详见[完整模块记录](indexed-creation-conversion-20261121.md)。
+
+此结果取代上轮“新建与转换入口尚未解除”的边界；索引色全工具/特殊资源组合和整体替换验收继续保留，不据此宣布所有颜色模式行为等价。总体迁移仍INCOMPLETE。
+
+
+## 2026-11-21 索引色画布工具集成
+
+接通索引颜色在移动/文字遮挡命中、稀疏蒙版、对齐边界、移动高亮、选择对比色缓存和喷枪预览中的解析；保留现有事务、色板与合成算法以及延迟扫描/LRU/分块预算。正式混合RGBA Cel用例定位到整层填充按工程模式统一写ID的问题，已按实际legacy tools-fill逐目标format修正，混合目标保留单次历史及Undo/Redo。
+
+唯一正式Release最终构建退出0，indexed-tools专项与既有移动/文字入口实际退出均0；alignment、move-click-flash、indexed-runtime及indexed-fill四个目标通过，含1,332组真实旧版填充与172组链接、53组合成/12组内容。没有全量回归或重做未变oracle；失败、主动停止构建、夹具稀疏几何误判与修正均保留记录。来源1071文件及快照、645源码/287目标架构、diff检查通过。详见[完整模块记录](indexed-canvas-tools-integration-20261121.md)。
+
+公共画布的完整自适应喷枪轮廓（按已渲染背景生成并在粒子之后绘制）仍是明确待迁移功能；本轮保持既有轮廓几何，不能称全部预览等价。无人工鼠标/多显示器DPI/长期验收，整体仍INCOMPLETE。
+
+
+## 2026-11-21 喷枪自适应预览模块
+
+承接此前登记的公共轮廓差异：粒子先绘制，按实际已渲染背景的冻结小区域生成自适应描边；保留旧版RGBA8滤镜量化、逆矩阵映射、25%容量复用、重复邻点及较大空闲分支。复用MIT LAF和已固定BSD Skia，未恢复浏览器、改图标或替换正式产物路径。
+
+真实Edge执行旧版滤镜生成24组带随机RGB/阈值/半透明/裁切/偏移/变换样本；原生标准覆盖率下最大通道差2，12组整数变换还通过浏览器整图对照。亚像素边缘的浏览器/Skia124 AA差异最大49/255独立报告，未冒充位图逐像素等价。直接目标混合方案因交叉点背景被先前线段污染而撤回，最终采用旧版的不可变裁切策略。
+
+唯一正式Release构建退出0；adaptive-airbrush及既有indexed-tools实际入口退出均0。单个新对照目标通过，CTest两项fixture注册已核对；单独检查RGBA/索引80×64结果位图。来源1075文件及快照、647源码/288目标架构与diff通过。无全量回归或新增DPI/GPU硬件验收，整体仍INCOMPLETE。详见[模块记录](canvas-adaptive-airbrush-preview-20261121.md)。
+
+
+## 2026-11-21 画笔、选区与指针自适应预览模块
+
+普通画笔／橡皮、液化边缘、选区角标、魔棒位图与自定义十字指针统一收拢。按实际legacy承接冻结显示背景、边缘／完整边缘裁切、绘制中开关、完全位于画布外的完整轮廓、独立指针／选区颜色及alpha；复用轮廓缓存、后台魔棒发布修订、一次A8上传和标准原生绘制，不逐点合成。十字复用真实旧SVG路径和热点，原生SVG端点做必要像素转换，固定铅笔／选区指针角色保留。喷枪物理线宽同步纠正，不随UI缩放额外放大。详见[完整模块记录](canvas-adaptive-feedback-20261121.md)。
+
+24组真实浏览器滤镜／描边和96组新增填充／批次／蒙版／自定义alpha对照通过，设置与魔棒后台生命周期两个核心目标通过。正式入口三组31×31指针逐像素、实际OS缓存及工具路由、画笔／橡皮、边界开关、魔棒孔洞／透明度、角标与液化以及作品／历史只读检查通过。唯一正式Release最终构建退出0（adaptive-feedback-final-build.log）；adaptive-feedback与既有adaptive-airbrush、indexed-tools、mask-brush-preview、free-source-preview实际退出均0。蒙版旧夹具从AA角点改采同边中点，保留隔离蒙版对比色检查；未放宽颜色容差。查看四张80×64裁切图，无整窗、物理鼠标、DPI／GPU硬件或长期验收。来源1075文件及证据快照、647源码／288目标边界和diff通过；无全量回归、发布、版本修改或用户数据清理。整体迁移仍INCOMPLETE。
+
+
+## 2026-11-21 绘画指针与指针偏好模块
+
+接通三种形状、像素中心对齐、1–4×位图指针、框选／切片显示开关和系统指针偏好。软件指针在变换后的内容之上按屏幕朝向绘制，复用冻结背景、真实legacy素材及已加载主题／--cursors热点；像素十字保留固有颜色，圆点保留旧CSS与界面缩放的尺寸关系。位图热点精确按倍率相乘，最多64放大句柄；系统无对应浏览器角色时保留原有素材，具体必要适配见[完整模块记录](painting-pointer-migration-20261121.md)。失焦清除悬停和OS隐藏计划；修正自由瓦片源编辑的指针可用性及重复坐标判断。
+
+真实Edge执行旧状态／描述函数的1728组对照通过，新增设置持久化核心检查通过。正式12图中十字／像素十字8图通道差均0；圆点严格通过独立标准原生圆形的颜色／alpha参考，浏览器曲线AA最大自动44、自定义13单独报告，不冒充逐像素等价。唯一正式Release最终构建退出0（painting-pointer-blur-final-build.log），painting-pointer最终实际退出0，含OS实际尺寸／热点、缓存／角色、加载热点、旋转镜像、选择／切片、失焦和作品只读。受影响adaptive-feedback、mask-brush-preview、free-source-preview及原cursor-apply入口实际退出均0；旧预览夹具保留可见指针并调整基线／采样避免遮挡，不加生产旁路。三张160×160代表图已查看，无物理鼠标／数位笔、整窗、多DPI或长期验收。来源1079文件及快照、649源码／289目标边界和diff通过。整体仍INCOMPLETE，无全量测试、发布、版本变更或用户数据清理。
+
+
+## 2026-11-21 画布辅助标记与显示设置模块
+
+渐变线显隐与颜色、切片／文本框／画布调整／自由瓦片实例边框颜色共六项已接入，支持RGBA和实际原生首选项草稿／取消／应用。渐变沿用旧版物理1px连线／旋转椭圆及5×5端点，待确认时强制显示；画布拟调整边界改为旧版2物理像素单次stroke。文字工具的选中／创建框继续保留用户指定Skin及其命中，颜色仅用于其他工具下的上下文辅助框。修复渐变／喷枪／文本在既有重复画布循环中再次枚举导致半透明重复叠加的问题；文本框优先于像素选区轮廓，渲染查询只读既有稀疏Cel。
+
+唯一正式Release构建退出0（canvas-guides-audit-fix-build.log）；canvas-guides实际退出0，覆盖重复副本透明度及真实设置UI。受影响gradient-shape、text-tool、canvas-resize、adaptive-airbrush实际入口退出均0。先前editor-preferences核心检查通过，不重复无关测试。首轮端点采样真实叠线、后续平铺fit改变几何但夹具仍按旧坐标采样，分别按真实绘制和明确4物理像素夹具几何纠正；未修改生产fit或放宽颜色容差。六张192×144局部图已查看。来源1080文件及快照、架构650源码／289目标、编辑器边界与diff通过，无全量回归、整窗、物理鼠标／数位笔、多显示器DPI或长期验收。模块功能接入及定向验收收拢，整体仍INCOMPLETE。详见[模块记录](canvas-guide-settings-20261121.md)。
+
+
+## 2026-11-21 按键显示模块
+
+按实际旧版key-display、pointer及useCanvasKeyboardInput接通完整键盘／修改键鼠标／滚轮显示和四项偏好。复用现有快捷键冲突解析与名称、原生10px字体和PixelStatusToast；逐文档最多十条，独立时长，普通长按隐藏而Undo/Redo例外，纯修饰键最终释放显示，滚轮后不重复显示修饰键。真实Manager过滤观察先于命令且不消费输入，文字／下拉／模态／触摸／笔输入排除，停用与失焦清理手势。提示整行缓存与统一alpha合成，保留旧版淡入停留淡出／位移，按局部损伤更新并在条目清空后停止计时。
+
+key-display与editor-preferences定向核心目标构建执行通过。唯一正式Release最终构建退出0（key-display-window-final-build.log）；--key-display-check最终实际退出0，含真实Manager键鼠消息过滤、实际UI Timer过期、设置依赖／取消／应用、四档渲染、独立文档和作品历史隔离。shortcuts-input及canvas-guides受影响入口退出0。图像检查纠正自行加入的文字省略，保留原CSS固有卡片宽度；特大倍率在窄视口内可能裁切标签左侧，明确登记。新增诊断窗口两次枚举编译错误已按上游真实类型修正，不改生产窗口逻辑。来源1084文件／快照、架构653源码／290目标、编辑器边界与diff通过。没有全量回归、整窗／物理键鼠／多DPI或长期验收。模块接入及定向检查收拢，整体INCOMPLETE。详见[模块记录](key-display-migration-20261121.md)。
+
+
+## 2026-11-21 画布参考图缩放显示模块
+
+接通实际CanvasReferences使用的平滑／硬边缘首选项，复用已有Linear／Nearest绘制、解码缓存和变换矩阵，不改变原图取色或参考图库面板的独立显示行为。现有消费分支此前读取默认值但首选项被标不可用，本轮解除该入口限制，保留0／1原生索引持久化与草稿／取消／应用。
+
+唯一正式Release构建退出0（reference-scaling-module-build.log）；--canvas-references-check实际退出0，含16种采样／旋转／镜像／透明度组合、平滑过渡／硬边缘原色、源缓存身份／像素／取色及作品历史隔离、真实设置UI，以及原有参考图变换／选中素材alpha命中／失败取消／后台导入链。editor-preferences核心目标通过，reference-panel和key-display受影响入口实际退出均0，两张96×64局部图已查看。来源1084文件及快照、架构653源码／290目标、编辑器边界与diff通过；无新增测试目标、全量回归、物理鼠标／多DPI或长期验收。整体INCOMPLETE。详见[模块记录](reference-scaling-migration-20261121.md)。
+
+
+## 2026-11-21 操作完成通知模块收拢
+
+依据实际legacy stroke activity核对现有生产通知，纠正旧记录“绘制／填充／导出／取色尚待接线”的过时边界。已有接线保留；修复自由瓦片实例放置／擦除／移动成功提交缺失绘制完成通知，以及自由源形状／多边形／曲线／渐变成功提交的专门stroke事件。普通像素图层的形状／渐变／魔术橡皮擦没有相应legacy stroke activity，不擅自增发。沿用现有工具类别、工程身份、授权和QuickJS订阅，不另造事件分发器。
+
+唯一正式Release最终构建退出0（operation-source-completion-build.log）；--script-entry-check --operation-events-only最终实际退出0，含真实JS接收实例放置／擦除、取消／空擦除不发、源渐变fill和矩形drawing完成、真实文件系统导出失败不发／作品历史隔离，以及既有笔画／填充／采样／历史保存／导出成功取消／拖入表单链路。gradient-shape及free-source-preview受影响入口实际退出均0。来源1084文件及证据快照、架构653源码／290目标、编辑器边界与diff通过。无全量回归、新测试目标、图形／版本修改、发布或用户数据清理；没有新增物理输入／多DPI／整窗／长期验收，也不宣称所有导出格式人工完成。模块接入与定向验证收拢，整体INCOMPLETE。详见[模块记录](operation-completion-migration-20261121.md)。
+
+
+## 2026-11-21 画布右键临时工具模块
+
+接通既有画布右键操作设置的七种动作：背景绘制、拾取前景色、橡皮、抓手、矩形框选、套索、自动选层移动。按实际canvas-device-tools／router复用临时工具与主键转换语义，直接路由既有原生工具处理器；保留独立橡皮配置，选择固定replace，移动强制auto-select，参考图命中位置保留原有右键属性入口。临时状态只保存工具标识与被覆盖选项，不复制图像笔刷或写用户默认；松开／Escape／失焦／捕获丢失／无按键取消包／文档切换恢复原会话。
+
+唯一正式Release最终构建退出0（right-click-cancel-final-build.log）；--device-tools-check最终实际退出0，覆盖全部七动作、恢复／取消／会话和实际设置Cancel／Apply。editor-preferences核心默认／七档编码与非法值检查通过，shortcuts-input／key-display／canvas-references受影响入口实际退出均0。来源1087文件及快照、架构656源码／290目标、编辑器边界和diff通过；无新测试目标、全量回归、布局／素材修改或新增图像验收。物理鼠标／数位笔、多DPI与长期验收及笔API／侧键／笔尾独立偏好继续保留，不把右键模块等同完整设备迁移。整体INCOMPLETE。详见[模块记录](right-click-migration-20261121.md)。
+
+
+## 2026-11-21 数位笔输入设置与工具路由模块
+
+依据实际canvas-device-tools／PointerEvent路由接通auto／Windows Ink／disabled、笔尾与四种侧键，复用原生现有Windows Pointer类型／压力及右键临时工具控制器。两个启用API沿用现有Ink后端，停用只阻止画布笔输入不阻止鼠标；笔尾默认按legacy修正为true。笔尾优先、显式右键动作优先于侧键回退，“不处理侧键”保留背景绘制。保留独立橡皮配置、真实压力与原工具恢复，兼容鼠标包不结束笔手势；Pen／Eraser松开类型同属笔类处理。
+
+唯一正式Release最终构建退出0（pen-input-pressure-final-build.log）；--device-tools-check实际退出0，包括三API／停笔不禁鼠标、笔尾六组合／侧键四动作／优先级／前景取样／兼容包／失焦／真实设置CancelApply及原有七右键。真实压力驱动尺寸1／8、单次历史、UndoRedo和压感关闭／取消隔离通过。editor-preferences、brush-dynamics已有核心目标通过，tablet-assist／shortcuts-input／key-display及实际JS操作通知入口退出均0。来源1087文件／快照、架构656源码／290目标、编辑器边界和diff通过，无新测试目标、全量回归、布局／素材／版本修改或用户数据清理。物理笔接触期间侧键切换、驱动／多DPI／长期验收继续保留；多指触控、输入测试区、倾斜／笔杆旋转仍未迁移，不将本轮等同全部平板设备完成。整体INCOMPLETE。详见[模块记录](pen-input-migration-20261121.md)。
+
+
+## 2026-11-21 原生笔输入测试区模块
+
+以实际TabletInputSettings承接独立520×100试笔位图：按下捕获并启用清空，移动记录原生设备／压力／按键并盖压力圆点；清空仅重置位图／tested保留遥测，切换设置页和关闭对应旧版组件卸载，整组临时状态复位。复用现有首选项DialogBackground、entry.normal皮肤、10px字体与滚动视口，不进入作品、历史或持久化设置。原生输入层无倾斜／旋转数据，明确显示不可用；不伪造零值，也不据测试区触摸绘制宣称完成作品多指导航。
+
+唯一正式Release最终构建退出0（tablet-input-test-composite-final-build.log）；--device-tools-check实际退出0，含悬停／按下不绘制／移动压力圈／半径／清空遥测／原始触摸／捕获恢复／页签关闭及像素revision历史隔离。preferences-catalog两种窗口尺寸及key-display受影响入口退出均0。局部控件与默认／窄窗口离屏图已核对；隐藏窗口原生表面全黑证据不采纳，改用现有离屏绘制；图像发现默认复制覆盖皮肤后改显式SrcOver并复查。来源1088文件／快照、架构657源码／290目标、编辑器边界和diff通过。无新测试目标、全量回归、版本／发布或用户数据清理；物理笔／多DPI／长期验收仍保留。整体INCOMPLETE。详见[模块记录](tablet-input-test-migration-20261121.md)。
+
+
+## 2026-11-22 触控与多指手势模块
+
+按实际canvas-touch-navigation及ports/router承接触控导航／绘制／停用、单指平移、双指缩放／旋转、双指撤销／三指重做、直角吸附、长按取色及原生设置。保留固定双指对、160ms快速第二指接管、7显示坐标像素移动、300ms轻点、450ms长按、180ms笔释放防误触及取消回滚。原生窗口在LAF合并触点之前保留实际ID，经OS/UI两级FIFO进入既有工具／变换／历史接口；原数位板控件路由保留，单指平移复用局部损伤／软件blit。反馈沿用数位板栏目实际位置及渐显／到期，不改用永久状态栏提示。双指缩放默认false纠正为legacy的true。
+
+唯一正式Release最终构建退出0（touch-navigation-shutdown-fix-build.log）；--device-tools-check实际退出0，覆盖原七右键／笔／试笔区和完整触控定向用例、真实FIFO、陈旧代次、取色／作品历史隔离、实际设置CancelApply、反馈1600ms和正常退出。相关tablet-assist／view-rotation／key-display实际退出均0；editor-preferences核心及实际legacy触控15项通过。两张520×720栏目离屏图已查看，来源1090文件／快照、架构659源码／290目标、Editor边界和diff通过。夹具旧视图几何、窗口引用／离屏绘制编译适配及退出时指针回调异常修正详见[模块记录](touch-navigation-migration-20261121.md)，不隐藏失败证据。未做物理触屏／笔、多显示器DPI／驱动或长期替换验收；倾斜／旋转传感数据仍不可用，整体INCOMPLETE。无全量回归、版本修改、发布或用户数据清理。
+
+
+## 2026-11-22 全局悬浮描述设置与原生提示呈现
+
+依据实际Tooltip／NativeTooltipBridge接通全局悬浮描述开关、默认true与设置读取／Cancel／Apply。全部现有原生TooltipManager共用启用策略，关闭立即撤销现有提示和待显示计时，之后新建的下拉／扩展窗口仍遵循；恢复不会复活旧悬停。复用MIT原管理器／Timer／TipWindow，生成适配保留缓存原件。标题提示600ms及焦点／离开沿用实际旧桥，完整Fusion10px字库与现有2×绘制接入PixelTheme，背景／边框不再缺失；测量与绘制共用完整字形，按文本／宽度缓存，短提示按内容收缩。
+
+唯一正式Release最终构建退出0（tooltip-policy-font-build.log）；--preferences-catalog-check实际退出0，包含两窗口尺寸全设置页以及真实多manager／Timer／取消关闭／新建窗口／焦点／开关／CancelApply与作品历史隔离。editor-preferences核心实际退出0，key-display／device-tools受影响正式入口实际退出均0。中文／英文实际提示离屏图已查看，来源1093文件／快照、架构662源码／290目标、Editor边界与diff通过。首次焦点队列夹具失败、ASCII字体适配和首包含门禁修正详见[模块记录](tooltip-policy-migration-20261122.md)。仅此模块接线收拢；全部旧提示文案／重复标签抑制、React显式提示与title差异和实机多DPI／长期验收仍保留。整体INCOMPLETE，无全量回归、发布、版本修改或用户数据清理。
+
+
+## 2026-11-22 优化旋转算法与笔刷遮罩模块
+
+接通默认true的优化旋转偏好，按实际tools-brush.ts补关闭时非零角度线形遮罩的逆映射分支；主画笔／橡皮、选区笔刷、柔化、形状与曲线预览／提交从全局偏好派生同一参数副本，保留独立图片采样和选区RotSprite语义。16项FIFO遮罩缓存加入算法键，小数角度不再提前取整，形状重复的小数实现改为复用公共helper。按旧版保留0.0001°零角度阈值，整数角度用实际V8取值表保留边界；JS Math.round改精确分数比较，修复floor(v+.5)在半像素下方的误舍入，不放宽像素容差。
+
+4560组真实legacy形状／尺寸／整数与小数角度／阈值两侧／开关对照全部通过，含动态笔画像素／提交／UndoRedo；最终唯一正式Release构建退出0（optimized-rotation-final-build.log），--optimized-rotation-check实际退出0，包含真实选区工具、不同算法遮罩、历史与取消、设置CancelApply及独立RotSprite。editor-preferences核心与gradient-shape、自适应反馈受影响正式入口均退出0。来源1097文件／快照、架构664源码／291目标、Editor边界和diff通过。数值差异定位、一次有意终止构建及具体边界见[模块记录](optimized-rotation-migration-20261122.md)。无全量回归、布局／素材／版本修改、发布或用户数据清理；物理输入／多DPI／GPU和长期替换验收仍保留，整体INCOMPLETE。
+
+
+## 2026-11-22 笔倾斜与笔杆旋转遥测模块
+
+按实际TabletInputSettings的无条件pointer-move采样接入Windows Pointer有效位／倾斜XY／旋转度数；只补充原生试笔遥测，不改变现有LAF压力、工具、捕获或画点。合法零与未提供分开，缺失／查询失败／非法范围不保留旧值；清空保留遥测，非笔移动清旧笔值，页签／关闭／失焦及销毁通过弱生命周期和代次屏蔽陈旧样本。两个defaultfalse开关按实际file-preferences／PreferencesDialog承接持久化与CancelApply；旧版没有绘画消费，不自行新增倾斜或旋转笔刷，也不让开关或作品笔API停用阻止试笔原始遥测。
+
+唯一正式Release与editor-preferences-tests最终构建退出0（pen-sensors-final-build.log）；实际--device-tools-check、--preferences-catalog-check与偏好核心检查退出均0。覆盖生产Windows数据解码／双层FIFO／真实试笔控件边界、有效零、部分掩码、越界、查询失败、笔尾／鼠标切换、较早鼠标不误丢较晚笔数据、区域排除、清空保留、控制器／页签陈旧消息、真实设置CancelApply和作品revision／history隔离；保留既有右键／压力／触控检查。实际遥测控件离屏图已查看，默认2×Fusion度数可读。来源1097文件及快照、架构664源码／291目标、Editor边界与diff通过。首次构建在确认PID后主动停止以修复代次顺序条件，再完成最终构建，详见[模块记录](pen-sensors-migration-20261122.md)。无全量回归、新测试目标、版本／发布或用户数据清理；硬件WM_POINTER／GetPointerPenInfo、物理笔／驱动、多显示器DPI和持续使用验收仍保留，整体INCOMPLETE。
+
+
+## 2026-11-22 Hello Runtime 示例与正式入口能力说明
+
+直接以legacy/docs/extensions/examples/hello-runtime的实际manifest／runtime／window为依据，构建确定性生成原生示例资源；manifest字节不变，runtime仅增加component:form，窗口段落／关闭按钮映射既有FormWindow message／button，ready／ping／greeting、默认值、设置／存储及错误处理继续复用实际业务源码。不补DOM／通用HTML兼容，不自动安装示例或发布扩展包。纠正安装确认与扩展列表“Runtime执行器尚未接入”的过时提示，明确原生运行与界面迁移子集。
+
+唯一正式Release最终构建退出0（hello-runtime-capture-build.log）；实际--script-entry-check --hello-runtime-only退出0，覆盖真实发现／顶层菜单／QuickJS／原生窗口／重复打开不多建、实际SettingsDialog输入Unicode／即时存储／设置变化实时更新、关闭重开持久值、重置默认和停用清理、作品revision／history隔离。受影响extension-install／extension-preferences实际入口退出均0。实际原生窗口离屏图已查看，中文英文正常；测试月亮Emoji码点往返正确但Fusion缺字显示方框，明确保留字体覆盖缺口。来源1098文件及快照、架构664源码／291目标、Editor边界与diff通过。初轮截图诊断漏包含声明后修正，详见[模块记录](hello-runtime-native-migration-20261122.md)。无新测试目标／全量回归／版本／发布或用户数据清理；物理键鼠、多DPI／持续使用与整体扩展替换验收保留，整体INCOMPLETE。
+
+
+## 2026-11-22 原生悬浮提示内容策略模块
+
+按实际tooltip-content.ts承接ECMAScript空白归一化、可见子文字按顺序拼接、隐藏／装饰图像排除和一逻辑像素溢出容差；仅抑制与完整可见文字重复的提示，保留图标解释／快捷键／补充信息／被裁切完整文字。共享按钮、开关／复选框、菜单与下拉框在实际绘制处记录语义文字和裁切，不能用临时脏矩形或图标名猜测。TooltipManager在既有600ms显示时刻重新检查当前标签，保留原开关／位置／焦点／取消生命周期，不增加DOM兼容。
+
+唯一正式Release构建退出0（tooltip-content-module-build.log）；实际--preferences-catalog-check退出0，覆盖真实原生绘制／Timer／窗口的重复与说明、图标、截断／放宽、局部重绘、嵌套／隐藏、延迟中改标签及菜单／下拉框记录，并沿用原开关多manager检查。相关正式--script-entry-check --hello-runtime-only退出0，实际中文英文提示离屏图已查看。来源1099文件及快照、架构665源码／291目标、Editor边界与diff通过。详见[模块记录](tooltip-content-migration-20261122.md)。完整文案及未知自绘锚点保留，不把保守保留提示当作已逐项实现；物理输入／多DPI／长期验收仍未进行。无新增测试目标／全量回归／版本／发布或用户数据清理，整体INCOMPLETE。
+
+
+## 2026-11-22 运行时主题选择模块
+
+完成14个实际legacy主题、实时预览／应用／取消、系统跟随与保留画布覆盖色、七项视觉默认值及持久化；保留默认深色原生像素材质。构建时执行实际theme.ts提取数据，原生适配不引入DOM或皮肤编辑器。显式--theme优先，包括显式默认路径；既有宠物气泡缓存随材质／文字颜色变化刷新。
+
+唯一正式Release最终构建成功（runtime-theme-catalog-build.log），最新实际主题检查、两种外部皮肤优先、相对argv启动和sprite-ui检查均退出0；14主题、五类损坏资源、FIFO与作品隔离覆盖见[模块记录](runtime-theme-selection-migration-20261122.md)。实际深色／浅色／粉色／薄荷／经典控件树离屏图已核对。来源1102／架构667源码291目标、Editor与diff通过。实机系统切换、多DPI和持续使用仍保留，整体INCOMPLETE；无全量回归／发布／版本或用户数据清理。
+
+
+## 2026-11-22 外观颜色恢复模块
+
+按实际PreferencesDialog.clearVisualOverrides／theme.resolveTheme接通棋盘格、像素网格、自定义网格三个恢复入口。复用当前主题数据、原生设置草稿和已有偏好存储，保留大小、非目标颜色、主题ID和系统跟随；支持实时预览、Cancel回滚及Apply后保留。
+
+唯一正式Release构建成功（theme-visual-restore-build.log），扩充后的实际--theme-preferences-check退出0，覆盖14主题的三个真实按钮与独立性／取消／应用／系统主题分支及作品隔离。来源1102文件及证据快照通过。详见[模块记录](theme-visual-restore-migration-20261122.md)。整体INCOMPLETE，无全量回归、布局／素材修改、版本／发布或用户数据清理。
+
+
+## 2026-11-22 新建工程尺寸预设模块
+
+按实际file-preferences与PreferencesDialog／NewDocumentDialog完成尺寸预设完整链路：动态新增64×64、宽高编辑、删除与最少一项，1..16384规范化／舍入／顺序去重、CancelApply和既有原子偏好保存重载；新建窗口使用已接受列表，保持命名预设、色彩模式／录制与晚到剪贴板保护。任意长列表复用分段按钮与原生滚动条，默认六项布局不变，所有条目可达。
+
+最终唯一正式Release构建成功（document-size-presets-caption-build.log）；最新实际尺寸模块与全设置页检查退出0，相关原有新建窗口检查及偏好核心通过。三组真实legacy解析结果核对，实际设置／新建窗口离屏图已查看。来源1102文件／快照、架构667源码291目标、Editor及diff通过，构建与夹具修正证据见[模块记录](document-size-presets-migration-20261122.md)。无全量回归、版本／发布或用户数据清理；物理输入／多DPI／持续使用验收保留，整体INCOMPLETE。
+
+
+## 2026-11-22 查看相对明暗作用范围模块
+
+按实际useAppPreferences／styles.css／App及设置逻辑接通canvas/app作用范围、预览继承与草稿／CancelApply／存储。整体模式使用现有Skia/Display脏区合成之后的sRGB灰度矩阵，保持现有图层混合、alpha、缓存和画布线性光明暗算法；不扫描或修改作品，不引入浏览器。MIT依赖只读，构建生成适配，正常停用／无脏区不增加合成层。
+
+唯一正式Release最终构建成功（app-luminance-before-swap-build.log）；最新实际范围检查默认／显式外部皮肤均退出0，实际主题／设置页检查及偏好核心通过。旧版Edge实际CSS54／182／18对照与最终混合像素检查通过，原生交换前UI图像已查看；首次交换后读到透明缓冲的诊断修正见[模块记录](app-luminance-scope-migration-20261122.md)。来源1103文件及快照、架构668源码291目标、Editor/diff通过。无全量回归／新测试目标／版本／发布或用户数据清理；物理多DPI／驱动和持续使用验收保留，整体INCOMPLETE。
+
+
+## 2026-11-22 标准工具栏拖动换边模块
+
+按实际EditorToolRail／useAppWorkspaceLayout／workspace-layout-preferences接通标准手柄、4物理像素阈值、最近边缘预览及松开换边，复用既有菜单／setToolRailSide、全工具组、双轴滚动和命名工作区。原move图案与swatch-edge指针直接复用，预览使用一张不命中的缓存UILayer。点击不换边，失捕获／失焦／隐藏／停用清理，失败保存保留方向；不恢复已取消的内容／分组编辑器。
+
+最终唯一正式Release构建成功（tool-rail-drag-final-build.log），最新实际named-workspace/rail与设置页检查退出0，五组实际legacy目标函数对照通过，实际原生合成拖动图像已查看。检查发现既有面板重排加手工补偿使画布平移两次，改为补足剩余位移，四边菜单／拖动／工作区中心保持断言不变；Windows非UTF8错误回退及失败证据见[模块记录](tool-rail-drag-migration-20261122.md)。来源1104文件／快照、架构669源码291目标、Editor/diff通过。物理输入／多DPI／长期替换验收保留，整体INCOMPLETE；无新测试目标／全量回归／版本／发布或用户数据清理。
+
+
+## 2026-11-22 工具栏普通／大号图标模块
+
+按实际legacy映射／呈现函数生成29组原始大号图案与29个快捷键身份，复用既有精确SVG转换、Skin着色缓存和共享四边布局／滚动／分组。默认小号不变；大号44物理像素按钮／32像素原图，主栏显示快捷键，完整长绑定保留悬停解释；设置支持预览／取消／应用／存储和外部皮肤。
+
+唯一正式Release构建及偏好核心通过，实际图标模块默认／显式外部皮肤、named-workspace及完整设置页检查退出均0；29组Edge／原生最终32px alpha严格对照通过，普通／大号原生合成图已核对。来源1106文件／快照、架构670源码291目标、Editor/diff通过；内部复用许可与长快捷键裁切适配见[模块记录](tool-icon-size-migration-20261122.md)。无新测试目标／全量回归／版本／发布或用户数据清理；物理输入、多DPI和持续使用保留，整体INCOMPLETE。
+
+
+## 2026-11-22 导出倍率预设模块复核
+
+完整对照实际legacy预设编辑／持久化／导出消费，既有动态行、最少一项、顺序去重和默认倍率链路保留；补齐新增倍率按钮原plus素材与文字组合，复用新增尺寸的公共呈现。实际旧版三组解析oracle、唯一正式Release构建、--custom-export-scales-check及两尺寸完整设置页检查通过，包含150%真实PNG导出解码及SVG倍率／长列表；原生预设页离屏图已核对。来源1106／架构670源码291目标、Editor/diff通过。详见[模块复核记录](export-scale-presets-review-20261122.md)。无新测试目标／全量回归／版本／发布或用户数据清理，整体INCOMPLETE。
+
+
+## 2026-11-22 恢复初始设置模块
+
+接通原灰显reset.resetAll及原生确认，按实际legacy代码保留最近工程／图库置顶／工作区布局／扩展存储，65项确切软件配置归档原字节备份，失败逆序回滚；不扫描删除用户目录。重载默认偏好／预设／主题和公共显示策略并重建Cancel基线，作品、历史、工程像素格式不变。复用共享PixelDialog确认，原笔刷删除文字／选择语义保留。
+
+唯一正式Release最终构建及实际reset-preferences／preferences-catalog检查通过，真实文件锁回滚、全部备份／保留文件检查和中文确认窗口离屏图已核对；实际旧版存储函数对照通过。完整brush-library-panel回归在共享删除确认通过后，后续临时图像笔刷Escape断言失败，明确保留而不宣称该项通过。来源1106／架构670源码291目标、Editor/diff通过；证据及取消行为后续核对入口见[模块记录](reset-settings-migration-20261122.md)。无新测试目标／全量回归／版本／发布或用户数据删除，整体INCOMPLETE。
+
+
+## 2026-11-22 图案笔刷取消与退出模块
+
+闭环上轮完整笔刷回归失败：实际legacy在捕获阶段回滚画布交互后，App才退出图案；原生提前清图案并返回漏掉笔画回滚，桶填充分支又阻断退出。复用现有cancelStroke／endSelectionGesture及图案配置恢复，按铅笔／桶／临时捕获限定作用范围，保留其他工具的暂存图案。
+
+唯一正式Release构建及最新完整brush-library-panel、canvas-resize（含完整临时捕获）实际检查退出均0；旧版两文件10项通过。原失败断言保留，并补整图／历史／捕获／迟到释放／桶模式与非活动图案检查。来源1106／架构670源码291目标、Editor/diff通过，详见[模块记录](pattern-brush-escape-migration-20261122.md)。上轮重置模块的关联失败已闭环，历史记录保留；无新测试目标／全量回归／界面改版／发布或用户数据清理，整体INCOMPLETE。
+
+
+## 2026-11-22 首选项搜索模块
+
+接通固定侧栏原生搜索框，按实际legacy只淡化、不隐藏／禁用／重排或自动跳页；实际源码生成14类导航、87份字段文案与83个属性别名，支持当前中文界面、Unicode大小写／空白、选项和提示词匹配，查询不进偏好。复用原控件／像素皮肤与Skia分组合成，并以UI/laf透明父背景恢复解决局部重绘alpha累积。
+
+唯一正式Release最终构建及最新preferences-catalog／reset-preferences实际检查退出均0，包含两窗口尺寸、查询／分类／Cancel／重开／作品隔离、逐像素0.58alpha及整窗／局部重绘严格一致；最终中文原生离屏图已核对。来源1108／架构671源码291目标、Editor/diff通过。VerifyGlobs含&路径失败、窄夹具空图及透明背景适配记录见[模块记录](preference-search-migration-20261122.md)。无新测试目标／全量回归／图标／版本／发布或用户数据清理；多语言、实机IME／多DPI和长期替换验收保留，整体INCOMPLETE。
+
+
+## 2026-11-22 整数界面缩放模块
+
+按NX-002固定Fusion10px、默认2×和整数整体倍率，接通现有100%／200%设置、实时预览／Cancel／Apply及配置重载；分数选项不可用，旧分数索引回退默认。复用公共绘制／输入／布局及主题生命周期；画布与预览保留原固定2物理像素zoom单位，view-v1与公开缩放含义不变。记录全部工程文档锚点后重排并求解新原点，处理旋转支点半像素变化。
+
+唯一正式Release最终构建、偏好核心及最新实际interface-scale默认／显式外部皮肤、preferences-catalog、reset-preferences、view-rotation检查退出均0。1×／2×实际合成图已核对；首次中心保持失败、取整误差边界与覆盖细节见[模块记录](interface-scale-migration-20261122.md)。来源1108／架构671源码291目标；最终静态复核另见验证记录。无新测试目标／全量回归／版本／发布或用户数据清理；实机多DPI／IME／硬件和整体替换验收保留，整体INCOMPLETE。
+
+
+## 2026-11-22 Windows Explorer工程缩略图模块
+
+原样复用实际legacy Rust COM提供器／锁定依赖／嵌入PNG与原工程ICO，作为唯一正式原生程序构建依赖；生成正式Release/moonsprite_thumbnail.dll和显式注册脚本。注册值沿NSIS Registry64/HKCU表，增加原值恢复日志／真实失败回滚和外部修改保护，不递归删除共享关联键，不自动切换当前系统关联。
+
+4项实际Rust原测试、正式程序／既有project-save-tests构建及实际最终DLL COM／原生保存预览／尺寸／精确半透明／错误边界检查通过。PowerShell7和Windows PowerShell5.1的真实隔离Registry64注册／回退及权限失败回滚通过，原图标和源码字节复用已核对，实际DLL位图已查看。证据与编码问题修正见[完整模块记录](shell-thumbnail-provider-migration-20261122.md)。实际Explorer安装／缓存／多进程和最终替换验收保留，整体INCOMPLETE；无新应用入口／新测试可执行目标／全量回归／版本／打包发布／用户数据清理。
+
+
+## 2026-11-22 原生桌面工程／扩展文件关联模块
+
+按实际tauri.conf只承接.moonsprite／.msext两种注册格式，接通19项Registry64默认／OpenWith／应用表、两种原图标和直接引号启动命令，定位唯一正式exe；原生启动／单实例／工程及扩展确认入口复用。与缩略图共用既有精确值日志、失败回滚及外部修改保护，保留版本1缩略图日志兼容，不自动注册当前系统，也不改UserChoice。
+
+唯一正式Release及既有native-document-launch-tests构建和真实IPC检查通过。PowerShell7／5.1的实际隔离Registry64、系统CommandLineToArgvW、两种注册顺序×两种卸载顺序及真实权限失败回滚通过，原缩略图注册回归通过；正式脚本与两种原ICO字节一致。详见[完整模块记录](file-association-migration-20261122.md)。实际系统默认选择／Explorer双击和安装缓存、多进程、DPI、持续验收保留，整体INCOMPLETE；无新增应用／测试可执行目标、版本、全量回归、发布或用户数据清理。
+
+
+## 2026-11-22 首次启动与二次实例文件投递模块
+
+按实际useAppDocumentIO分开首次启动和二次实例：首次全部扩展包确认优先，再沿原批次打开文档，绕过自定义拖放／去重；二次实例保留共享路由。复用原Win32队列与物理文档消息，标记绑定单一消息并恢复原属性，模态／脚本保存／笔画／捕获期间延后且不消耗缓存。保留既有重复确认。
+
+唯一正式Release最终构建、最新投递专项／完整timeline-gif-drop／canvas-resize及原IPC检查退出均0；实际legacy文件契约14项通过、实际启动回调调用序列已执行。过程中处理空浮动提交的提前栈分配、诊断夹具栈布局，并按实际legacy纠正旧备份可覆盖路径断言，详见[完整模块记录](native-document-delivery-migration-20261122.md)。不增加程序栈、不改浮动算法／备份生产语义、不删除失败断言。来源覆盖保持1116文件；实际关联安装／Explorer／硬件／DPI和长期替换验收仍保留，整体INCOMPLETE。
+
+
+## 2026-11-22 会话结束标记模块
+
+按实际platform_recovery及approve_close接通普通主实例启动false、完整关闭确认后true；JSON字段与Unix纳秒保留，复用现有原子文件写入和Native独立目录。启动写失败非致命，最终clean写失败阻止退出并走共享错误／重试；普通诊断、二次实例与异常析构不标记，不修改恢复发现或复制旧数据。
+
+唯一正式Release构建及实际multi-document完整诊断退出0，包含真实文件锁退出失败／取消／所有标签结束／错误重试。实际独立数据目录主实例启动、受控终止保留dirty、重启、真实WM_CLOSE及启动写失败仍进入UI均通过。详见[模块记录](session-marker-migration-20261122.md)。无全量回归／新测试可执行目标／用户数据清理／发布，整体INCOMPLETE。另定位到实际app-window-state.ts持久化来源，后续按独立模块核对。
+
+
+## 2026-11-22 主窗口状态与命名工作区模块
+
+按实际app-window／app-window-state／workspace-layout-preferences接通物理外位置＋客户区尺寸、220ms去抖、退出保存、最大化保留普通几何、80×48工作区可见性及离屏居中；保留既有原生默认／最小值和独立Native数据目录，写失败非致命。命名工作区v4加入可选窗口记录、保留v1/v2/v3读取及默认null；沿原工作区队列自动保存，不改变画作或整体界面倍率。
+
+唯一正式Release最终构建、实际窗口专项与完整named-workspace检查退出0，实际独立profile主实例移动缩放／最大化重启／离屏／非法值／关闭补保存和真实锁文件写失败正常退出通过；旧版两文件15项通过。旧兼容夹具截取和默认客户区／活动工作区覆盖的诊断修正见[模块记录](window-state-migration-20261122.md)，原断言保留。无全量回归／新测试目标／新preview／版本发布／用户数据清理；多显示器／混合DPI／长期替换验收保留，整体INCOMPLETE。
+
+
+## 2026-11-22 组件库完整模块接入
+
+以实际ComponentLibrary的40条目录、六分类、原始/本地化子串搜索、保留隐藏选中及全部预览回调接通原生组件库；35组普通/大号工具、30组指针、17项分组混合模式及原笔刷/瓦片/色板/压力夹具直接提取原来源。共用生产动态曲线、颜色弹窗/五取色器、精确素材轮廓与命中；空槽/透明色分开、只读示例保持原回调，几何加入原有重置清单66项。原生统一密度/分类下拉及窄布局适配见[模块记录](component-library-migration-20261122.md)。
+
+唯一正式Release最终构建退出0；独立profile的实际1×/2×组件库专项均退出0，覆盖40预览、压力oracle、联动/真实颜色弹窗、逐像素轮廓alpha命中及作品历史隔离。实际help/tool-dynamics/preferences-catalog/reset-preferences和既有偏好核心检查通过；最终真实合成图已查看。修复外扩透明背景残片、颜色弹窗普通子控件所有权和原混合模式遗漏；初轮CRLF倍率夹具回退默认不计双倍率证据，LF纠正后重新通过。来源1125文件/快照、架构678源码/291目标、Editor及diff检查通过，strict整体INCOMPLETE。未做无关全量测试、发布、版本修改或用户数据清理；物理输入/IME/多语言/多DPI和长期替换验收保留。
+
+
+## 2026-11-22 主菜单与扩展顶层入口收拢
+
+对照实际AppMenuBar/extension-contributions和宠物声明，移除原型禁用宠物占位，保留原适配器提供的唯一真实动态宠物菜单。公共可达性补齐首页组件库及从文件导入精灵表，当前工程/选区来源仍禁用；组件库按帮助/技巧保留非取消事务路径。原组件库专项绕过菜单available的问题由实际validateItem/Click检查替代，新增首页真实文件菜单Cancel边界核对。没有另造贡献系统、包格式、图标或数据存储。
+
+唯一正式Release最终构建退出0；实际组件库/extension-menus/完整pet-module三组检查均退出0，涵盖首页和工程菜单状态、原40预览与作品隔离、贡献排序/动态状态/过期代次/启停/移除，以及真实宠物唯一顶层菜单/渲染/管理创建/停用清理。实际旧版AppMenuBar四项测试通过。来源1125文件/快照、架构678源码/291目标、Editor和diff通过，strict整体仍INCOMPLETE。无新增像素绘制或新图像验收、无全量测试/版本/打包发布/用户数据清理。详见[菜单入口模块](top-menu-integration-migration-20261122.md)。
+
+
+## 2026-11-22 界面动画模块（进行中，未完成）
+
+已从实际CSS和既有KeyDisplay提取共用时长/曲线/反向缩短，接入共享按钮/菜单/输入外框/开关材质、快捷指令栏首批过渡、横幅逐项淡入淡出与悬浮信息、按键显示Off分支。全局四档设置仍不可用；栏目/停靠、整组弹窗/菜单/内容入场、若干控件动画及主题切换/Off完整生命周期继续迁移，完整清单见[动画模块](ui-motion-migration-20261122.md)，不得按已完成模块统计。
+
+正式Release与既有key-display核心构建/执行通过；actual home-banner/quick-command/key-display/preferences-catalog均退出0。后续限定横幅绘制采样的最终正式构建和最新home-banner检查退出0，已看起始/中间/结束生产离屏帧，验证原CSS叠加alpha与端点/快速反向。来源1127/快照、架构680源码291目标、Editor/diff通过，strict整体INCOMPLETE。没有全量回归、新测试目标、版本/发布或用户数据清理。下一轮继续同一动画模块，不转去另一个细节模块。
+
+
+### 界面动画模块继续：组透明度与生命周期（2026-11-22，仍未完成）
+
+同一动画模块补齐真实Window/原生菜单与提示的整组UI图层入场，以及原Editor兄弟弹窗的modalControl归属；复用既有MIT UILayer/Display/Window/Widget并由CMake生成有锚点保护的适配，依赖源码只读。主题/策略切换同步清理，修复快速三状态重定向权重不守恒；快捷指令栏改为有界的自身UI组缓存，一次施加父透明度，保留actions退出动画与禁用命中、四边位移和最终几何。没有整屏截图或作品缓存。
+
+独立profile1×/2×实际quick-command专项均退出0，含真实Window/尺寸兄弟弹窗、子控件渲染目标、清理/取消/作品隔离、父alpha51、三状态实际Skia像素、Full收起/展开与原快捷指令完整断言。初轮1×旧夹具把y581目标发往底部567的视口外，按真实滚动滚入两行后原断言通过；未改产品拖动逻辑。home-banner/preferences-catalog/theme-preferences及既有key-display核心通过。误用不存在主题参数启动的自建普通实例已正常关闭，该次不计通过，正确参数已重跑。来源1128/快照、架构681源码/291目标与Editor边界通过；最终正式产物/静态检查结果见动画专项。全局四档设置和其余布局/内容/控件消费者继续同一模块，尚不计完成；无版本/发布/用户数据清理。
+
+
+### 界面动画继续：文档停靠预览与布局（仍未完成）
+
+四方向停靠预览已按实际旧版固定外部footprint、内层grid预留与独立覆盖层缩放接通，统一发布供绘制/命中/滚动条读取，复用主题色和原中心补偿；默认/关闭/主题/离开及取消保持作品隔离。正式Release构建与1×/2×实际document-panes-only、quick-command均退出0，原分屏/取色/平移/分隔条/浮动归还全套断言保留。旧夹具的1×画布倍率及2×中心被快捷栏遮挡修正、生产绘制图范围见[动画记录](ui-motion-migration-20261122.md)。工作区/栏目几何过渡已接通既有Layout/Model及普通refresh布局边界，固定UI帧采样并保留缩放/拖动直达；Off/Subtle投影后移除专用状态。最新唯一正式Release构建成功，1×/2×实际quick-command与document-panes-only全部退出0（ui-motion-workspace-validation.json），含默认时间轴开关起点/精确终点、中心补偿、Off/Timer及作品历史隔离。自定义组/浮动组合、其余整组内容/控件及全局四档设置继续本模块，不计完成。
+
+
+### 界面动画继续：命名内容组、栏目与透明重绘（仍未完成）
+
+复用原EmbeddedEntranceLayer/UILayer承接多个命名UI组，独立策略清理不覆盖工作区或模态回调；按实际TabletInputSettings接通试笔/遥测/Clear，不向普通首选项分类擅加动画。栏目沿既有groupOf/widgetColumn、背景/时间轴缓存与焦点顺序整组绘制，保留精确遮挡空洞。MIT Widget生成适配只调整活动组的可绘制区域和原父/兄弟目标路由，透明控件先清旧像素；无屏幕缓存、作品缓存或依赖源码写入。活动浮动拖动直取原布局模型、移动自身UI目标并沿既有重绘回退，结束立即发布最终几何，普通快路径保留。
+
+唯一正式Release最终构建成功（ui-motion-group-replay-final-build.log）；1×/2×实际quick-command与document-panes-only全部退出0（ui-motion-group-replay-validation.json），含交换前fractional alpha实际像素、完整背景/子控件归属、真实浮动拖动/结束、Off/主题与作品隔离。隐藏旧角色控件夹具及Rect比较编译修正见[模块证据](ui-motion-migration-20261122.md)。工作区/停靠栈祖先的嵌套组、其余真实settings-section-body、首页/状态、控件和四档设置仍继续本模块，不计完成；没有全量回归、新测试目标、版本、发布或用户数据清理。
+
+
+### 界面动画继续：真实父子合成与原生失效通知（仍未完成）
+
+CompositionPlane按实际CSS父子组分层合成，规范绘制保留原始目标、Display只合成根层；父先结束不烘焙未完成子层，关闭同步取消后代。实际组件库设置body接通Window父级及原View滚动bounds刷新/活动区域重绘回退。保留背景后旧原生失效通知扣除了子区域，导致子目标为空；已仅对活动组保留原始通知区域，普通快路径不变。
+
+最终唯一正式Release构建成功（ui-motion-nested-invalidation-build.log）；1×/2×实际quick-command退出均0（ui-motion-nested-invalidation-validation.json），含最终两层alpha像素、父先完成与关闭清理；最新同倍率组件库40预览与document-panes-only四项退出均0（ui-motion-nested-consumers-validation.json）。原夹具布局及子源空白失败证据见[动画记录](ui-motion-migration-20261122.md)。工作区/停靠栈祖先、其余内容/控件及四档设置仍待本模块完成，全局设置仍禁用；无全量回归/新目标/版本/发布或用户数据清理。
+
+
+### 界面动画继续：固定停靠栈、实际内容组与首次呈现（仍未完成）
+
+按实际renderDock接通左/右/底部透明stack父组，浮动组和原焦点语义保留。循环节范围/播放、既有精灵表布局/来源body使用原控件身份，名称/标题/页脚/预览等原内容归属保留；自绘标签/范围预览复用Graphics精确clip/矩阵及原始目标，不改布局/输入/导出。原生首次布局绘制会耗尽过早启动的入场时长，现改为首次合成启动原时长/曲线，首次呈现前不提前完成。
+
+最终唯一正式Release构建成功（ui-motion-first-frame-build.log）；最新1×/2×实际quick-command退出均0（ui-motion-first-frame-validation.json），包括原嵌套像素、栈归属、栏目混合/浮动/Off、循环节/精灵表真实body/预览/Cancel及作品隔离。最新同倍率document-panes-only和40预览组件库四项退出均0（ui-motion-stacks-regression-validation.json）。完整类型编译和观察时机失败、CSS宿主不随子重挂及首帧时序证据见[动画记录](ui-motion-migration-20261122.md)。工作区根层、其余内容/控件和四档设置仍待完成，模块/整体INCOMPLETE；无全量回归/新目标/发布/版本或用户数据清理。
+
+
+### 界面动画继续：工作区根层与目标尺寸（仍未完成）
+
+按实际EditorWorkspaceShell接通原生根层，保持App菜单/工程标签/状态与浮动文档/栏目/模态独立归属。固定stack和栏目形成真实三层树；Editor原绘制按精确clip分流，既有缓存/布局/输入语义保留，父源栏目区域透明清除避免重复不透明背景。默认直绘与显式离屏保留。活动源按Display真实目标尺寸更新，专注模式使用原完整视口且不保留隐藏浮动文档孔洞。
+
+最终唯一正式Release构建成功（ui-motion-workspace-root-resize-build.log）；最新1×/2×实际quick-command/document-panes-only/40预览component-library-only六项退出均0（ui-motion-workspace-root-final-validation.json），含完整存活祖先alpha、精确canvas/menu/tab归属、浮动根层、专注clip/源尺寸、原嵌套/Timer/Off/Cancel/拖动/作品隔离。来源1128文件/快照通过；组合/DPI与本阶段具体边界见[动画记录](ui-motion-migration-20261122.md)。画布pane/首页/状态、TabletAssist内容body、控件与四档偏好仍待同一模块完成，全局设置禁用，整体INCOMPLETE。无全量回归/新目标/依赖源码修改/版本/发布/用户数据清理。
+
+
+### 界面动画继续：触控辅助栏条件选区组与动态裁切（仍未完成）
+
+按实际TabletAssistBar承接摘要/模式/变换/重复方向按钮与提示/取消选区整组，标题/笔刷/修饰键/视图/页脚保留原归属。沿原绘制/视口与动作接线，子owner继承实际栏目组；父层完成后保留逻辑宿主遮挡，最深的完全遮挡空区域不回退，最终合成前更新当前clip。初始零尺寸不消耗挂载，Off/隐藏清token而主题不重播。合成实现放在现有editor_tablet.cpp，公共头不再牵入合成器。
+
+最终唯一正式Release构建成功（ui-motion-tablet-occlusion-build.log）；最新1×/2×tablet-assist/quick-command/document-panes-only/40预览component-library-only八项全部退出0（ui-motion-tablet-occlusion-validation.json），含实际首选项完全遮挡/Cancel/原位置及作品隔离、源绘制/祖先/Off，以及原长按微调/历史/触控和共享嵌套/分屏检查。正常来源1128文件/快照与diff单独复核，strict保持INCOMPLETE；构建依赖调整、工具重连后的原进程成功状态及验收边界见[动画记录](ui-motion-migration-20261122.md)。画布pane/首页/状态、剩余控件与四档设置继续同一模块，未开放全局入口，无全量回归/新测试目标/版本发布或数据清理。
+
+
+### 界面动画继续：分屏/浮动画布容器（仍未完成）
+
+按实际EditorCanvasHost/FloatingDocumentWindow只给document-pane-canvas接线，普通标签舞台保留；真实祖先节点路径控制挂载、几何/比例更新不重播、dock-preview排除普通入场。固定pane继承workspace，浮动画布为portal根层；现有controls/滚动条/交角同源，header/divider排除，原CanvasRenderer/活动session交换/缓存/取色/事务保持。原clipColumn直接抽取共享减法并保留全减法oracle，活动淡入栏目保留画布underlay；关闭清命名属性/策略/过期弱注册。
+
+唯一正式Release最终构建成功（ui-motion-pane-canvas-final-build.log）；1×/2×实际document-panes-only及quick-command（原遮挡oracle）/tablet-assist/40预览component-library-only八项退出均0（ui-motion-pane-canvas-validation.json、ui-motion-pane-canvas-regression.json）。来源1129文件/快照、diff通过；初次遗漏诊断include和精确运行边界见[动画记录](ui-motion-migration-20261122.md)。未宣称各pane分数alpha截图/全部拓扑/混合DPI已验收，首页/状态/控件/四档偏好继续同一模块，全局设置仍禁用。无全量回归/新测试目标/版本发布或数据清理。
+
+
+### 界面动画继续：状态消息与首页实际选择器复核（仍未完成）
+
+按真实EditorStatusBar消息key接通normal/ease-out整组opacity与3px上移，复用Property/Value/Timer/Skia saveLayer；相同消息不重播、变化重新入场、主题完成/Off直达，只失效原状态带。首页/文档底栏沿用现有布局/文字/交互。实际HomeWorkspace使用aseprite-home/start-screen-state，没有CSS home-workspace/home-section/gallery-state消费者；运行验收前撤掉错误试接的首页根层，不把未用CSS制造成额外功能。真实新闻卡片仍待接。
+
+唯一正式Release最终构建成功（ui-motion-status-content-build.log）；1×/2×actual quick-command/home-banner/home-sections六项退出均0（ui-motion-status-content-validation.json、ui-motion-status-home-regression.json），含限定内容绘制alpha、同/异key、Theme/Off及作品隔离，原完整专项保留。来源1130文件/快照及diff检查、首次诊断类型编译修正和像素位移验收边界见[动画记录](ui-motion-migration-20261122.md)。新闻卡片/剩余控件/四档偏好继续同一模块，全局设置禁用；无全量回归/新测试目标/版本发布或数据清理。
+
+
+### 界面动画继续：首页真实新闻卡片（仍未完成）
+
+按实际start-screen-news-item接通原生卡片整组Normal/ease-out淡入和3px上移，原控件背景/文字/摘要、版本/点击/滚动/短高容器保留。复用Embedded临时UI源/原Display位置，嵌套flatten支持现有子图层位置；默认Panel/零位移消费者不变。视口/模态/窗口裁切、隐藏/主题/Off清理复用，不修改widget布局/命中、公共首页头或作品。
+
+唯一正式Release构建成功（ui-motion-news-content-build.log）；1×/2×actual home-announcements及quick-command/document-panes-only/home-banner八项退出均0（ui-motion-news-content-validation.json、ui-motion-news-regression.json）。新闻实际交换前Display中间帧验证透明度/位移源混合、初始3px/原始源/主题清理和原三张历史日志链路；共享原有回归保留。来源1130文件/快照、diff通过；位移嵌套/多DPI硬件边界见[动画记录](ui-motion-migration-20261122.md)。剩余控件/四档偏好/组合验收继续同一未完成模块，全局设置禁用，无全量回归/新测试目标/版本发布或用户数据清理。
+
+
+### 界面动画继续：独立开关滑块（仍未完成）
+
+按真实PreferenceToggle CSS拆开即时轨道、Normal线性滑块位置与Fast颜色，复用共享反向缩短Value及原受控输入。保留用户批准的18×9原生素材/5×5滑块/9px行程，原位图裁分与同排现有轨道像素复用，四态最终像素不变；禁用透明度对整组合成一次。Off/显式离屏保留完整原素材，非18×9外部皮肤保留原材质且不计独立动画完成，无新图标/布局重设计。
+
+唯一正式Release最终构建成功（ui-motion-switch-thumb-final-build.log）；最新1×/2×actual switch/40预览component-library-only/preferences-catalog/quick-command八项退出均0（ui-motion-switch-thumb-final-validation.json）。含四态生产painter逐像素、实际中间单滑块/两端轨道、反向/最终位置、禁用alpha与主题清理；原静态/输入断言明确Off保留。来源1131文件/快照、diff通过；限定目标而非整窗截图、外皮/DPI验收边界见[动画记录](ui-motion-migration-20261122.md)。文字/颜色/按下/压力/标签与四档设置继续同一模块，整体INCOMPLETE，全局入口禁用，无全量回归/新测试目标/版本发布或数据清理。
+
+
+### 界面动画继续：共用内容颜色与图标按下反馈（仍未完成）
+
+按实际button全局规则接通Fast线性预乘RGBA/内容透明度和通用原glyph1px按下位移，原框体/布局/命中/文字/tooltip即时更新；排除分支和高对比作品色卡语义保留。不普遍移动普通caption；实际首页标签指示条left/right固定8px，不创造跨标签滑动。压力实时SensorRange仍待迁移，不能以静态曲线代替。
+
+生产Release构建成功（ui-motion-control-content-build.log）；首次1×旧Window Timer观察失败，2×及其余六项消费者通过。只将同样观察接到真实最终合成回调并保留原断言/误差后，正式Release构建成功（ui-motion-control-observation-build.log），最新1×/2×quick-command退出均0（ui-motion-control-observation-validation.json）；相同生产代码下组件库40预览/preferences-catalog/switch六项均通过（ui-motion-control-content-validation.json），未重复无关检查。来源1132文件/快照、diff通过；采样边界和剩余特殊消费者见[动画记录](ui-motion-migration-20261122.md)。同一模块/整体INCOMPLETE，全局设置禁用，无全量回归/新目标/版本发布或数据清理。
+
+
+界面动画第十四阶段：既有动态窗口接入真实双端范围和独立遥测条，保留原数值/草稿/曲线与绘画算法；最近/等距交替/拖动/Shift/速度10步长、Fast实时宽度/marker/opacity、160ms速度归零/up/blur/文档身份清理已具实际定向证据。正式Release最终构建成功；1×/2×实际tool-dynamics-only与quick-command-check四项退出0，已查看两倍率最终Display窗口图。来源1133覆盖通过；原始指针身份/合并采样/OS取消、主题角色及重叠端点层级仍明确保留，不把阶段通过解释为完整遥测或动画模块完成。详见[同一模块记录](ui-motion-migration-20261122.md)第十四阶段；全局设置继续禁用，整体INCOMPLETE。
+
+界面动画同一第十四阶段继续：已用既有Windows输入桥补真实pointerId/采样历史/源时间/取消离窗与双队列弱生命周期，避免LAF副本覆写；端点重叠优先和min/max键盘顺序、真实主题accentSoft/onAccent已接通。正式Release最终构建成功；双倍率动态专项及主题/快捷栏通过。设备回归定位旧hand测试点被浮动preview遮挡，夹具暂隐/恢复preview后完整设备/触控回归通过，生产命中及原断言保留。来源1134覆盖通过；硬件/驱动、四档设置和剩余消费者/统一验收仍未完成，详见同一模块记录，不标全模块完成。
+
+界面动画第十五阶段源码已接四档原生存储/legacy布尔兼容/实际预览取消应用重启策略与其余共用材质及明确动作内容反馈，来源1134/快照及diff静态通过。正式构建仍在进行：build/ui-motion-preferences-consumers-mp2-build.log、exec session56195；尚未进行新代码运行验收，不按旧测试宣布通过。相同正式目标保留缓存，以本次CL=/MP2编译；已知中途门禁/直接头依赖与受控停建原因、下一步检查见同一动画模块第十五阶段，不新开模块或认定模块完成。
+
+
+界面动画第十五阶段后续实际复核：正式 Release 已成功构建，现有偏好核心、Full1×/Off2×启动及预览/取消/应用/重开均通过，四档设置已启用。Full关闭栈溢出按真实调试栈改为已发布父平面身份查询，避免属性表析构重入，实际关闭通过。快捷栏缓存保留真实Display后原材质过渡断言通过；组件库复用实际双端范围和固定遥测。文档标签按文档身份持有过渡，图层行Timer失效实际父级区域，相关双倍率检查通过；仅非溢出滚动夹具尺寸修正后双倍率通过，生产滚动不变。组件库最终静态截图显式结束样式，双倍率40预览通过，已查看压力页窗口背景/标题/侧栏正常；下半部滚动截图继续复核。最新生产/诊断日志及保留失败原因见[同一动画模块](ui-motion-migration-20261122.md)第十五阶段后续复核。消费者/组合及全软件替换验收仍未完成，整体保持 INCOMPLETE，不依据源码来源覆盖或局部测试计算完成百分比。
+
+
+同一界面动画模块本轮补齐首页实际start-action图标/文字共同反馈，以及原版五连击Logo旋转彩蛋（850ms间隔、2秒播放、760ms循环、Off仍允许主动触发）。复用原Logo像素与原生按钮；最终图发现并修复原透明角Src覆盖背景问题，使用显式SrcOver且只重绘Logo局部。唯一正式Release构建成功，home-sections/Logo与quick-command各1×/2×四项全部exit0，包含真实Manager点击与透明角实际Display像素检查；已查看最终旋转合成图。组件库下半部滚动范围/曲线/抖动图也已复核无重叠。来源1134/快照及diff通过，strict仍exit1。所有本轮构建/验收已终止成功，动画特殊消费者及组合验收、整体替换验收继续，模块及软件迁移仍INCOMPLETE。
+
+
+同一动画模块补接原8帧640ms进度素材：保存、异步导入、恢复预览、真实回档及组件库均复用。修复组件库重挂载残留滚动的空白短页，64/100完成态图已核对。最终正式Release、组件库双倍率、回档/四档偏好/native-save2×通过；恢复与large-image-io先前同实现检查通过。保存验收暴露的是原大测试函数栈槽过多，仅将重开Document转堆所有权后保留全部断言通过，详见动画专项。历史行Fast消费者已接入，当前session99608正式构建中、未验收；gallery独立加载旋转及其它组合验收继续，整体INCOMPLETE。
+
+
+同一动画模块最新：历史行按旧版position:label身份接入独立Fast材质/文字过渡，双倍率history-panel原历史/过滤/局部重绘及新增状态清理检查通过。首页gallery/folder实际加载接入原refresh素材800ms/steps8旋转，Off/完成清理保留，最终正式Release成功；home-sections/quick-command双倍率四项通过。来源1137项覆盖与diff通过，strict仍按剩余缺口失败。不存在本轮未结束构建；特殊角色与组合验收继续，模块及整体INCOMPLETE。
+
+
+同一动画模块最新收拢：近期卡片操作区透明，仅原glyph按实际固定/hover/危险色Fast过渡；禁用透明度即时应用，回收行清前一身份的状态。新建标签及原生窗口/栏目头glyph补1px按下反馈，tab-close span保持不动。正式Release成功，home-sections/quick-command双倍率四项通过，来源1137与diff通过，strict保持失败。当前没有未结束构建；剩余已改为明确清单：打开/保存模拟进度条及完成态、外部非标准开关、定制停靠/生命周期组合、缺失精灵表输出控件与整软件替换验收。详细边界见动画模块文末，不以已完成glyph代替完整文件进度显示。
+
+
+同一动画模块完成文件进度显示接线与定向验收：实际打开/保存overlay同受CSS具体选择器覆盖，均900ms模拟轨迹8%→68%→92%，无伪真实百分比；保存worker结果即时接收，Complete由独立UI状态保留到总可见100ms且下一帧再隐藏，关闭/失败/后台不复活。实际旧服务13场景通过，原生组件库1×/2×、保存1×/2×、large-image-io2×通过；修正运行期关闭按钮在成功后残留，受影响保存双倍率再次通过，已查看最终真实Display完成帧。唯一正式Release成功，无live构建。来源1137/快照与diff通过，strict整体仍失败；后续继续外皮开关和定制停靠组合等动画模块剩余项，整体INCOMPLETE。
+
+
+动画同模块收拢验证：新增自定义改宽/快速重定向/主题策略/Off/浮动重停靠/父链与作品隔离组合，实际quick-command双倍率通过；未知尺寸外皮四态保留原整图像素/透明度、无猜测thumb且切回标准正常，实际switch双倍率通过。正式Release及来源1137/diff通过，strict保持整体缺口失败。任意外皮独立thumb没有宣称支持；下一实际迁移缺口为精灵表完整原生页面/输出字段，继续对照原Dialog与命令测试，整体未完成。
+
+
+精灵表页面迁移进展：完整布局／精灵／输出三页控件、独立名称／目录、拆分图层／循环段、默认关闭预览与输出后打开均已接入共享原生组件；按实际旧版补选中组展开、有效可见性和隔离层／祖先组剪贴规则。最终正式Release、核心sprite-sheet-tests、新建／导出双倍率及页面动画组合通过；实际2×三页最终合成帧已核对，默认exports目录可见。来源1137覆盖及快照、diff检查通过，strict仍因整体缺口失败，整体依旧INCOMPLETE。预览临时文档／80ms防抖／异步所有权、单文件冲突和导出worker仍明确待迁，不能以三页已可用替代整个模块完成。详细证据与夹具／截图采集修正见[sprite-sheet-pages-migration-20261122.md](sprite-sheet-pages-migration-20261122.md)。
+
+
+精灵表同模块最新：临时文档预览、80ms防抖、异步快照／代际取消、源文档隔离、视图／网格保留、恢复抑制与关闭恢复，以及后台生成／PNG输出、真实重名菜单、打开失败保留对话框均已接通；原生下拉框、数值草稿／算式／步进、提示及原export图标完成接线。正式Release、核心和五项实际流程通过，最终图标双倍率与2×完成帧通过。完整性审计直接执行旧版32770／262144宽1高样本成功，发现共享native32768画布准入仍不等价；因此精灵表与整体仍INCOMPLETE，继续同模块修复生成／PNG打开／工程重开的宽图边界，不切到别的模块，也不把已有oversize拒绝测试当成正确legacy行为。来源与详情见[sprite-sheet-pages-migration-20261122.md](sprite-sheet-pages-migration-20261122.md)。
+
+
+精灵表宽图阶段：直接旧版两轴六例支持32770/262144长条；已统一Document／图片／工程入口共享准入，在不提高64Mi像素预算及不改PSD/ASE格式上限的前提下覆盖精灵表界面262144边长。旧32770拒绝检查已改成功路径，并准备PNG／工程往返、边缘编辑及最大缩放合成像素验收。当前sole正式构建sprite-sheet-wide-admission-build.log（session59893）尚未结束，未做新程序验收；同模块与整体保持INCOMPLETE，更大自动布局范围没有当作已等价。详见精灵表模块记录最新节。
+
+
+精灵表2026-11-23最新复核：正式宽图与夹具构建已成功终止，核心四项与最终GUI四项（新建／打开各1×／2×）全部exit0；末端最大缩放0xffabcdef实际合成断言保留。先前记录“构建中／核心补丁未应用”已过时。初次zlib测试依赖失败已用既有zlibstatic链接解决；2×失败为previewPanelOpen_布局重新显示遮挡，夹具暂关flag／refresh并恢复后复验通过。真实legacy自动横排／竖排两帧262146／524288四例成功，揭示262144固定输入上限不能限制自动结果。原生共享准入和32位完整画布矩形仍需统一迁移，不能盲目扩大常量；具体坐标入口、实际证据与下一必要改动见精灵表模块最新节。模块及整体INCOMPLETE，无新业务源码／构建／发布／数据清理。
+
+
+精灵表自动布局最新：已实现double虚拟画布、可见源pixmap绘制且保留普通缓存路径，主／分窗滚动与旋转／触控／主题／预览状态同用宽坐标；共享准入由原64Mi像素预算决定，创建对话框／格式限额不变。真实旧版16908417×1样本的最大显示宽2164277376及90度末端像素／命中双倍率通过；524288PNG预览开启时导出／自动打开双倍率通过。WIC和SkCodec先后长边拒绝由现有Skia／libpng接口适配，实际PNG／工程双轴68组合通过，原核心／导入与10项GUI全部通过。最后错误所有权／读头一致性构建sprite-sheet-wide-png-ownership-build.log仍在进行，最新验收不能提前覆盖该源码；具体证据、失败记录、许可和资源边界见精灵表模块最新节。整体INCOMPLETE，未切换模块或发布／清理数据。
+
+
+2026-11-23本轮最终状态：sprite-sheet-wide-png-ownership-build.log唯一正式Release成功且所有构建／运行句柄已结束；最后ownership-core-validation68组合及ownership-ui-validation导出自动打开1×／2×全部exit0。更早final-lifecycle四项（新建最大zoom／90度与524288预览导出）以及10项受影响GUI、核心／网格与导入／resize检查均通过；最后仅所有权／文件头一致性变动，未重复无关检查。来源1137文件／快照与diff检查通过，strict继续因已登记整体缺口失败。本轮关闭已复现的自动布局262144准入、32位完整画布、WIC和SkCodec超长PNG阻断；保留64Mi像素预算与尚未证明的全范围／全PNG变体／整体替换边界，精灵表完整性核对与全软件迁移继续INCOMPLETE。无新模块、无发布／版本变更／提交生成物或用户数据清理。
+
+
+2026-11-23精灵表功能路径收口：对照真实旧Dialog/NumberInput/App/session/file-service补两处差异：固定像素宽高经过NumberInput max后再由dialog callback恢复源区min，524288源字段／步进／生成全部保持524288；带floating可从真实菜单打开，取消及80ms前关闭预览保留，实际预览／提交才通过既有事务提交一次。正式module-contract构建成功，新建1×2×／输出2×与核心切片+重复+空帧组合全部通过；真实legacy核心／页面10项、服务14相关项通过。完整功能—证据矩阵见精灵表记录最新节；本轮已登记功能路径迁移及定向验收收口，删除旧“内嵌预览／worker待接”等过时结论。资源预算／各格式／全软件组合与长期替换边界继续保留，整体INCOMPLETE；无live构建、无版本／发布／用户数据清理。
+
+
+2026-11-23精灵表导入模块收口：对照实际旧Dialog／Preview／核心／store补齐共享数值草稿、算式、步进、四布局下拉、焦点提交、浮动粘贴打开取消及提交时机；修复共享数值未变仍回调导致19px反算21px、底层主预览四按钮独立重绘覆盖模态、超宽边框位置与尺寸独立截断三处真实差异。复用既有源快照／异步task／结构事务、瓦片资源及主画布可见源重定位绘制，不另造算法。最终唯一正式Release构建成功，导入1×／2×及宽图新建精灵表2×全部exit0，524288×1源在256×时末端像素／黑框／白框精确通过并查看最终画面；普通预览栏与共享数值消费者已有定向通过。旧版17项及原生216拖动、96导入、80构建／40计划均通过。详细完整功能—证据矩阵见[sprite-sheet-import-module-migration-20261123.md](sprite-sheet-import-module-migration-20261123.md)。本模块已登记路径收口；固定资源预算、硬件／格式极限与全软件替换验收保留，整体INCOMPLETE。无live构建、无新版本／发布／用户数据清理。
+
+
+2026-11-23普通导出设置与提交链路本轮收口：共享四个数值字段迁入草稿／算式／步进和真实标签拖动，保留SVG乘数和帧范围限值；实际菜单打开／取消保留浮动粘贴，提交按旧exportActive边界提交一次；文件名直接复用既有sanitize stem，不将名称斜杠当路径丢弃前缀。单图及GIF／WebP改用既有BatchExportTask／DocumentSnapshot／原子writer与原生UI泵，保持调用顺序并可取消和重试，不另造编码器。补齐单静态图层实际输出追加图层名及冲突路径，复用现有planStaticLayerExport。最终唯一正式Release成功，12项适用运行检查（含真实窗口导出1×／2×、实际输出／取消、JPEG／WebP／图层／帧序列／直接切片及共享精灵表）、旧版25项与核心3项通过；已查看2×静态／动画合成图，来源1138／快照与diff通过，strict仍1。完整切片工具检查在Alt复制阶段失败、完整渐变IO检查在快捷键阶段失败，保留原断言及日志，不计作通过，下一轮按切片／共享命令完整模块继续。详细来源、过程失败及完整功能—证据表见[ordinary-export-module-migration-20261123.md](ordinary-export-module-migration-20261123.md)。整体INCOMPLETE，无live构建／发布／版本修改／用户数据清理。
+
+
+2026-11-23切片编辑完整模块收口：上轮Alt复制失败实际为悬浮预览栏覆盖夹具坐标，own=0／quick=0／栏目3及真实Display图已证明，生产命中未放宽；测试临时关闭／恢复预览栏，保留原全部创建／空点／Escape／复制／组移及历史断言。另纠正旧夹具写死crosshair与默认指针关闭的冲突。属性／自动切片全部字段接入共享草稿／表达式／步进、源限值／单位、焦点提交和标签拖动，原计划／预览／上限与单次metadata历史保留。对旧记录JSON读取差异继续接入既有legacyjson::number与JS ID trim，144个实际旧normalizeDocumentSlices生成的容器在manifest／editable／native-recovery往返全部通过。唯一正式Release、完整slice1×／2×、最终读者生产版slice2×、旧canvas-box4项及原模型检查通过，已查看2×主画布／属性／自动切片实际Display图；来源1139／快照与diff通过，strict仍1。详细功能—证据矩阵和可复现生成器见[slice-editing-module-migration-20261123.md](slice-editing-module-migration-20261123.md)。此前切片Alt失败和JSON转换缺口关闭；渐变快捷键综合失败下一模块继续，整体INCOMPLETE。无live构建／版本发布／用户数据清理。
+
+
+2026-11-23待提交渐变与保存／导出／关闭模块收口：当前键盘检查实际通过，旧“Shortcut silently discarded gradient”文本来自错误cwd下未覆盖的历史文件；新失败为指针中心被悬浮预览遮挡，测试现选择真实画布所属点并记录owned failure，未改命中／隐藏偏好。完整原有决策1×／2×各68窗通过后，补查脚本实际旧exportActive边界，修复runScriptExport先决策渐变、再提交浮动粘贴、再校验目标／快照的顺序；取消立即返回，非法目标不回滚已明确应用的渐变。最终唯一Release成功，扩展完整检查1×／2×各73实际决策及PNG／工程回读、历史、关闭、stale／重入／后台队列全部通过，两个共享脚本出口消费者2×通过；旧版相关8项通过。实际2×确认图已查看，来源1139／快照与diff通过，strict仍1。功能—证据及旧日志边界见[pending-gradient-io-module-migration-20261123.md](pending-gradient-io-module-migration-20261123.md)。上轮登记的两项综合检查阻断已分别关闭，整体仍INCOMPLETE，继续剩余迁移模块；无live构建／新版本发布／用户数据清理。
+
+
+2026-11-23图片序列导入模块收口：按实际ImageSequenceFields／NumberInput／序列service核对，时长复用既有ScriptNumberEntry／Label接通live数值、截断／限值、算式、步进及焦点提交，表达式Enter不提交导入选择；完整路径列表和repeat／remember改为原生checkbox，恢复传入受控状态，双轴滚动及viewport裁剪保留选择索引。视觉核对发现横向滚动条挤掉第二行，最小高度现按实际路径宽度／首屏行数／边框／滚动条计算，补旧CSS14%勾选背景，最终实际2×图确认两行完整。原分组／解码／后台加载／组装／失败／记忆／色板／资源预算方案继续复用。唯一正式Release成功，完整timeline-gif-drop1×／2×（含真实PNG动画／取消／分别打开及新增实际popup字段／长路径）通过，旧序列14项及原核心通过；来源1139／快照与diff通过，strict仍1。详细矩阵见[image-sequence-module-migration-20261123.md](image-sequence-module-migration-20261123.md)。整体INCOMPLETE，无live构建／版本发布／用户数据清理。
+
+
+2026-11-23缩时导出设置与参数链路模块收口：按实际旧TimelapseExportDialog／NumberInput／timelapse核心及document-file-service／project-metadata提交链路，三数值字段复用共享草稿／算式／步进／标签拖动，图片非live、视频live，算式Enter只提交字段；补图片倍率摘要与精确预设选中。最终追到旧service确认界面小数预估与实际输出取整有意分层，已撤掉中间小数编码覆盖：摘要用double，图片输出Math.round、视频输出使用normalize后的整数speed，不自行修正旧版可观察差异。原捕获刷新／路径冲突／唯一后台任务／原子writer／取消失败重试／源隔离继续复用。唯一正式final构建成功，核心两项、完整timeline-gif-drop1×／2×及旧Dialog3项／服务2相关项通过；已查看最终2×图片100.25%摘要和视频实际画面，来源1139／快照与diff通过，strict仍1。详细矩阵与中间修正见[timelapse-export-module-migration-20261123.md](timelapse-export-module-migration-20261123.md)。本模块已登记路径收口，长时录制／格式资源边界及整体替换验收保留，整体INCOMPLETE；无live构建／版本发布／用户数据清理。
+
+
+2026-11-23缩时录制设置与预览对话框模块收口：按实际旧TimelapseDialog／PreviewPlaybackControls／RangeField／CSS及设置清空命令，恢复共享Slider帧位置1/N与0/0、原480×270全棋盘与居中最近邻合成、完整模式／撤销／本地库携带说明及export原图标。继续原8帧LRU／异步代际取消／捕获队列和本地库，错误说明保留上一成功画面。真实预览进入导出时隐藏暂停，取消返回同一预览，成功输出关闭；未改变编码器／作品事务。初次双倍率检查虽通过，实际2×图暴露525逻辑高度标题／底部越界，复用已有MIT fit_bounds／limit_with_workarea及共享6px边距修正，不接受旧图。最终唯一正式Release成功，完整timeline-gif-drop1×／2× exit0（8.27／9.17s），保留实际PNG／JPEG／MP4／WebM、清空三选择／本地库文件／源隔离等原断言，并加入实际窗口范围／预览导出取消成功／合成alpha像素／帧标签／说明／最小默认布局检查。旧版7相关项通过，最终2×正常及错误Display图已核对；来源1139／快照与diff通过，strict仍1。详细功能矩阵和失败修正见[timelapse-preview-module-migration-20261123.md](timelapse-preview-module-migration-20261123.md)。本模块已登记路径收口，长期录制／硬件格式资源／整体替换验收保留，整体INCOMPLETE；无live构建／版本发布／用户数据清理。
+
+
+2026-11-23本地引用／携带录像保存链路收口：沿实际document-file-service portable分支确认便携输出不接受普通增量基线，修复原生统一acceptSaved将portable归档装回live baseline的问题。文档确认增加默认true的installBaseline，仅便携确认false，保留原sourceArchive／projectId／live local引用；路径／exact保存点／旧代际dirty沿既有SaveVersion，原worker／snapshot／编码／原子writer／恢复方案复用。当前便携选择说明复用文字换行与内容高度。最终正式生产ui-contract构建成功，保存核心两项标准CTest通过（2.93秒），覆盖新增8种首次／已有基线×exact／旧代际×前后台的实际便携／独立重开／后续普通local保存／missing-reader保护和原256失败重试；完整native-save1×／2×通过（8.36／7.12s），旧版本地库6项通过，实际2×选择框已核对。初次缺失头文件、误判async返回false的夹具失败及Windows5用例间目标复用均保留并修正，未改生产重试／返回契约。来源1139／快照与diff通过，strict仍1。详见[portable-recording-save-module-migration-20261123.md](portable-recording-save-module-migration-20261123.md)。本轮数据与确认链路收口，旧版完整SaveAs单窗口名称／位置菜单／格式／倍率／携带checkbox仍明确待迁，不把当前临时便携选择窗口当作完整另存为UI；整体INCOMPLETE，无live构建／版本发布／用户数据清理。
+
+
+2026-11-23完整另存为原生表单模块收口：对照实际SaveAsDialog／useAppDocumentDialogs／FileLocationPicker／NumberInput／Checkbox／export-location及file-service，显式菜单与快捷键现进入同一个原生表单，完整名称／目录／12格式／图片倍率与SVG倍数预设／flatten说明／携带checkbox／保存取消关闭。原PixelDialog／共享控件／原图标／位置菜单和最近路径算法复用，保存与导出recents分开且成功后记录，重置归档覆盖新文件。PNGauto/rgb别名与显式RGBA位沿既有SaveTask／CapturedSave传原编码器，不重写；携带只作用native，图片忽略隐藏选项。打开取消保持floating／gradient，提交再走原saveProject决策／事务／快照／worker／原子写入／恢复链路，失败原表单保留并可改路径重试。SVG预设50%仍按0.5x输出，不被未聚焦输入min1x强制改成100%；窗口按原resizablefalse使用共享Property标记。最终唯一正式checkbox构建成功，完整native-save1×／2×（9.95／6.72s）保留原全部断言并覆盖12格式实际字节／native重开、浏览取消／格式保持／空名浏览恢复／字段与预设／recents／真实失败重试／实际checkbox便携与live基线隔离，核心captured-save（含原256失败矩阵及8便携组合、PNGtype3/6和图片不hydrate）通过；受影响pending-gradient-io2×原73决策通过，旧版路径／保存格式39项通过。四张实际2×native／PNG／SVG／error图及最后checkbox图已核对，来源1140／快照与diff通过，strict仍1。详见[save-as-form-module-migration-20261123.md](save-as-form-module-migration-20261123.md)。上一模块登记的完整SaveAs表单缺口关闭；普通首次保存／脚本fallback保留对应低层入口，所有格式资源极限及全软件替换验收继续，整体INCOMPLETE。无live构建／版本发布／用户数据清理。
+
+
+2026-11-23调整图像尺寸完整模块收口：对照实际ImageResizeDialog／NumberInput／resizeActiveImage及zh-CN，四字段复用共享nonlive草稿／表达式／步进／标签与旧限值，长宽比、独立百分比、当前图像／分组／原图标、真实插值下拉、提示和右侧取消完成按钮承接。倍率识别继续只填草稿，quickResize直接执行路径保持；打开取消保留独立浮动内容，原后台任务只调整源文档，保持身份／色板／选区／资源检查及单次历史。关闭及busy释放标签捕获。最终正式Release、图像尺寸1×／2×、核心image-resize-task和旧resize history5项通过；附加完整canvas-resize2×4.31秒通过，含1025→2049和8192²失败保持。两处旧夹具失败均有证据并修正：临时画笔点被悬浮预览覆盖（owned0／preview1／contains1），临时关闭结束恢复；旧32768边长测试改为当前editableRasterMaxSide边界，原断言保留且生产准入未改。最终2×识别／busy／大尺寸Display图已核对，来源1140／快照与diff通过，strict仍1。详见[image-resize-form-module-migration-20261123.md](image-resize-form-module-migration-20261123.md)。本模块已登记路径收口，资源／长期／全软件替换边界保留，整体INCOMPLETE；无live构建／新版本发布／用户数据清理。
+
+
+2026-11-23调整画布尺寸完整模块收口：实际CanvasResizeDialog／NumberInput／FormField／CSS／zh-CN及resizeActiveCanvas／commitCanvasResize核对后，六字段接入共享live草稿／表达式Enter／非法恢复／步进／物理标签拖动和原焦点历史分组；大小与九宫格、边界两列、裁剪／同步选项行按旧分组承接，原图标与提示、共享标题／内边距／页脚复用。旧命令不提交独立pendingPaste，原生打开取消和resizeCanvas现保留floating，裁切入口显式保留原提交边界；原预览／180ms外部历史、资源计划／预算／事务不另造。唯一正式Release及最终1×／2×完整canvas-resize4.47／4.06秒通过，含新增浮动打开取消应用／源隔离Undo、数值标签和原大尺寸／失败／资源全部断言；核心canvas-resize与tile-canvas-resize两项7.79秒、旧版7项及受影响image-resize2×通过。初次自动通过后的截图暴露标签双原点绘制，已按先减物理原点再缩放修复，最终正常及预算失败2×图均核对。核心旧32768边界样本改用当前准入常量，生产预算未改。来源1140／快照与diff通过，strict仍1。详见[canvas-resize-form-module-migration-20261123.md](canvas-resize-form-module-migration-20261123.md)。本模块已登记路径收口，整体INCOMPLETE；无live构建／新版本发布／用户数据清理。
+
+
+2026-11-23替换颜色完整表单本轮收口：按实际ColorReplacementDialog／ColorValueControl／LivePreviewToggle／偏好及workspace颜色命令承接两独立原生颜色弹窗、源色共享前景／替换色独立、原吸管／方向／eye／refresh素材、6目标+循环节描述／数量／不可用保护、实时预览与记忆开关、右侧取消替换。复用旧目标解析／颜色算法／资源同步和原历史。源独立普通剪贴板不提前提交；复用取消基线恢复及既有deferred overlay隔离小浮动缓存，关闭父窗结束采色并关闭子窗；替色专用失焦关闭用独立监听器，不修改共享final编辑器。最终唯一正式Release、完整替色1×／2×1.67／1.50秒、普通核心、旧版5项与索引色1050事务／不同顺序重放／20链接及边界归档检查通过；最终实际2×图核对，吸管缺失与初轮浮动覆盖均修复。旧索引禁用断言和私有夹具槽位／链接槽位过时处修正，原像素／历史／原始归档ID断言保留；额外无损回读假设由真实旧encode/decode反例否定，未改生产解码行为。详见[color-replacement-form-module-migration-20261123.md](color-replacement-form-module-migration-20261123.md)。普通剪贴板以外复杂浮动组合／长期／格式与全软件替换验收保留，整体INCOMPLETE；无live构建／新版本发布／用户数据清理。
+
+
+2026-11-23普通浮动与文档命令事务模块收口：实际运行旧版复制／移动×缓存／延后×画布／图像／普通替色／颜色板替色×取消／提交32组，记录操作前／应用／结束浮动／Undo／Redo160状态。确认前轮“小块浮动统一独立源”推断错误，撤掉替色强制deferred提升，继续真实旧cached／deferred性能选择；提交选区改取浮动自身pending.target，尺寸类after历史以既有LinkedPixelStorage.share保留当前数组引用，恢复取消后redo的实际旧行为。原目标解析／像素算法／线程任务／预算／历史重放类型复用，无新公有头文件或HistoryStore API。最终160状态逐像素、尺寸／选区／色板／history／pending全部匹配；唯一正式Release及受影响三个完整窗口1×／2×六项exit0，三项相关核心CTest0.29秒通过。来源1142／快照与diff通过，strict仍1，无布局变动／新图像验收。详细实际来源及过程失败见[floating-document-commands-migration-20261123.md](floating-document-commands-migration-20261123.md)。此记录取代前三个表单模块对浮动独立源的过宽概括；蒙版／多Cel结构／瓦片及复杂变换组合仍按各自证据保留，整体INCOMPLETE。无live构建／版本发布／用户数据清理。
+
+
+2026-11-23蒙版浮动与文档命令事务模块收口：实际旧版复制／移动×缓存／延后×画布／图像／整蒙版替色／选区替色／普通文档替色／颜色板替色×取消／确认48组、240状态逐像素匹配。取消改为当前蒙版上的预览像素恢复；确认复用父选区＋子MaskRasterReplay，蒙版替色只重放替色像素，尺寸历史沿现有LinkedPixelStorage.share保留after数组及仅偏移的before数组引用。整块偏移优化保留当前其它编辑。实际旧版确认只在document.layers找ID，延后蒙版ID无对应普通层，不补算像素；原生保留该选区历史／源显示边界，撤回中间未经证据支持的补算实现。真实257×256阈值及整块平移取消／UndoRedo额外检查通过，普通32组160状态回归通过；唯一正式Release构建、四项相关核心CTest0.44秒，以及附加蒙版1×／2×3.26／5.73秒、替色2×3.08秒、图像尺寸2×3.47秒、画布尺寸2×5.95秒均通过。来源1142／快照与diff通过，strict仍1，无布局／素材变化或新图像验收。详见[floating-mask-document-commands-migration-20261123.md](floating-mask-document-commands-migration-20261123.md)。复杂变换／多Cel结构／瓦片和长期组合保留各自证据与缺口，整体INCOMPLETE，无live构建／版本发布／用户数据清理。
+
+
+2026-11-23多Cel结构浮动与文档命令事务模块收口：实际旧pasteCelSelection已有／追加帧×画布／图像／文档替色／颜色板替色×取消／确认16组80状态逐帧像素、帧数及尺寸／选区／颜色板／history／pending全部匹配。取消不再整时间轴回退，改为当前所有者预览像素恢复后仅移除追加结构；确认沿现有FrameHistory空Cel结构子项＋像素子项和父选区事务，保留旧Undo像素后结构／Redo结构后像素。尺寸快照重放只对已消失目标跳过，依据旧画布当前Cel枚举及图像捕获表面对象，原普通目标校验和事务补偿保留。普通32组160及蒙版48组240回归通过；唯一正式Release、cel-selection-clipboard和document-raster-history两项CTest3.16秒、cel-selection-mask上下文与mixed-cel-selection四组通过；实际Cel入口1×／2×1.20／1.66秒和混合工程grid-transform-entry-only2×2.95秒均exit0。旧mixed测试的追加帧Redo像素恢复假设由实际旧网格／自由两组x1样本否定（旧Redo空1×1导致越界跳过），只纠正该Redo预期，原资源／链接／结构／剪切断言保留。来源1142／快照及diff通过，strict仍1，无新图像验收。详见[floating-cel-document-commands-migration-20261123.md](floating-cel-document-commands-migration-20261123.md)。复杂变换／更多层链接拓扑／瓦片与长期混合操作继续各自验收，整体INCOMPLETE，无live构建／版本发布／用户数据清理。
+
+
+2026-11-23瓦片浮动与文档命令事务核对（进行中）：实际旧Create／Hybrid／Paint／Edit×复制／移动×画布／图像／文档替色／颜色板替色×取消／确认64组320状态已取得，包含网格／瓦片资源。保留已批准的同步网格缩放（11-08）、Paint按Create落地（11-09）及共享资源替色（11-17），不以旧错误缓存作这些字段的原生预期。修复Edit画布调整使已冻结锚点变为空格时确认抛异常，保留规范所有者／有效索引等门禁，仅让原事务到达既有转换／无改动及选区历史。完整回归另发现前轮通用Cel取消误处理自由源beforeCelTimeline、通用目标选区重建矩形化自由源mask，两处均恢复原自由源独立分支。稀疏／追加槽Redo越界点与链接稀疏表面取消不收缩的旧断言，经实际旧版输入确认后只更正相应预期，保留世界像素／透明补边／链接／不透明度／实例／资源／历史等断言。最终唯一正式Release成功，36自由源位图组合及20Cel边界定向通过，完整free-tile-project CTest51.99秒（总52.06秒）通过；实际grid-transform-entry-only2×1.97秒exit0；普通32／160、蒙版48／240、多Cel16／80完整对照回归通过。瓦片64组仅生命周期／选区／颜色板／尺寸／历史通过，像素／资源等价尚未核对，明确不登记模块完成。来源1142／快照与diff通过，strict仍1，无新图像验收。详细证据和失败修正见[floating-tile-document-commands-migration-20261123.md](floating-tile-document-commands-migration-20261123.md)。整体INCOMPLETE，无live构建／版本发布／用户数据清理。
+
+
+2026-11-23瓦片浮动与文档命令事务模块收口：补齐64组实际旧生命周期／网格元数据＋用户批准差异的来源像素、ID、格引用、显示、工程重开和精确Redo资源／Cel状态检查。发现6项Create／Paint尺寸命令后取消仍以旧索引写回新缓存，改为现有Catalog／cellPixels仅准备并恢复涉及的当前格，不改资源／已执行命令。发现12条取消后Undo恢复旧浮动缓存导致保存重开变化，用户本对话明确选择“按资源重建缓存，保证保存重开一致”；资源历史beforeTimeline仅重建实际浮动规范所有者的来源缓存，保留其它状态和既有历史顺序，不新增HistoryStore／公有头文件。保留既有同步网格缩放、Paint按Create落地、资源替色三项批准差异，不把64组说成原始旧位图完全等价。唯一正式Release成功；CTest真实旧fixture17.01秒和64组0.89秒，共17.97秒通过；完整free-tile-project58.56秒和document-raster-history3.07秒，共61.69秒通过。实际2×grid-transform-entry-only3.03秒、图像尺寸3.95秒、画布尺寸7.88秒、替色2.81秒均exit0，普通32／160、蒙版48／240、多Cel16／80完整回归通过。来源1142／快照和diff通过，strict仍1。详见[floating-tile-document-commands-migration-20261123.md](floating-tile-document-commands-migration-20261123.md)最终结论，取代前阶段“仅生命周期通过”的当前状态；其它复杂变换／拓扑／长期及全软件替换验收保留，整体INCOMPLETE。无新图像验收／live构建／发布／用户数据清理。
+
+
+2026-11-23自由瓦片浮动与文档命令事务模块收口：实际旧输入在独立临时栅格变换后会previewFreeTileSource实时发布资源，保留该行为；首调查遗漏发布的夹具已修正，不依据误判另造延后预览。取消按旧applyFreeTileSourceSnapshot只恢复当前源、重绘当前引用，保留期间文档尺寸／实例位置／其它资源；确认及历史把源before/after合入当前结构。新增私有目标选区修复尺寸命令后确认错误保留会话选区的8条链，直接翻转掩码路径保留。整实例移动原生原有指针释放即提交已核对，不制造跨命令浮动事务。旧版平移／缩放×复制／移动×四命令×取消／确认32组160状态、来源尺寸／偏移／像素及实际保存重开通过；批准的共享资源替色按明确资源预期单独验证。取消不进历史，旧命令Redo恢复命令当时来源，不能要求等于取消后状态；确认分支精确Redo资源／Cel／来源元数据通过。最终唯一正式Release和两测试目标成功，标准CTest旧fixture22.44秒＋事务0.84秒，总23.39秒通过；最终自由源36组回归通过，完整free-tile-project此前86.04秒通过，普通32／蒙版48／Cel16／网格64回归通过。正式2×瓦片6.70秒／图像尺寸7.84秒／画布尺寸9.69秒／替色4.14秒均exit0。最后保留取消内存预算和累计溢出保护，确认先预留历史容量；编译局部函数不可见及测试/链接调度失败已修正并保留日志。来源1142／快照与diff检查通过，strict仍1。详见[floating-free-document-commands-migration-20261123.md](floating-free-document-commands-migration-20261123.md)。本模块已登记路径完成，任意拓扑／复杂变换组合／长期及全软件替换验收仍保留；整体INCOMPLETE，无新图像验收／live构建／发布／用户数据清理。
+
+
+2026-11-23文字浮动与文档命令事务模块收口：实际旧版固定相同字形128组640状态，覆盖移动／复制、平移／缩放、小表面／整画布、根／链接Cel、四文档命令及取消／确认；文字确认先还原像素预览，追加可编辑文字变换并复用text_raster与现有TextFontService重绘，使用既有surface/text历史。补齐文字缓存替色准入；保留旧版最终重绘使用原文字样式颜色。缩放预览的denseRegion按当前stride恢复矩形坐标，平移points/runs保留原索引；图像任务用既有重采样独立准备旧小文字源，解决扩展活动图层与Cel源分离后的8条确认Undo差异。取消、确认、Undo/Redo、文字样式／变换／链接、实际编码重开与合成全量比较通过。标准核心CTest旧fixture22.79秒、128组3.58秒、text-raster0.07秒、text-document0.28秒，总26.83秒通过；最终预算版再验128组1.84秒与旧fixture15.88秒，总17.80秒通过。普通32／蒙版48／Cel16／网格64／自由源32完整回归通过。唯一正式Release最终构建成功，完整文字2×172.94秒、图像尺寸2×2.70秒、替色2×2.02秒均exit0。原悬停失败经实际edgeOwned=0／centerOwned=0／preview=1证明为预览栏遮挡，夹具复用切片RAII临时关闭／恢复预览，保留全部输入与alpha-hit断言。中间120秒超时及诊断逐像素日志拖慢已记录；最终保留全像素对比、单次断言及300秒本地运行上限。新增独立源内存计入持续／累计预算，无新公共平台依赖、布局、素材或人工图像验收。详见[floating-text-document-commands-migration-20261123.md](floating-text-document-commands-migration-20261123.md)。本模块已登记事务完成，其余复杂组合／全软件替换验收继续INCOMPLETE；无live构建／发布／用户数据清理。
+
+
+2026-11-23文字像素剪贴板准入缺口关闭：实际旧pasteSelection允许普通／普通蒙版／文字蒙版，拒绝文字图层本身；原生beginFloatingPaste补文字目标拒绝，保持原有pending先提交和mask先分派。直接／链接、有／无选区核心检查保留像素、选区、历史、文字及owner，附加蒙版仍可粘贴取消；真实legacy四组合、128文字和48蒙版完整回归通过。唯一正式Release增量构建成功，未重复无关UI回归，无新窗口／人工图像验收。详见[text-clipboard-admission-migration-20261123.md](text-clipboard-admission-migration-20261123.md)。整体INCOMPLETE，无live构建／版本发布／数据清理。
+
+
+2026-11-23文字选区删除／剪切事务核对与修复：实际Store拒绝文字像素提交，不能仅凭clearSelection内部无类型限制就开放删除；保留无浮动Delete无变化、Cut仅复制并结束选区，Delete先确认浮动／Cut先取消的旧顺序。实际小／满表面×根／链接×无浮动／移动／复制×Delete／Cut24组120状态发现4项直接小文字浮动确认Undo缺口：现保留初始独立源，文档命令同步后更新来源；几何相同用当前还原预览，几何不同用独立来源。图像重采样继续保留独立源快照。中间24项前轮回归失败已修正，原生24组、128文字、32自由源与实际工程重开全部通过。标准CTest旧fixture11.34秒＋24组0.32秒，共11.73秒通过；唯一正式Release成功，来源1142／快照与diff通过，strict仍1。无UI变动，未重复前轮173秒窗口检查或新增人工图像验收。见[text-selection-delete-migration-20261123.md](text-selection-delete-migration-20261123.md)。整体INCOMPLETE，无live构建／发布／用户数据清理。
+
+
+2026-11-23当前覆盖索引校正：定向对照需求覆盖表与现有源码／模块记录，发现33条仍为历史“未实现”的状态，与多工程、文字、图层、动画、瓦片、脚本等当前实现存在矛盾。已改为“已有部分实现、完整需求等价与替换验收未完成”，NX-004明确为未达到完整替换门槛；没有把源码存在或历史局部测试升格为全域完成。逐条证据路径、当次内容摘要和哈希记录在requirements-baseline/current-coverage-evidence.json。此次仅修正文档索引，不重新运行软件测试，不代表新增33项功能，不计算完成百分比。整体INCOMPLETE；下一迁移目标应依据具体未验收契约和实际差异，而不是这些陈旧“未实现”标签。
+
+
+2026-11-23非原生保存兼容性核对与修复：执行实际legacy documentSaveCompatibility取得220组RGBA／索引色×11格式输入，其中198组可构造状态全部对照通过，另22组非法普通层tilemap保持原生结构拒绝，未虚报等价。JPEG／GIF改用既有RasterColorContext的Map语义解析索引ID，修复透明／半透明及多色误判；ASE独立瓦片资源列入resources、已录制缩时列入timelapse、仅enabled无快照不误报，ASE／PSD保留全部可编辑Cel标志判断。实际PNG／JPEG／GIF编码重开、缩时类别变更使批准失效、5项相关CTest8.64秒通过。正式窗口初轮因保存smoke约640KiB栈帧在嵌套弹窗／关闭标签／刷新时溢出，以build内调试栈及当前产物MAP定位后将夹具工程／解码结果放到堆，保留全部断言与产品逻辑；唯一正式Release最终成功，decision-only3.963秒及完整保存生命周期3.862秒exit0。来源1144／快照和diff通过，strict仍1。工程参考图库／画布参考图丢失提示仍等待用户对先前问题选择，保留旧行为，不关闭该缺口。详见[保存兼容性模块](save-compatibility-migration-20261123.md)。整体INCOMPLETE，无发布／版本变动／数据清理。
+
+
+2026-11-23动画补间主表单模块收口：按实际AnimationTweenDialog／NumberInput／FormField／PreviewPlaybackControls与旧测试核对，七数字字段接入共享ScriptNumberEntry及标签拖动，保留此窗口live=false的草稿／失焦语义、原limits和Math.round，表达式Enter仅提交、普通Enter生成，原生步进／单位／非法恢复齐备。两列分组补图层与范围、时间与终点变化、实际参与层数、总时长、帧进度、原play/pause图标和裁画布解释；路径／曲线／终点缓存／算法／组目标及单次事务复用原实现。旧版26项测试、原生两个核心2.21秒通过；唯一正式Release最终成功，moon-crossfade2.233秒及完整quantization-morph6.084秒exit0，覆盖当前帧／循环节、形变／交叉淡化、路径子窗、终点拖动／缓存、UndoRedo及真实保存重开。首次缺少正确tooltip头和构造参数遮蔽的编译问题已修复；数字标签改用模式判断避免未挂接Manager入场采样漏画，捕获等待实际消息循环和完整重绘；两个2×最终命名图核对无隐藏终点残影。来源1144／快照和diff通过，strict仍1。详见[tween-form-module-migration-20261123.md](tween-form-module-migration-20261123.md)。本轮主表单完成，任意拓扑／长期及整体替换验收继续INCOMPLETE，无发布／版本变更／数据清理。
+
+
+2026-11-23补间曲线／路径子窗口模块收口：对照实际TweenEasingEditor／TweenEasingDialog／CurvePlot／NumberInput／FormField和AnimationTweenPathEditor／Presets，曲线四字段改为共享非live数字输入及标签拖动，保留0..1／.01、预设编辑转custom、reset和原曲线算法，修复非form回车错误应用，普通Enter只提交失焦、表达式只提交；使用最短往返显示避免0.58长浮点尾数。窗口标签／提示加入当前原点，补时间／完成度、8逻辑像素控制点和路径名称／库／复用说明及原操作提示。路径窗口按显示区居中，修复父窗口偏移后右侧操作出屏；绘制／约束／锚点／局部历史／保存格式不改。旧版10测试通过12.01秒；相关核心两项0.89秒，唯一正式Release成功，完整quantization-morph窗口7.343秒exit0，含新增数值／回车／标签断言及原路径／终点／生成／UndoRedo／保存重开。最终2×两个子窗图已核对。来源1144／快照及diff通过，strict仍1；详见[tween-child-editors-migration-20261123.md](tween-child-editors-migration-20261123.md)。整体INCOMPLETE，无发布／新版本／数据清理。
+
+
+2026-11-23循环节数值输入契约修复：实际AnimationLoopSectionDialog使用NumberInput默认live=false，纠正原生普通数字输入提前更新范围；保留失焦／Enter／提交、表达式Enter仅提交及错误恢复，复用共享PixelEntry上下步进／轮询加速／numericValue和原1..frameCount、1..9999范围。旧版27测试16.85秒通过；原生完整数值交互由现有loop-unicode-name入口执行，保留范围／方向／有限无限／no-op／取消／UndoRedo及Unicode名称断言，仅纠正旧“输入即更新”假设并增加步进断言。唯一正式Release构建成功，实际专项1.297秒exit0；来源1144／快照与diff通过，strict仍1。详见[loop-input-contract-migration-20261123.md](loop-input-contract-migration-20261123.md)。不改变循环节存储和播放算法，无新布局／图标／人工图像验收，整体INCOMPLETE，无发布／数据清理。
+
+
+2026-11-23嵌套循环节完整播放轨迹验收：执行实际旧Workspace playAnimationLoopSection／advanceAnimationFrame，144组父子四方向、子无限/1/2重复、无/部分/全部停用帧，父重复2次。从启动至自然停止2160状态逐帧对照原生loopPlaybackFrames／advanceLoopPlayback全部一致；初始41步有4组截断已改为256安全上限并强制自然结束，最长45状态。CTest实际旧fixture12.37秒＋原生0.06秒，总12.51秒通过。未发现生产差异，未重复构建正式程序；新增脚本／测试来源登记，覆盖1146／快照和diff检查，strict仍因整体缺口失败。详见[loop-playback-contract-20261123.md](loop-playback-contract-20261123.md)。任意更深嵌套／动态结构变动／标签跨节等不在该矩阵范围，整体INCOMPLETE，无发布／用户数据清理。
+
+
+2026-11-23循环节属性表单迁移：依据实际AnimationLoopSectionDialog分组为名称、帧范围、播放设置及摘要，范围两字段并列，创建／编辑标题区分，保存取消在右下；范围标签支持物理像素按倍率换算的拖动、Shift10倍，纳入原modal及SettingsSection分组，隐藏／关闭释放捕获。原NumberInput非live、范围归一化、有限无限、方向及单次历史保持。唯一正式Release构建成功，loop-unicode-name专项1.995秒exit0，最终2×表单图已核对。初次测试基类protected事件调用已改公开sendMessage；补充quick-command组合6.615秒失败在到达循环节之前的自定义工作区面板最终几何检查，本轮未解决，不声称全动画通过。来源1146／快照与diff通过，strict仍1。详见[loop-properties-form-migration-20261123.md](loop-properties-form-migration-20261123.md)。整体INCOMPLETE，无版本发布／用户数据清理。
+
+
+2026-11-23工作区动画终点缺口关闭：针对上一轮组合失败增加精确诊断，3次有界复现取得id1实际19,45,148,424／预期19,45,148,425；发现WidgetState在耗时layout之后才按当前时钟决定停timer，可能丢失最后目标采样。先做workspace局部补偿后，完整检查暴露快捷栏同类终点失败，故撤回局部补偿，改共享timer以回调开始时间判定是否已完成，确保跨deadline后仍发布最终值；快捷栏夹具等实际timer停止并核对无pending值，原精确几何断言保留。共享头触发唯一正式Release较大重编译，最终成功。quick-command完整组合连续3次13.412／13.314／12.926秒exit0，含已失败的自定义几何、快捷栏终点及其后循环节／sprite sheet分组、浮动停靠、主题Off、祖先合成和作品历史隔离。补间7.183秒／循环节1.975秒回归通过。来源1146／快照和diff通过，strict仍1。详见[workspace-motion-endpoint-20261123.md](workspace-motion-endpoint-20261123.md)。此结果补充并关闭循环节表单记录中未解决的组合失败；整体迁移INCOMPLETE，未宣称任意硬件／长期时序全部通过，无发布／数据清理。
+
+
+2026-11-23动画设置数值／颜色窗口模块收口：对照实际LayerSettingsEditor／NumberInput／RangeField，四数字字段保留非live草稿／失焦提交并补共享步进器、numericValue和原0..8／0..100限值；最短往返小数显示，EnterPad承接。颜色子窗按200×220逻辑像素与显示器边界布局，默认2×尺寸不变；主窗内容底线加宽以完整容纳单位和步进器。原开关启用时播放显示true、当前／全部范围、透明度滑块、RGBA颜色、重置、设置文件和作品历史隔离保持。旧版相关2项测试通过（其余105项未执行），原生核心CTest0.10秒及实际窗口1.611秒通过；唯一正式Release成功，最终2×图已核对。来源1146／快照与diff通过，strict仍1。详见[animation-settings-form-migration-20261123.md](animation-settings-form-migration-20261123.md)。整体INCOMPLETE，无发布／数据清理。
+
+
+2026-11-23帧／Cel属性数字输入契约收口：实际useTimelineContextActions／NumberInput默认非live；Cel Z从原Change即预览改为共享ScriptNumberEntry草稿／失焦提交、-999..999/step1，表达式Enter只提交、非法恢复及标签拖动，原不透明度与属性历史保留。帧时长沿既有专用事务与目标，补共享10ms步进器、已接受数值基线及EnterPad；关闭清除临时步进配置并恢复共用输入默认参数，避免调色板串扰。旧属性与选择保留16测试通过；唯一正式Release成功，最终frame-duration-input1.163秒、cel-picker0.820秒均exit0，保留原多帧／链接／关闭／no-op与UndoRedo断言。来源1146／快照和diff通过，strict仍1，无新人工图像验收。详见[timeline-property-inputs-migration-20261123.md](timeline-property-inputs-migration-20261123.md)。整体INCOMPLETE，无发布／用户数据清理。
+
+
+## 2026-11-23 扩展文件拖入冲突与批量路由核对
+
+真实legacy/native对照扩展为19组并纳入标准CTest，覆盖同后缀竞争、同ID更新保序、删除重建末尾、空／非法注册、读取期间身份变化及逐文件重新路由；全部一致，无需修改生产算法。旧版原四项测试与既有原生边界检查通过。GAP-013的核心冲突策略不再列为未验收；操作系统拖入／所有脚本／全部API验收保持边界。同步移除quickjs-native-runtime中过时的宠物SVG缺口描述，沿用2026-11-20实际无MIME Blob拒绝SVG的既有证据，不新增功能。详见[模块记录](extension-drop-conflicts-migration-20261123.md)。整体INCOMPLETE，未重建正式程序或清理用户数据。
+
+
+## 2026-11-23 补间大画布准入
+
+实际旧版60组对照定位并修复变换／交叉淡化／形变的三处1024画布限制。autoCropCanvas按旧版16384边长和16Mi像素限制；关闭时保留已准入画布，独立表面与工作预算不变。44组成功含单事务／UndoRedo及小栅格保存重开，16组拒绝不改工程。旧2000像素错误失败夹具改为合法偏移／路径端点16384产生的画布超限及栅格偏移20000，全部原副作用断言保留。唯一正式构建及完整补间窗口回归通过，详见[tween-canvas-admission-migration-20261123.md](tween-canvas-admission-migration-20261123.md)。整体INCOMPLETE。
+
+
+## 2026-11-23 滤镜预设大画布准入
+
+六种滤镜预设复用既有工程与256MiB工作预算，移除1024边长及默认1Mi覆盖图阻断。18组实际旧版全像素摘要、预览取消／单历史／UndoRedo、六次工程重开和超预算拒绝通过；LCD独立算法不变。正式构建与完整滤镜交互检查通过。关联索引色测试更新已过时的生产拒绝断言，保留实际导入后hidden-ID映射语义及原始归档色号检查。详见[模块记录](filter-canvas-admission-migration-20261123.md)。整体INCOMPLETE。
+
+
+## 2026-11-23 主菜单语言切换
+
+接入general.language.Select，生成187项九语言主菜单／辅助状态文案，原地更新菜单并复用溢出布局。九语言逻辑／标题尺寸／指针归属和作品隔离检查通过1.071秒；设置目录完整运行18.694秒通过，九值持久化／非法边界通过。修复初始化过早布局和回收更多菜单后的登记生命周期；保留失败日志。现有Fusion及缓存变体缺少俄文56字形，已按缺字裁定规则提问，未擅自替换字体或删语言。八语言本菜单字形覆盖通过，俄文显示和其他对话框多语言保持缺口。详见[模块记录](menu-language-migration-20261123.md)。来源1151与diff通过，strict保持1；整体INCOMPLETE。
+
+
+## 2026-11-23 快捷键录入窗口功能补齐
+
+复用旧ShortcutRecorder的独立键盘／鼠标／修饰键状态，补五修饰键、八鼠标动作、展开／收起、只读按键输入、Space按住／失焦清理及编辑时清除当前绑定。保留assign冲突／共享算法；空白窗口鼠标不再直接替换候选。新建空候选不可应用，已有索引可清除；原生此前额外禁止单修饰键录入的UI限制改为实际旧版supportedBinding规则。旧版11项、原核心及新增状态检查通过，正式完整窗口检查3.736秒通过，实际图像已查看。详见[模块记录](shortcut-recorder-module-migration-20261123.md)。语言文字迁移保持另项，俄文字形决定仍待用户回复。来源1153通过，strict保持1，整体INCOMPLETE。
+
+
+## 2026-11-23 快捷键主窗口功能迁移
+
+恢复实际旧版分类侧栏、搜索淡化而非跨分类筛选、逐命令多绑定操作、冲突及转移提示。导入导出取消／失败保留草稿，成功导出使用现有提示音；完成才保存。正式shortcut-main-contract-build及完整窗口检查5.160秒通过，最终Display图已查看；首轮行重建残影已修复。来源1154／快照与diff通过，strict保持1。快捷键多语言和全软件替换验收仍未完成，详见[模块记录](shortcut-main-form-migration-20261123.md)。
+
+
+## 2026-11-23 快捷键嵌套弹窗生命周期
+
+录入请求延后到行点击回调返回后执行；录入期间禁止父列表重建，退出统一恢复并刷新。真实行按钮触发的Escape／关闭取消保持草稿，弹窗期间主动sync保持行对象，完整快捷键检查5.714秒通过。正式构建成功，来源1154／快照与diff通过，strict仍1。详见[记录](shortcut-modal-lifecycle-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 快捷键窗口多语言
+
+复用实际旧版315命令／14分类和九语言文本，主窗口与录入窗口读取已确认的界面语言；搜索匹配本地化标签及原始ID，按键存储与导入导出格式不变。九语言完整窗口流程29.751秒通过；英文录入、法文主窗口最终图像已查看，动态按钮宽度和分类宽度修正长译文截断。旧版自身的英文／中文回退保留，俄文字形仍待用户裁定，其他窗口语言迁移及整体替换继续INCOMPLETE。来源1156通过，strict1，详见[模块记录](shortcut-language-migration-20261123.md)。
+
+
+## 2026-11-23 首选项目录九语言与搜索
+
+接通309项固定文案、分类／分组／字段／固定选项及动作，长标签换行和侧栏宽度随实际译文测量。搜索同时迁移九份旧版分类／字段提示词库，包含直接PreferenceToggle与辅助调用；保留草稿应用、淡化交互和输入隔离。唯一正式构建成功，九语言完整设置流程共171.021秒全部通过；英文、法文、德文实际图像已检查。修复硬编码测试语言及分组搜索源文案问题，保留先前失败记录。来源1158／证据通过，strict1；俄文字形、嵌入式扩展／脚本页面、独立子窗口与整体验收仍未完成。详见[模块记录](preferences-language-migration-20261123.md)。整体INCOMPLETE。
+
+
+## 2026-11-23 扩展／脚本管理页多语言
+
+首选项内扩展名称／说明改为按已确认语言使用扩展包自身翻译；列表、状态、空态、启停／删除及确认、托管脚本禁删原因接入旧版九语言。原始ID／路径／版本和异步文件操作边界保留；修复长按钮材质误判并查看最终法文图像。最终唯一正式extension-management-language-material-build成功。--extension-preferences-check 3.557秒通过，覆盖九语言名称／按钮／状态隔离及脚本禁删提示、取消／占用失败／重试／已提交后刷新失败和销毁边界；完整--preferences-catalog-check 19.493秒通过；法文完整首选项19.736秒通过。实际法文管理页最终图像已查看，按钮框与文字正常。来源1158文件及证据快照通过；strict因其它全软件缺口保持exit1。没有发布或改变版本，整体INCOMPLETE。详见[模块记录](extension-management-language-migration-20261123.md)。安装预览和独立扩展设置窗口仍未完成多语言。
+
+
+## 2026-11-23 扩展安装语言与流程
+
+真实包入口传入界面语言，预览名称／描述使用包内精确locale翻译；取消／关闭与安装成功消息使用现有九语言键，成功显示名不写回原始包。对照旧版确认正文／标题／安装按钮确实固定中文，保留其语义。唯一正式extension-installer-language-build构建成功；完整--extension-install-check 5.607秒exit0。覆盖九语言预览及取消、确认后关闭保护、坏包／锁定失败回滚和替换状态保留；法文冲突窗口已查看。来源1158通过，strict1；独立扩展设置与俄文字形保留。见[模块记录](extension-installer-language-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 独立扩展设置窗口语言与布局
+
+真实延迟菜单／runtime入口传入当前语言；包内标题、字段、说明、占位／后缀／选项与宿主完成／重置／关闭接通，原始schema管理存储，长checkbox／button行高和底部按钮适配。唯一正式extension-settings-language-build成功；--extension-settings-check 5.321秒通过，--extension-menus-check 3.323秒通过。九语言窗口不改写存储、即时保存／失败恢复／重置／条件／命令／几何检查通过，法文图像已查看。来源1158通过，strict1。仅完成声明式settingsUi窗口这一模块，旧HTML功能的逐项原生承接与俄文字形仍保留；见[记录](extension-settings-language-migration-20261123.md)。整体INCOMPLETE。
+
+
+## 2026-11-23 脚本结果窗口九语言
+
+ScriptWindowHost创建结果窗口时传递当前语言，标题、统计模板、输出／错误、关闭及复制／全选菜单接入既有翻译；原始日志／路径／错误不翻译。唯一正式script-report-language-build成功；--script-report-check 6.729秒、--script-window-host-check 1.838秒均exit0。九语言18个窗口、500行输出和只读选择复制检查通过，英文／法文截图已查看。来源1158通过，strict1；全部字形和全软件替换验收保留，见[记录](script-report-language-migration-20261123.md)。整体INCOMPLETE。
+
+
+## 2026-11-23 扩展贡献语言边界
+
+按实际AppMenuBar区分原文existing-menu／panel与本地化top-menu，移除整份candidate强制zh-CN；当前locale变化且包JSON不变时刷新顶层菜单，原runtime动态文字保持，面板对象和几何不变。唯一正式extension-contribution-language-final-build成功；完整--extension-menus-check 3.155秒exit0。九语言和完整菜单／面板／设置生命周期通过，最终顶栏截图已查看。来源1158通过，strict1。详见[记录](extension-contribution-language-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 新建窗口语言与名称校验
+
+接通实际旧版九语言字段／模式／录制／预设／创建说明，长文案测量换行；默认名按语言更新，自定义名和持久化数据保留。校正Windows名称UTF-16长度、Unicode空白及错误顺序，预设名使用JS trim，错误跨语言重新校验。唯一正式new-document-language-final-build成功；完整--new-document-check 4.635秒exit0。九语言布局及原有预设／剪贴板／大尺寸／创建／重绘检查通过，最终法文图像已查看。来源1158通过，strict1；俄文字形及整体验收保留。见[记录](new-document-language-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 恢复删除失败保护
+
+修复JSON描述被占用／只读时payload已先被删除的问题：所有归属目标先取得删除访问并检查属性，再执行原有顺序，缺失仍幂等成功，失败保留UI记录与自动恢复抑制。唯一正式recovery-discard-preflight-build成功；CTest editor-recovery及saved-recovery-cleanup均通过，共5.09秒；真实--home-recovery-check 2.379秒exit0。实际保护payload／metadata的四组字节与解码／重试检查及首页真实卡片检查通过。来源1158通过，strict1；不承诺外部非协作进程或断电下的多文件原子删除。详见[记录](recovery-discard-failure-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 保存元数据回执验收
+
+将真实异步保存验收扩展为12类元数据×旧回执后主动保存／预先排队保存两路径，24份实际工程逐份解码。旧回执保持dirty、当前新数据、历史统计和恢复保护；最新保存后才清理。唯一正式save-metadata-acknowledgement-build成功；完整--native-save-check 10.146秒exit0。现有生产逻辑通过，无需另改架构；来源1158通过，strict1。范围与剩余组合见[记录](save-metadata-acknowledgement-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 画布尺寸窗口九语言
+
+实际旧版尺寸／边界／标签／锚点／比例锁／裁剪／同步提示及底部操作接通九语言，按译文测量字段和最小窗口宽度；修复长选项最小宽度漏计checkbox／图标间距。唯一正式canvas-resize-language-final-build成功；完整--canvas-resize-check 10.245秒exit0。九语言草稿隔离和不重叠检查、原有完整调整流程通过，最终法文图像已查看。来源1158通过，strict1。见[记录](canvas-resize-language-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 参考图库资源变化的视图重置
+
+ReferenceSession从仅ID判断改为ID对应的不可变像素弱引用／尺寸判断，重载或回滚产生新资源时仅重置受影响主面板／浮窗的zoom、pan、fit，不影响活动ID、其他资源或窗口。唯一正式reference-resource-view-build及reference-images-tests构建成功；reference-images CTest通过（0.05秒）；实际--reference-panel-check 1.739秒exit0。资源／尺寸替换、无关视图、重复刷新及原RGBA保存重开／历史隔离通过。来源1158通过，strict1；见[记录](reference-resource-view-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 Lua / MSE 能力查询收拢
+
+移除 document.create／io.export 的过时禁用名单，直接复用旧版 mse_api.rs 的逐方法能力与查询；原生已有工作区新建和实际导出宿主不改行为。唯一正式构建成功；lua-script-runtime、lua-script-invocation、lua-runtime 三项31.61秒通过；正式 --script-entry-check 在新增能力断言后完成新建／12格式导出及原有取消失败流程，19.345秒exit0。详见[模块记录](mse-capability-alignment-migration-20261123.md)。仅完成能力查询与已接入宿主对齐，全部API组合、Aseprite兼容及全软件替换验收仍INCOMPLETE。
+
+
+## 2026-11-23 图像尺寸窗口九语言
+
+复用实际ImageResizeDialog及九份locale文案，接通标题／尺寸／比例／插值／锁定提示／识别状态与底部按钮，原数值和资源算法不变。译文测量最小宽度、两行状态与按钮宽度；宽度按locale缓存，避免绘制反复测量阻塞后台启动。修正临时语言被refresh覆盖的夹具，未将首轮中文截图当作九语言成功。最终唯一正式构建成功，完整--image-resize-check九语言及原有数值／浮动／异步／资源历史流程5.546秒exit0，实际法文／德文图像已查看。原5秒异步断言保留；来源1158／strict边界见最终检查。详见[模块记录](image-resize-language-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 循环段属性窗口九语言
+
+迁移实际AnimationLoopSectionDialog的标题／字段／方向／重复／完整摘要／按钮及默认名称，按文本测量并缓存布局，复用原有范围条、数值、事务与播放模型。保留日文／韩文默认模板尾空格引出的旧trim与空值回退区别；修正首轮夹具，不改写旧翻译。最终唯一正式loop-language-fixture-build成功，完整--loop-unicode-name-check九语言及原交互／Unicode／历史5.099秒exit0。英文／德文实际图像已查看，法文空帧不计图像通过；俄文字形与全软件验收仍保留。详见[模块记录](loop-language-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 动画设置九语言
+
+独立窗口及共享洋葱皮控件复用实际LayerSettingsEditor九语言文案，颜色弹窗同步对应语言，长开关换行、标签／范围及底部按钮测量，图层设置页同源传入语言。原数值／默认值／保存／历史不变。唯一正式animation-settings-language-build成功；完整--animation-settings-check九语言10.937秒exit0；--timeline-density-check共享嵌入回归exit0，具体耗时见JSON。实际法文窗口已查看，俄文字形及图层设置其余页面文案保留。详见[模块记录](animation-settings-language-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 图层设置及快捷操作九语言
+
+按实际LayerSettingsEditor与25项layer-panel-settings元数据接通主／子页九语言，密度说明、模式、侧边自动隐藏、快捷名称和提示、底部动作保持原ID／上限／排序／保存行为。长行与窗口宽度适配，主／子页约束屏幕位置。实际截图暴露前景窗口被旧编辑器绘制覆盖；最终仅在Editor::onPaint显示入口追加当前窗口遮挡裁剪，保留分片合并和缓存；新增前景材质逐像素检查。中间通用Widget／输入分支尝试已撤回，验证计时器递归已按先停后测修复。最终唯一正式构建成功，--timeline-density-check九语言11.885秒、--animation-settings-check九语言10.053秒、完整--preferences-catalog-check17.169秒均exit0；法文主／子页最终图像已查看。详见[模块记录](layer-settings-language-migration-20261123.md)，整体仍INCOMPLETE。
+
+
+## 2026-11-23 单元格属性窗口九语言
+
+实际useTimelineContextActions表单键接通不透明度／Z坐标／关闭和单选帧编号／多选标题，按文案测宽居中；现有冻结目标、关联源、关闭提交和历史语义不变。暂停中断链接后恢复完成正式构建，首轮夹具的像素预期按属性不改写原像素纠正。最终cel-properties-language-fixture-build成功，完整--cel-picker-check九语言单／多目标及原数值／颜色流程5.684秒exit0；法文单选／多选最终图像已查看。详见[模块记录](cel-properties-language-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 自定义网格窗口九语言与数值交互
+
+按实际GridSettingsDialog的live NumberInput与FormField补齐即时草稿截断、步进／标签拖动、算式Enter和非法恢复；取消／完成沿用原文档边界。九语言标题／字段／按钮接通并按文案测宽，网格颜色仍属首选项。唯一正式custom-grid-language-build成功，完整--custom-grid-check九语言及原网格开关／快捷键3.527秒exit0，法文实际图像已查看。详见[模块记录](custom-grid-language-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 等距视图设置九语言
+
+按实际IsoViewSettingsDialog及LivePreviewToggle接通全部窗口标签、动态阶数提示、颜色入口与底部操作，按文本测量字段／按钮最小宽度。保留原参数、独立颜色、预览／取消／保存与网格绘制算法。唯一正式构建成功，完整--isometric-check九语言及原绘制／对齐检查16.704秒exit0；法文实际窗口已查看。详见[模块记录](isometric-settings-language-migration-20261123.md)，整体INCOMPLETE。
+
+
+## 2026-11-23 切片属性与自动切片九语言及数值交互
+
+按实际 EditorToolOptions/NumberInput/FormField/LivePreviewToggle 接通两窗口九语言，复用共享非live数值和标签控件，保留小数草稿至核心归一化，修正物理位移未除界面倍率；属性应用、自动预览/取消/单次创建与历史不变。唯一正式 slice-settings-language-final-build 成功，完整 --slice-check 九语言36个窗口路径及原切片交互10.122秒exit0；法文两个实际窗口图像已查看。详见[slice-settings-language-migration-20261123.md](slice-settings-language-migration-20261123.md)。整体INCOMPLETE。
+
+
+## 2026-11-23 等距视图设置数值交互
+
+按实际 IsoViewSettingsDialog/NumberInput/FormField/file-preferences 补齐五字段共享live数值、算式提交、非法恢复和步进，阶数／单位／线宽标签按倍率和Shift拖动；原点组两个控制器不增加拖动，像素线宽保持禁用。保留全部预览／取消／保存失败及颜色、绘制逻辑。唯一正式构建成功，完整 --isometric-check 九语言及原绘制对齐15.514秒exit0，法文实际图像已核对。详见[模块记录](isometric-numeric-contract-migration-20261123.md)，关闭此前该窗口数值交互缺口；整体INCOMPLETE。
+
+
+## 2026-11-23 图片序列确认窗口九语言
+
+打开/拖入入口传入当前语言，按实际 sequence 键接通标题、计数说明、字段、选项、操作及两个序列错误，按译文测量按钮与说明换行；保留原批次、路径滚动、数值和异步导入行为。唯一正式构建成功，完整 --timeline-gif-drop-check 九语言窗口及原实际导入/取消/源工程保护7.826秒exit0；法文实际窗口已核对。详见[模块记录](image-sequence-language-migration-20261123.md)。共用加载进度文案和整体迁移仍INCOMPLETE。
+
+
+## 2026-11-23 图层样式主表单数值交互
+
+阴影偏移按实际NumberInput非live语义迁移，补表达式/恢复/步进/标签倍率及应用、重置基线；智能深度百分比滑条修正Shift10%语义。唯一正式构建成功，完整 --color-overlay-check 新数值及原六效果、布局、复制粘贴/拆分/栅格化/Undo7.912秒exit0，最终阴影页截图已查看。详见[模块记录](layer-style-numeric-contract-migration-20261123.md)。色标子窗与多语言保留，整体INCOMPLETE。
+
+
+## 2026-11-23 图层样式渐变色标子窗
+
+按实际GradientStopsEditor/NumberInput迁移位置非live算式与步进，接通双击颜色编辑，修正共享轨道5逻辑像素阈值和捕获释放。正式构建成功，独立测试偏好下color-overlay7.071秒、gradient-map0.998秒、gradient-shape7.446秒全部exit0；新增增删/反转/端点/阈值/颜色和原父级取消提交检查通过，实际子窗截图已查看。详见[模块记录](gradient-stops-child-migration-20261123.md)。多语言与全软件验收保留，整体INCOMPLETE。
+
+
+## 2026-11-23 图层样式及色标子窗九语言
+
+接通六效果侧栏/字段、单/多目标标题、渐变模式/抖动/内置预设及色标子窗的实际旧版译文，按内容测量侧栏、字段、窗宽和按钮；用户自定义名不改。原生额外中文成功提示及子窗说明按旧版移除，保留旧语言包英文回退。唯一正式最终构建成功，完整 --color-overlay-check 九语言六页/子窗取消及原六效果、历史等17.696秒exit0；法文描边与渐变映射实际截图已核对。详见[模块记录](layer-style-language-migration-20261123.md)，关闭前两轮语言接入缺口；俄文字形及全软件验收仍INCOMPLETE。
+
+
+## 2026-11-24 画布参考图属性控件
+
+依据实际旧版修正五数字框非live契约，补表达式/非法恢复/步进/标签倍率及单历史，按实际百分比域修正Shift滑条和连续按键历史；九语言标签/按钮/提示与最小宽度接通。实际运行暴露过期焦点事件UAF，按当前Manager焦点过滤并补初始焦点；空截图拒绝后用消息循环验收可见窗口。唯一正式最终构建成功，完整--canvas-references-check 3.828秒exit0，法文实际图像已核对。详见[模块记录](canvas-reference-controls-migration-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 笔刷与文件夹删除确认
+
+笔刷确认接入九语言名称模板/说明/动作并按文案测量；文件夹由单菜单确认改为实际旧版requestDialog对应的原生确认窗，明确文件夹及永久删除范围，复用原删除逻辑。唯一正式构建及完整--brush-library-panel-check 4.927秒通过，含九语言笔刷三取消路径、测试嵌套文件夹四路径和原部分失败/混合资源/持久化；法文实际窗口已核对。详见[模块记录](brush-delete-confirmation-migration-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 笔刷文件夹新建/重命名
+
+保留现有原生表单及文件库，按旧版补Unicode trim/空名称提示/失败保留/编辑清错，接通九语言字段、说明、模式按钮和成功消息，按文案测量布局。唯一正式最终构建成功，完整--brush-library-panel-check 7.200秒通过，含九语言取消、重名失败与成功保留内部笔刷及原删除回归；空帧拒绝后法文实际表单已核对。详见[模块记录](brush-folder-form-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 图层属性页语言
+
+现有字段/24种混合模式/颜色入口及单图层、组、多选标题接通旧版九语言，按钮按文案测宽，用户名称和既有事务不改。唯一正式最终构建成功，完整--metadata-normal-grid-check九语言无操作历史及原元数据/颜色/网格检查2.998秒exit0，法文实际页面已核对。详见[模块记录](layer-properties-language-migration-20261124.md)。组累积混合、随选择重绑定和锁定控件UI语义明确保留，整体INCOMPLETE。
+
+
+## 2026-11-24 图层组属性与锁定控件
+
+补齐全组目标累积混合选项、九语言说明和单目标有效锁定控件语义，沿用原组快照与历史。修复元数据历史草稿丢失未改变的缩略图缓存所有者；结构/像素失效路径保留。唯一正式Release构建成功，两项核心CTest全通过（3.84秒），正式--metadata-normal-grid-check 5.072秒exit0；来源1159与diff通过，strict1。见[模块记录](group-properties-contract-migration-20261124.md)。属性窗口随选择重新绑定仍未迁移，未新增人工截图验收，整体INCOMPLETE。
+
+
+## 2026-11-24 图层属性窗口选择随动
+
+按实际 LayerPropertyEditor 生命周期与 selectedRowsForProperties，选择变化时保留旧表单事务并提交，再绑定新目标；重复打开先提交、空选择保留现有表单，单组不误改隐含子层。放开实际名称行的原有弹窗输入阻断，沿用Ctrl/Shift选择与滚轮。最终唯一正式Release构建成功；完整--metadata-normal-grid-check 4.065秒exit0；文档事务/元数据两项CTest通过0.56秒；旧版实际生命周期3项通过18.55秒。关闭此前登记的随选择重绑定缺口，完整表单/全软件等价仍INCOMPLETE；无新增人工截图。详见[模块记录](layer-property-retarget-migration-20261124.md)。
+
+
+## 2026-11-24 图层属性混合目标与字段范围
+
+修正一组一层混选把叶层当单选而裁剪未修改名称/说明的问题；显式目标去重，菜单/双击/右键组属性入口排除隐含子层，保持其他右键命令范围。唯一正式Release构建成功；layer-metadata通过0.10秒，正式完整--metadata-normal-grid-check通过4.323秒，旧版实际事务12项通过9.60秒。来源1159/diff通过，strict1。见[模块记录](mixed-property-targets-migration-20261124.md)。关联瓦片集名称同步、完整预览调度与全软件验收保留，整体INCOMPLETE。
+
+
+## 2026-11-24 图层属性与瓦片集名称同步
+
+按实际 applyLayerName 承接预览/取消/提交/Undo/Redo及共享目标顺序；按目标合并既有字段历史，历史准备仅保留资源ID/名称并交换名称，资源像素所有者不变。唯一正式Release构建成功；两项核心CTest3.68秒通过，正式完整--metadata-normal-grid-check5.020秒exit0。实际旧版函数双目标顺序结果对照通过，来源1160/快照及diff通过，strict1。详见[模块记录](tilemap-property-names-migration-20261124.md)。关闭前轮登记的名称同步缺口，整体仍INCOMPLETE。
+
+
+## 2026-11-24 图层属性预览调度与收尾
+
+按实际LayerPropertyEditor接入16ms拖动合并、40ms批量输入延迟、即时字段排空，以及松开/关闭/重绑定/析构收尾。唯一正式Release构建成功；实际完整--metadata-normal-grid-check7.853秒exit0，旧版预览及生命周期5项通过10.34秒。原生整应用析构未单独运行专门夹具，无新增人工截图。来源1161/快照与diff通过，strict1；详见[模块记录](layer-property-preview-scheduling-migration-20261124.md)。整体仍INCOMPLETE。
+
+
+## 2026-11-24 图层属性关闭与文档身份
+
+关闭/新建/打开确认前先提交属性队列，再作dirty决策；直接标签关闭和文档换绑同样先结束旧事务。延迟预览绑定文档身份，拒绝写入替换后的工程。唯一正式Release成功，完整--metadata-normal-grid-check8.902秒exit0，含关闭确认取消、旧/新文档隔离和过期计时器真实检查。来源1161/快照及diff通过，strict1。见[模块记录](layer-property-session-lifetime-migration-20261124.md)；未单独执行整应用销毁夹具，整体仍INCOMPLETE。
+
+
+## 2026-11-24 自由瓦片源属性九语言
+
+按实际FreeTileSourcePropertiesDialog接通标题、字段、显隐/锁定提示、颜色及关闭提示九语言；按译文测量最小宽度并让实际窗口采用返回宽度。保留原事务/输入限制/共享源及颜色行为；无颜色格复用现有透明颜色材质。最终唯一正式Release成功，完整--layer-context-check14.392秒exit0，含九语言无修改历史/几何及原编辑关闭撤销检查。修正旧样式测试对已替换HEX输入框的查找，实际色值来源断言保留。来源1161/diff通过，strict1。见[模块记录](free-tile-source-language-migration-20261124.md)，无新增人工截图，整体INCOMPLETE。
+
+
+## 2026-11-24 自由瓦片实例属性表单
+
+按实际NumberInput/FormField补齐X/Y非live输入、算式/恢复/步进及标签拖动，保留核心整数截断和累计补丁；标题、24混合模式/6组、字段、镜像和关闭接通九语言，并按译文测宽。正式Release成功；完整--layer-context-check14.265秒exit0，含九语言无修改关闭和坐标/原编辑历史检查。来源1161/diff通过，strict1；见[模块记录](free-tile-instance-form-migration-20261124.md)。无新增人工截图，整体仍INCOMPLETE。
+
+
+## 2026-11-24 瓦片图层新建与转换表单
+
+补齐九语言、非live尺寸输入/算式/标签拖动、名称trim/回退、共享尺寸锁定/提示、转换说明、提交重入防护与原瓦片图标；实际转换现在写回新图层名并由原历史撤销。最终正式Release与测试目标构建成功，18个实际语言窗口及专项流程2.260秒通过，旧版对应测试5.95秒通过。广泛检查未通过：完整管理UI仍失败于tile选区Paste gate，tilemap-project在修复测试栈后失败于Cel active pixel selection atomic refusal；原断言保留，下一步需核对粘贴准入契约。来源1161/diff通过，strict1。见[模块记录](tilemap-layer-form-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 整Cel粘贴的选区与独立网格
+
+实际旧版3场景确认目标像素选区不拒绝整Cel粘贴、来源网格不要求等于图层默认资源。更新过时拒绝断言并移除运行时/读取中的额外尺寸限制，保留实际引用资源/ID/格数等校验及损坏负例。最终Release成功，完整tilemap-project1.93秒、完整正式--tileset-management-check15.454秒均通过；关闭上轮两个准入失败。来源1161/快照与diff通过，strict1。见[模块记录](whole-cel-paste-admission-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 自由瓦片图层新建表单
+
+按实际FreeTileLayerDialog及集合列表逻辑，接通九语言/默认名称、96字符限制、trim回退、共享集合数量提示和说明、原freeTile图标及提交失败保留/重入保护；零来源集合按旧版列入，核心仍沿用原新建来源回退。唯一正式Release成功，完整--layer-context-check15.190秒exit0，含九语言无修改取消、失败/重入和原新建/共享/图层流程。来源1161/快照及diff通过，strict1。见[模块记录](free-tile-layer-form-migration-20261124.md)。无新增人工截图，整体仍INCOMPLETE。
+
+
+## 2026-11-24 历史记录显示设置表单
+
+依据实际HistoryDisplaySettings和history-display-options，接通九语言标题/提示/搜索/计数/动作与144个已知操作类型，按所选语言排序并保留未知插件标签、稳定隐藏ID、即时生效和原有持久化保护。补齐Unicode空白及大小写子串搜索、译文测量与说明换行。首次构建暴露组件库Windows GetObject宏冲突，局部undef后最终正式Release成功；完整--history-panel-check5.286秒exit0，含九语言及原跳转/过滤/播放撤销流程。来源1161/快照及diff通过，strict1。见[模块记录](history-display-form-migration-20261124.md)。无新增人工截图，整体仍INCOMPLETE。
+
+
+## 2026-11-24 填充图案参数与预设表单
+
+依据实际FillPatternControl/NumberField/Presets和NumberInput/FormField，接通双模式九语言、预设分组/内置名/修改/提示/错误及测量布局，数字框改用共享非live表达式/恢复/步进/标签拖动，原滑条仍即时更新。保留原整数归一化、模式隔离、取消/重置/应用和独立预设持久化。正式Release成功；完整图案设置模块3.314秒exit0，含18个语言/模式窗口、输入与原预设/损坏文件保护。来源1161/快照及diff通过，strict1。见[模块记录](fill-pattern-form-migration-20261124.md)。无新增人工截图，整体INCOMPLETE。
+
+
+## 2026-11-24 工作区保存、管理与删除表单
+
+按实际App保存表单/WorkspaceManagerDialog/useAppWorkspaceLayout补齐九语言、保存范围/目录、类型及加载删除提示，96UTF16输入上限、空白禁用和提交保护，译文测宽/说明换行。核心原生工作区存储/布局不变。正式Release成功；完整命名工作区专项5.508秒exit0，含27个语言窗口取消、输入边界和原保存/载入/自动保存/复位/损坏文件/删除回退及文档隔离。来源1161/快照及diff通过，strict1。见[模块记录](workspace-forms-migration-20261124.md)。无新增人工截图，整体INCOMPLETE。
+
+
+## 2026-11-24 工程信息表单九语言与长标签
+
+按实际ProjectInfoDialog接通4摘要/9明细及颜色模式、标题/完成/关闭九语言。摘要和明细的标签/数值独立换行，测量标签列并按两侧文本确定行高，图层/组数保持旧版普通整数。正式Release成功；完整--project-information-check5.294秒exit0，含九语言默认/最小窗口、文字宽度、滚动和只读检查。来源1161/快照及diff通过，strict1。见[模块记录](project-info-form-migration-20261124.md)。日期字符串解析/系统locale显示等价、俄文字形与整体替换验收仍保留；无新人工截图，整体INCOMPLETE。
+
+
+## 2026-11-24 工程信息日期与区域格式
+
+复用现有QuickJS Date.parse和系统ICU，替换固定UTC前缀解析/固定日期格式及C语言区域数字显示；按系统区域与时区显示，保持UI语言独立。共享ICU加载器提取到platform层，现有扩展时钟正文不改。实际旧版formatDate/Date/Intl540组通过，包含9区域/3时区/20日期与大整数；修复AM/PM前窄空格及1582历法切换差异。正式Release成功；CTest格式对照0.28秒、extension-js25.20秒、正式九语言工程信息窗口5.670秒通过。来源1166/快照、架构703源码296目标及diff通过，strict1。见[模块记录](project-info-locale-migration-20261124.md)。关闭上轮标准日期/常用格式与系统区域显示缺口，不宣称任意引擎特有日期字符串穷尽等价；整体INCOMPLETE。
+
+
+## 2026-11-24 滤镜选择与LCD参数表单
+
+按实际FilterDialog/NumberInput/FormField补齐七项滤镜名称/说明与按钮九语言、测量布局和错误换行，LCD宽高采用共享非live表达式/恢复/步进/标签拖动。原40ms合并预览、独立不透明度、异步应用、资源和历史算法保持。正式Release成功；完整--filter-presets-check7.090秒exit0，含18个语言/模式取消与原预览/应用/Undo/Redo/自由瓦片资源流程。来源1166/快照及diff通过，strict1。见[模块记录](filter-dialog-form-migration-20261124.md)。无新增人工截图，整体INCOMPLETE。
+
+
+## 2026-11-24 文字工具窗口九语言
+
+按实际TextToolDialog接通创建/编辑标题、字段/选项、文字占位、字体来源/说明/操作提示及系统字体搜索标题，字体名和用户文本保持原样。四列与页脚按译文测量，原编辑/异步任务状态不变。正式Release成功，完整--text-tool-check144.942秒exit0，含18个语言窗口及原字体任务/输入法/局部历史/预览提交取消/画布命中与临时工具流程。来源1166/快照及diff通过，strict1。见[模块记录](text-tool-language-migration-20261124.md)。无新增人工截图；共用颜色弹窗内部文案和全软件替换验收仍保留，整体INCOMPLETE。
+
+
+## 2026-11-24 共用颜色编辑器九语言
+
+按实际ColorValueControl接通标题/已知角色、关闭、旧/当前颜色、采色、通道提示、空色板与900ms复制反馈九语言。沿用现有色板提供者式生命周期边界，Editor注册/清理共用语言入口，标题测宽；算法/采色/HEX/提交不变。正式Release成功；完整--color-editor-check3.616秒exit0，含九语言与原模式偏好/多弹窗/剪贴板/色板更新/边框命中检查。来源1166/快照及diff通过，strict1。见[模块记录](color-editor-language-migration-20261124.md)。关闭上轮文字工具共用颜色编辑内部文案保留项；无新增人工截图，整体INCOMPLETE。
+
+
+## 2026-11-24 补间主窗、曲线与路径编辑九语言
+
+按实际AnimationTweenDialog/Curve/Path/PreviewPlaybackControls接通三窗口文案、动态图层/时长、预设反馈和播放提示，译文测量按钮与换行说明，原数值/路径历史/生成不变。首次变换检查定位路径最小高度越界，恢复可容纳高度而保留显示范围断言。最终正式Release成功；完整moon-crossfade6.982秒、quantization-morph8.130秒均exit0，涵盖九语言取消和原变换/路径/端点/保存重开。最终路径图像已查看。来源1167/快照及diff通过，strict1。见[模块记录](tween-dialogs-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 描边窗口参数交互与九语言
+
+按实际OutlineDialog/OutlineStrokeControls将宽度和深色系数改为旧版滑条，智能色相显隐及独立记住颜色开关对齐；九语言字段/按钮/形状方向提示接通，位置选项按旧序映射。修复运行发现的底部重叠和截图发现的开关文字裁切。最终正式Release成功，完整--outline-check3.789秒通过，含九语言与原预览/应用/Undo/Redo/蒙版流程，最终截图已查看。来源1167/快照及diff通过，strict1。见[模块记录](outline-form-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 滤镜实时预览文字宽度复核
+
+按实际switch绘制区域修正图标与开关占位，最小窗口和控件宽度统一预留48逻辑像素，九语言检查增加文字可见宽度断言。唯一正式Release构建成功，完整滤镜专项7.049秒退出0；普通/LCD本次截图均已查看，实时预览文字完整。来源1167及快照、diff通过，strict1。见[滤镜模块记录](filter-dialog-form-migration-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 缩时预览、录制设置与清空确认九语言
+
+按实际TimelapseDialog/PreviewPlaybackControls及locale接通主窗、错误说明、录制模式/提示、控制与清空子窗九语言；按钮、标签、开关和提示随译文测量布局，记录帧数沿用系统区域格式。录制/缓存/清空/导出状态机保持。唯一正式Release构建成功，完整timeline-gif-drop 9.958秒exit0，新增18个语言窗口取消和布局检查，原预览/清空/导出/恢复检查保留。已查看本次中文正常与错误截图。来源1167/快照和diff通过，strict1；见[模块记录](timelapse-language-migration-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 缩时导出窗口九语言与摘要
+
+按实际TimelapseExportDialog接通四格式/双视频模式标题、字段、提示、位置模板和操作九语言；译文测量列宽/按钮、摘要与错误换行，恢复旧版短时长一位小数/长时长取整及系统区域帧数。编码、冲突、捕获和取消流程保留。首次新增语言窗与原测试关闭计时器冲突已修复检查顺序；最终正式Release构建成功，完整timeline-gif-drop11.943秒exit0，九语言全部模式和原实际文件检查通过，两张输出截图已查看。来源1167/快照和diff通过，strict1；见[模块记录](timelapse-export-language-migration-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 工程回溯九语言、日期与列表
+
+按实际ProjectRollbackDialog和formatBytes接通九语言、UI区域日期、二进制文件大小及半值舍入；行高/滚动/命中随换行统一，恢复按钮和底部按译文测宽。读取可关闭、恢复禁用关闭并只标记当前项；原恢复事务保持。最终正式Release成功，完整project-rollback2.215秒exit0，含九语言与原损坏/刷新/恢复/UndoRedo/磁盘不改写；日期540组0.49秒通过。来源1167/快照和diff通过，strict1；无新增人工截图。见[模块记录](rollback-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 关于窗口九语言与布局
+
+按实际useAppInformationDialogs about-v2接通九语言标题、简介、标签、许可、完成和链接失败回退。保留原生版本/旧版基线数据，原生基线标签提供明确适配翻译。默认460×360、最小380×310，标签列/详情高度按译文测量。正式Release成功，完整about-check2.464秒exit0，含九语言默认/最小窗口、原链接成功/失败、关闭入口和活动笔画保护。来源1167/快照与diff通过，strict1；无新增人工截图。见[模块记录](about-language-migration-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 使用帮助与技巧语言、搜索
+
+按实际HelpDialog承接中文/其它语言英文正文规则、九语言快捷键名称及关闭/诊断标签，测量底部按钮并补齐ECMAScript Unicode空白分词，默认尺寸沿旧版920×720。38篇实际legacy文章全字段对照一致。正式Release成功，完整help-check12.582秒exit0，18个窗口及搜索/默认/最小布局/导航通过；本次帮助/技巧截图已查看，俄语本地化字形仍缺，不能算俄语视觉通过。来源1167/快照和diff通过，strict1。见[模块记录](help-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 首页栏目管理九语言与收尾
+
+按实际HomeSectionManagerDialog接通九语言、完整格式说明和拖动/移除/目录提示，使用旧版folder/restore图标；三列格式、页脚按译文测量，默认/最小沿旧版并适配工作区。保留原排序/保存/目录筛选及移除不删文件。最终Release成功，完整home-sections3.452秒exit0，九语言及原完整流程通过，实际截图已查看。来源1167/快照和diff通过，strict1。见[模块记录](home-section-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 首页栏目展示、空状态与语言
+
+按实际HomeWorkspace接通新建/打开、栏目/overflow、工具提示与加载/错误/空列表九语言，译文测量入口列和标签、说明换行；空恢复列表按旧版隐藏标签及overflow项。保持文件/恢复/筛选/排序写入路径。正式Release成功，完整home-sections3.949秒exit0，含九语言和原完整目录操作流程。来源1167/快照与diff通过，strict1；无新增人工截图。卡片正文/新闻仍保留核对，不扩称全部首页完成。见[模块记录](home-section-surface-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 首页卡片九语言与恢复时间
+
+按实际HomeWorkspace接通隐私/预览/颜色模式/恢复模板和动作提示九语言；恢复时间沿UI区域的月日时分显示并缓存，保留既有时间归一化和预览/虚拟行算法。正式Release成功，日期540组扩展Intl对照0.56秒通过，完整recent-projects2.350秒与home-recovery2.658秒exit0，原预览/文件保护/恢复与10000条目虚拟化保留。恢复卡片截图已查看；最近文件截图为黑帧，不计视觉通过。来源1167/快照与diff通过，strict1；任意旧日期字符串、俄文字形与整体替换验收保留。见[模块记录](home-card-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 最近文件卡片实际显示验收
+
+修正专项截图前未完整处理系统/延迟绘制消息的采集问题，保留空白断言与全部行为检查；不改产品逻辑。最终正式Release成功，完整recent-projects2.656秒exit0，小/中/大与隐藏四张有效截图已逐张查看，关闭上轮中文最近卡片黑帧证据缺口。两次中间黑帧检查失败保留，不计通过。来源1167/快照与diff通过，strict1；见[记录](recent-card-visual-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 更新说明与新闻九语言
+
+按实际LatestReleaseDialog/HomeWorkspace接通九语言正文、摘要、计数、标题模板和完成按钮，UI区域日期缓存显示，保留原生旧版历史标识与版本/已读身份。9版本120处消息引用与旧版九语言逐项一致。正式Release成功，完整release-notes9.202秒、home-announcements3.983秒exit0，18个语言窗口与原动画/滚动/入口流程通过；长版本保留滚动断言，短历史适配旧版最小高度不强求overflow。中文截图已查看，所有语言静态视觉与俄文字形仍保留。来源1167/快照和diff通过，strict1；见[记录](release-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 首页横幅九语言与提示
+
+按实际HomeWorkspace接通作者、作品/作者/轮播页提示九语言，作者绘制与点击区共用译文测量并缓存。保留作品名/作者URL、扫描/预览/键盘、8秒轮播与原动画。正式Release成功，完整home-banner3.127秒exit0，九语言逐作品与原完整入口/错误/动画像素检查通过，本次截图已查看。来源1167/快照与diff通过，strict1；俄文字形和整体视觉验收保留。见[记录](banner-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 首页四个资源入口接通
+
+接通现有禁用的工程备份、使用帮助、使用技巧及Steam入口。按实际legacy创建/打开配置备份目录、精确Steam URL，复用现有帮助窗口和系统启动回调；保持pending禁用、错误可见与作品状态。正式Release成功，完整home-sections5.449秒exit0，真实按钮/失败/目录/URL/帮助窗口与原目录流程通过；相邻home-announcements3.640秒通过。系统启动均拦截，无外部启动。来源1167/快照和diff通过，strict1。见[记录](home-resource-actions-migration-20261124.md)，社区/语言/完整推广卡片及整体替换验收保留，整体INCOMPLETE。
+
+
+## 2026-11-24 首页社区链接与语言确认窗口
+
+接通QQ/官网/Steam/GitHub和语言入口，原11×11图标按旧SVG坐标/alpha直接转换；九语言提示及选择窗口保留原语言名/旧顺序、草稿取消/确认后原子存储/失败留窗与位置记忆。最终正式Release成功，完整home-sections7.165秒exit0，四精确URL（启动拦截）、18个确认/取消及受控失败/作品保护和原目录流程通过；语言窗口截图已查看，俄文字形仍缺。来源1170/快照/架构和diff通过，strict1；见[记录](home-community-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 画廊删除确认与失败保护
+
+按实际HomeWorkspace改用已有通用确认组件，九语言标题/详细风险/删除工程按钮及成功失败状态，返回最小宽度适配长文案。原删除/置顶/最近/示例退出逻辑保持。正式Release成功，完整gallery5.702秒exit0，九语言27次取消和真实文件占用失败保护、原成功/打开/10000条虚拟化通过；实际确认截图已查看。来源1170/快照与diff通过，strict1。见[记录](gallery-confirmation-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 最近文件移除与失败提示
+
+按实际HomeWorkspace接通九语言移除文件不删模板和空菜单标签；打开失败保留原弹窗并同步卡片错误/状态。最终Release成功，完整recent-projects3.278秒exit0，九语言实际移除/文件保护与原完整最近流程通过。来源1170/快照和diff通过，strict1；无新增人工截图，见[记录](recent-messages-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 首页恢复失败提示
+
+按实际workspace-commands-recovery接通读取/删除恢复记录失败九语言，保留抑制、记录及文件保护。正式Release成功，完整home-recovery3.886秒exit0，九语言真实占用失败与原sidecar/重试/打开/保存/在途恢复/虚拟化流程通过。来源1170/快照与diff通过，strict1；读取失败无新增专用夹具，无人工截图，见[记录](recovery-errors-language-migration-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 恢复打开名称与成功失败提示
+
+按实际RecoveryService.restore和workspace restoreRecovery接通九语言恢复名称、成功和失败消息；失败保留详细错误，原孤儿／pending名称回退、来源及保存保护保持。最终正式Release成功；完整home-recovery5.161秒、timeline-gif-drop12.573秒exit0，新增九语言真实成功／损坏打开与原保存清理、关闭保留、在途恢复和虚拟化均通过。两次中间夹具干扰失败已修正检查顺序，不计通过。来源1170／快照和diff通过，strict1；无新增人工截图。见[模块记录](recovery-open-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 首页Steam完整卡片
+
+按实际HomeWorkspace补齐原生此前只有按钮的Steam卡片：品牌标题、原11×11图标、原Logo、九语言说明及愿望单。说明／按钮按字体换行，卡片和新闻位置共用高度，保持资源列宽度、物理裁切与现有启动器。最终正式Release成功；完整home-sections7.256秒、home-announcements3.900秒exit0，实际2×卡片截图已查看。首轮宽度断言及一次包装器类型编译失败已修正，不计通过。来源1170／快照／diff通过，strict1；见[模块记录](home-steam-card-migration-20261124.md)。同时按既有后续证据纠正覆盖表和普通导出文档中已收口的切片／渐变失败描述，未重复实现。整体INCOMPLETE。
+
+
+## 2026-11-24 共享加载进度九语言
+
+按实际OpenProgressOverlay补齐加载标题、解析正文、保持窗口说明九语言及换行测宽，普通文件／恢复／图片序列／横幅统一接入；保留后台future、快速抑制、隐藏继续读取及延后关闭。最终正式Release成功；完整timeline-gif-drop13.720秒、home-recovery5.314秒、home-banner3.673秒exit0，九语言真实待完成窗口及原链路通过，实际2×进度截图已查看。一次const验收签名编译错误已修正，不计通过。来源1170／快照／diff通过，strict1；见[模块记录](open-progress-language-migration-20261124.md)，不扩大为全部文件错误文案或整体替换完成。
+
+
+## 2026-11-24 未保存确认与文件失败反馈
+
+按实际窗口关闭／closeDocument接通九语言标题、作品名、说明、取消放弃保存顺序及Tab排列，按钮测宽，长名称沿现有错误正文区完整滚动。普通打开／保存失败标题及确定按钮本地化，详细错误保留，移除不适用于保存后清理失败的固定未改动声明。最终正式Release成功；完整native-save15.196秒、pending-gradient-io9.675秒exit0，九语言27次取消／真实打开保存失败及1200字名称滚动、原生命周期通过。实际2×确认截图已查看；来源1170／快照／diff通过，strict1。见[模块记录](file-confirmation-language-migration-20261124.md)，其它专用错误文案及整体替换验收保留。
+
+
+## 2026-11-24 保存进度类型与结果九语言
+
+按实际SaveProgressOverlay与saveActive接通普通保存／另存为运行及完成标题、正文、说明九语言，按译文换行测宽；精确／旧修订回执分别使用原完成／仍有新修改提示。真实saveAs请求只在持久化边界传入本次反馈，保存队列／100ms寿命／隐藏继续保存保持。最终正式Release成功；完整native-save18.232秒、pending-gradient-io9.831秒exit0，新增九语言27次真实写盘及旧修订dirty／原像素回读通过，实际另存为进度截图已查看。来源1170／快照／diff通过，strict1；见[模块记录](save-feedback-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 九语言字体缺口定位
+
+已证实俄文方框来自配置Fusion10px原始BDF无西里尔字形，加载器未过滤；上游2026.11.10全部7种10px等宽变体同样缺失。新增可复现目录核对：九种语言各3397消息，俄语缺59种字符，中文／英文各6种俄语名称字符，韩文缺1种标点，其余5种目录无缺字。严格字形检查按真实缺口exit1；未改程序字体／渲染器／字号，等待用户对仅缺字备用字体的选择。见[字形核对](ui-font-coverage-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 保存格式兼容窗口九语言
+
+按实际workspace保存请求接通两类窗口标题、10类损失说明和动作九语言；修正旧中文循环节／录像／禁用帧表述，保留审批与保存路径。原生长内容滚动、按钮换行及窗口范围限制已接通。最终正式Release成功；完整aseprite-save7.695秒、native-save18.158秒exit0，九语言54次取消及原真实保存／重开／失败流程通过。两张实际2×窗口截图已查看。来源1171／快照／diff通过，strict1；见[模块记录](save-format-dialog-language-migration-20261124.md)，字体及额外参考图损失提示仍按待决项保留，整体INCOMPLETE。
+
+
+## 2026-11-24 另存为与录像选择九语言
+
+按实际SaveAsDialog/FileLocationPicker接通主表单、12格式、倍率、位置菜单、扁平化说明、携带复选项和按钮九语言，文字测宽／复选项换行；原生录像选择三结果保留并本地化，短操作标签明确登记为原生适配。最终正式Release成功；完整native-save20.741秒、pending-gradient-io9.740秒exit0，九语言12格式布局、27次录像选择及原实际输出／便携重开／失败重试通过。两张实际2×法文窗口截图已查看。来源1171／快照／diff通过，strict1；见[模块记录](save-as-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 保存格式确认键盘选择
+
+核对实际App.tsx确认按钮后，移除原生弹窗无条件Enter选择工程的差异；Enter／小键盘Enter／空格沿现有LAF按钮焦点按下抬起执行，Escape仍取消。最终正式Release成功，完整aseprite-save8.112秒exit0，15组按键／按钮组合及原九语言取消、审批和真实保存重开通过。无绘制改动或新增截图；来源1171／快照和diff通过，整体INCOMPLETE。见[模块记录](save-format-dialog-language-migration-20261124.md)。
+
+
+## 2026-11-24 普通导出主窗九语言
+
+按实际ExportDialogHost/FileLocationPicker接通静态／动画／帧序列主窗字段、格式与目标／范围／方向／修剪选项、位置菜单、预设操作和普通单文件完成／错误标题九语言。按完整格式名与底部操作测量最小宽度，预设输入为译文按钮留位；保持数值／格式／编码流程。最终正式Release成功；完整export-dialog14.452秒、pending-gradient-io20.244秒exit0，新增九语言27种状态及原实际输出／撤销／取消／渐变衔接通过。实际2×法文主窗合成图已查看。来源1171／快照／diff通过，strict1；见[模块记录](export-form-language-migration-20261124.md)。部分原生批量状态和全软件替换验收继续保留，整体INCOMPLETE。
+
+
+## 2026-11-24 批量导出冲突与结果反馈
+
+按实际workspace-export-conflicts承接完整文件名／建议名、覆盖／重命名／批量选择与取消，复用原生可滚动对话框并沿旧版420默认宽度分行操作。九语言批量进度、成功计数、错误与取消反馈接通，原任务／策略／部分文件保留不变。最终正式Release成功；完整export-dialog45.016秒、sheet-open-after2.489秒、frame-png-export1.879秒、layer-export3.626秒全部exit0，九语言和原真实文件断言保留，最终法文2×截图已查看。来源1171及快照通过，strict1、diff0。见[模块记录](batch-export-feedback-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 精灵表导出表单九语言
+
+按实际SpriteSheetExportDialog接通三页、选项、说明、默认文件名及操作九语言。按译文测量宽度，修复实际发现的俄语四布局并排溢出，屏宽不足时排为两行。最终正式Release成功；完整sheet-new-document24.179秒、sheet-open-after8.720秒exit0，九语言×三页及原预览／真实文件流程通过。法文布局和输出截图已查看，精灵图页黑帧不计视觉通过。见[记录](sprite-sheet-language-migration-20261124.md)，内部生成名称／其它反馈和整体替换验收继续保留，整体INCOMPLETE。
+
+
+## 2026-11-24 精灵表生成名称与结果反馈
+
+按实际workspace-commands-session把九语言文档／图层名称直接传入预览和正式创建，不添加重命名历史；created／exported模板代入单张计数，已知核心错误本地化、其它原生错误保留详情。最终正式Release成功；完整sheet-new-document34.713秒、sheet-open-after8.510秒exit0，九语言结果与原文件流程通过。来源1171及diff通过、strict1；见[模块记录](sprite-sheet-language-migration-20261124.md)。没有扩大视觉验收，整体INCOMPLETE。
+
+
+## 2026-11-24 精灵表导入表单九语言
+
+按实际导入组件接通九语言标签／选项／完整说明／计数与动作，译文测宽、数值标签独立成行，修复带间距时的复选项重叠。最终正式Release成功，完整sheet-import19.893秒exit0，新增九语言布局与原完整导入流程通过；最终法文截图已查看。来源1172及diff通过、strict1。见[记录](sprite-sheet-import-language-migration-20261124.md)，错误反馈／文件选择器／结果图层名与整体验收仍保留，整体INCOMPLETE。
+
+
+## 2026-11-24 精灵表导入结果与错误反馈
+
+按旧版导入layer译文，将当前语言名称传入后台结果，在原有单次安装事务内生效；已知参数／帧上限／空结果／源变化错误、Windows选择器标题和筛选标签本地化，底层详情保留。最终正式Release成功，完整sheet-import19.896秒exit0，九语言真实导入与UndoRedo、原完整流程通过。来源1172与diff通过、strict1。见[模块记录](sprite-sheet-import-language-migration-20261124.md)，预览区原始错误文案及整体替换验收仍保留，整体INCOMPLETE。
+
+
+## 2026-11-24 精灵表导入预览错误语言
+
+预览复用主窗错误翻译并显式共享语言属性，错误按宽度换行、限制区域高度并支持区内滚轮。最终正式Release成功，完整sheet-import19.932秒exit0，九语言非法参数／行宽／修正清除及原完整流程通过。长错误滚动专项和错误截图仍待验证；见[记录](sprite-sheet-import-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 精灵表预览错误滚动验收
+
+完整sheet-import21.576秒exit0，九语言真实滚轮验证长错误首尾／区内视图不变／区外缩放／内容变更重置，法文实际非法参数截图已查看。按当前换行高度钳制偏移。最终正式Release成功，来源1172及diff通过、strict1；关闭上一轮滚动与截图证据缺口，见[模块记录](sprite-sheet-import-language-migration-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 提取颜色表单与结果九语言
+
+按实际PalettePanel提取窗口及extractFromImage接通三方式／说明／名称／计数结果九语言，测量布局并修复截图发现的底部重叠。保留算法、临时库身份、合并及撤销语义。正式Release成功，extraction-names5.965秒、append-extraction-count2.321秒exit0，九语言27种结果及原完整专项通过，最终法文截图已查看。来源1173与diff通过、strict1。见[记录](palette-extraction-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 保存色板九语言
+
+按实际PalettePanel接通保存窗口与结果九语言，操作译文测宽分行、当前色板按钮换行并计算高度。保留PNG／库写入与身份。正式Release成功，palette-paths14.964秒、palette-library10.742秒exit0，九语言与原文件流程通过，最终法文截图已查看。透明RGB夹具按原导入入口修复而非改动ID0语义。见[记录](palette-save-language-migration-20261124.md)，超长覆盖名称、系统格式标签及色板库整体验收继续保留，整体INCOMPLETE。
+
+
+## 2026-11-24 保存色板系统文案与长名称
+
+接通PNG选择器九语言标题与格式说明，九语言120字符覆盖按钮验证完整换行／高度／范围，修正实际图标占位测量。最终正式Release成功，palette-paths15.246秒、palette-library11.790秒exit0，原真实保存流程保持。来源及diff通过、strict1；关闭保存模块上一轮两项保留，色板库与整体迁移仍INCOMPLETE。
+
+
+## 2026-11-24 色板库界面与导入九语言
+
+接通色板库标题／空态／操作／删除菜单与导入选择器九语言，操作测宽保持原滚动和预览池。正式Release成功，palette-library14.160秒、palette-import2.191秒exit0，九语言及原完整专项通过，最终法文截图已查看。来源1173与diff通过、strict1；内置色板原生隐藏差异明确保留，见[记录](palette-library-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 内置色板隐藏语义复核
+
+实际旧版UI本就隐藏内置色板，底层API才禁止删文件，纠正上一轮据文案作出的差异判断。修复原生隐藏后误报文件删除与刷新重新绑定活动ID，隐藏ID去重。正式Release及完整palette-library14.435秒exit0，资源文件／消息／活动身份／revision保护和原流程通过。来源与diff通过，整体INCOMPLETE。
+
+
+## 2026-11-24 色板导入应用失败反馈
+
+修复导入调用的应用函数吞掉异常后仍写成功消息的问题，共用文档应用逻辑向导入失败分支传播异常。实际ID耗尽验证像素／色序／历史保护及失败提示；正式Release成功，palette-import2.389秒、palette-library14.636秒exit0。来源与diff通过，见[记录](palette-library-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 色板颜色命名九语言
+
+按实际palette-color-name窗口接通标题／字段及保存取消九语言，测量宽度和按钮。正式Release成功，完整palette-rename-trim2.270秒exit0，九语言取消及原名称／空值／历史检查通过。来源与diff通过，无新增截图，整体INCOMPLETE。
+
+
+## 2026-11-24 调色板操作菜单九语言
+
+按实际PalettePanel接通操作／排序子菜单及同步提示九语言，保留结构、勾选与命令。正式Release成功；palette-sort2.473秒、palette-gradient1.779秒、palette-sync1.752秒exit0，九语言实际打开关闭及原算法撤销流程通过。来源1173与diff通过，无新增截图；见[记录](palette-menu-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 调色板禁用渐变提示
+
+接通旧版未满足选区要求的渐变提示，九语言验证菜单勾选与准入。正式Release成功，排序2.475秒／渐变1.743秒／同步1.922秒均exit0，来源与diff通过；无新增悬停截图，整体INCOMPLETE。
+
+
+## 2026-11-24 色板库删除失败与重试
+
+对照实际旧版删除顺序，现有原生逻辑保持不变；补齐九语言真实文件占用失败，验证文件／列表／活动色板／窗口／像素／色板／历史保护，以及释放后重试删除和身份清空。唯一正式Release成功，完整palette-library14.785秒exit0，原完整库流程保留。来源1173及快照、diff通过，无新增视觉验收；见[模块记录](palette-library-language-migration-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 色板库刷新身份与保存名称
+
+按实际旧版刷新首选ID逻辑，修复活动文件消失后错误绑定同色副本、外部改名后保存名称未同步；隐藏ID仅过滤内置色板。打开保存保留临时身份与草稿，同时不恢复已失效活动ID。实际文件改名／移动、同色匹配、目录读取失败及保存窗口均通过，文档和历史不变。最终正式Release成功，完整palette-library14.621秒exit0；两次中间夹具失败保留，产品契约未放宽。来源1173及快照、diff通过；见[模块记录](palette-library-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 色板库错误详情九语言
+
+接通文件系统错误码／路径及无效编码回退九语言，正常原始详情保留。核对旧版内置名称翻译表为空，继续保留资源原名。唯一正式Release成功，完整palette-library13.887秒exit0，含九语言真实占用错误及原刷新／删除／保存／预览检查。来源1173和快照、diff通过，无新增视觉验收；见[模块记录](palette-library-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 调色盘设置菜单九语言
+
+主调色盘和附加调色盘共用旧版color.*译文，覆盖样式／月环中心／色相吸附／颜色级数及说明，保留原数值／回调／偏好。唯一正式Release成功，完整moon-crossfade7.497秒exit0，九语言菜单回调及原月环／补间流程通过。初次运行截图路径因启动目录错误失败，按预期仓库根目录重跑通过，未改代码。来源1173／快照及diff通过，无新增菜单截图。见[模块记录](picker-menu-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 调色盘菜单实际显示检查
+
+通过正式程序默认2×实看中文色相吸附与法文颜色级数子菜单，勾选／译文／边框未见裁切重叠，保存有效法文截图picker-menu-fr-live.png。原语言已恢复中文，未改画布或数值；无源码变更或重编译。月环中心、其它语言和悬停逐项显示仍保留，见[记录](picker-menu-language-migration-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 工作区栏目标题与操作九语言
+
+14个栏目标题及隐藏／停靠／显示密度／实例设置／清理瓦片／相对明暗共用菜单接通当前语言；动态历史步数和实例图层原名保持，独立调色盘使用登记的原生短名排版。唯一正式Release成功，完整docking8.343秒exit0，九语言标题和原分组／浮动／拖动通过，法文实际截图已查看。来源1174及快照、diff通过；见[模块记录](panel-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 历史面板语言刷新
+
+按实际旧版保留已保存entry.label，仅起点随语言刷新；补齐原生语言单独变化不更新列表的问题，保留滚动与历史身份，偏好错误提示接通九语言。唯一正式Release及完整history-panel7.407秒exit0，原跳转／过滤／局部撤销／键盘／局部刷新通过。来源1174与快照、diff通过；新操作名称生成的全命令语言覆盖及整体替换验收仍保留，见[记录](history-panel-language-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 历史多语言类型等价
+
+执行实际旧版history-display-options映射及九语言目录，生成1258别名，修复外语记录不能按同类中文类型隐藏的问题；保留自定义标签、历史原文和真实位置。唯一正式Release成功，history-panel核心0.03秒／正式面板7.229秒通过，生成漂移及来源1175／快照／diff通过。新记录名称的全命令语言生成仍保留，见[模块记录](history-multilingual-types-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 新历史记录的语言捕获
+
+统一入栈处接入当前已登记目录标签，旧记录不重译；核心文字接口与UI隔离，脚本提交保留显式原文。正式Release成功，历史核心0.02秒／完整面板7.117秒／Lua调用8.73秒通过。正式英语新建图层New Layer及Undo、切回中文保留旧英文记录已实际验证。静态抽查发现23种字面标签尚未映射、后台未注册线程仍保留原文，未宣称全标签完成。来源1177及快照、diff通过；见[记录](history-label-creation-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 历史标签明确别名对齐
+
+按实际旧版源码补齐16种标签及九语言144条目录值，保留脚本原文和未知标签。正式Release成功，历史核心0.03秒、完整面板7.906秒通过。静态23种缺口降为7种待核对／固定原文，未扩大完成声明。来源1177及快照、diff通过；见[记录](history-label-aliases-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 历史标签操作上下文
+
+分开图层重排与像素移动名称，魔术橡皮擦使用实际快捷键九语言名称，GIF恢复旧版固定标签，回档固定标签确认保留。正式Release成功，历史核心0.03秒／完整面板7.418秒和18条运行目录检查通过。替色／蒙版／自由瓦片绘制仍待按入口核对，来源1177及快照、diff通过，见[记录](history-label-contexts-migration-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 替色历史目标命名
+
+替色窗口按实际旧版目标记录名称，覆盖全局／图层／选区／所选图层／帧／单元格及循环节，保留色板原有名称；普通调整使用自身标签。正式Release成功，完整color-replacement3.852秒exit0，九语言映射和实际全局／单元格历史、原UndoRedo／蒙版／浮动流程通过。来源1178和快照、diff通过，见[记录](replacement-history-scope-migration-20261124.md)。独立笔画标签传播及整体迁移仍INCOMPLETE。
+
+
+## 2026-11-24 特殊笔画历史名称传播核对
+
+实际工具入口已有HistoryLabelScope，蒙版／自由瓦片核心备用字面不等于真实UI名称。新增真实两分支×五标签的单次入栈／UndoRedo／取消验证，完整history-panel核心0.20秒通过；首轮蒙版空图层夹具按原准入补齐。未改产品或重编正式程序，来源1178与快照、diff通过。见[核对记录](special-stroke-history-verification-20261124.md)，其它组合及整体迁移仍INCOMPLETE。
+
+
+## 2026-11-24 缩时保存等待与导出反馈
+
+保存等待窗和失败前缀九语言接通，四格式系统筛选和标题本地化，完成结果按实际格式／帧数使用旧版模板。唯一正式Release成功，完整timeline-gif-drop18.750秒exit0，九语言等待成功／失败及原录制／预览／清空／导出／恢复流程通过。来源1178及快照、diff通过，无新增人工截图；见[记录](recording-feedback-migration-20261124.md)，整体INCOMPLETE。
+
+
+## 2026-11-24 缩时图片导出失败重试验收
+
+补齐实际PNG目标占用失败及同窗口解除占用后重试，原文件字节／草稿／按钮状态保护、成功格式／帧数／路径及解码像素均通过。最终正式Release成功，完整timeline-gif-drop16.650秒exit0，原视频失败重试与录制／恢复流程保留；生产逻辑未改。来源1178及快照、diff通过，无新增截图，见[记录](recording-image-retry-verification-20261124.md)。整体INCOMPLETE。
+
+## 2026-11-24 缩时导出任务取消与表单保留
+
+按 legacy TimelapseExportDialog.tsx 的 pending 表单生命周期，运行中的取消按钮与 Escape 仅请求取消任务，完成后恢复同一表单和草稿；空闲取消与标题关闭仍退出窗口。唯一正式 Release 构建通过，完整 timeline-gif-drop 检查 17.205 秒 exit0，覆盖取消后表单恢复、PNG 目标占用失败与解除占用后的成功重试。无新增人工截图；整体迁移仍 INCOMPLETE。
+
+## 2026-11-24 缩时取消分支确定性验收
+
+读取回调门控排除占用失败抢先完成，确认取消状态、空完成路径、草稿／窗口与目标文件保持，随后同窗口失败和成功重试通过。唯一正式 Release 重编译成功，完整 timeline-gif-drop 16.317 秒 exit0。见 recording-image-retry-verification-20261124.md；整体仍 INCOMPLETE。
+
+
+## 2026-11-24 缩时写入完成与取消竞争
+
+按旧版写入后取消检查修复原生完成回执误报：worker 已完成、UI 尚未处理时取消，保留已写文件和表单，不发布成功路径。确定性完成 future 及真实读取取消／失败／重试检查通过；唯一正式 Release 成功，完整 timeline-gif-drop 17.243 秒 exit0。详见 recording-image-retry-verification-20261124.md；整体仍 INCOMPLETE。
+
+
+## 2026-11-24 工程参考图库剪贴板目标隔离
+
+实际面板补齐读取期间切换工程、目标浮窗关闭、非法像素和读取异常检查，验证双工程库／资源指针／revision／历史／画布保护及原工程视图恢复。正式 Release 构建通过，完整 reference-panel 3.033 秒、reference-images 核心0.50秒通过。无产品逻辑变化或新增人工截图，详见 reference-resource-view-migration-20261123.md；整体仍 INCOMPLETE。
+
+
+## 2026-11-24 工程参考图库九语言
+
+主面板与浮窗接通旧版按钮提示／空态／粘贴错误／标题九语言，空态按宽度换行。唯一正式 Release 成功，完整 reference-panel 3.418 秒 exit0，九语言反馈及原目标隔离／导航检查通过。无新增人工截图；偏好读写错误与长文本视觉验收保留。见 reference-resource-view-migration-20261123.md，整体仍 INCOMPLETE。
+
+
+## 2026-11-24 独立参考浮窗粘贴目标修复
+
+补上旧版实际活动工程身份检查，修复浮窗保留旧Document绑定时，读取剪贴板期间切换工程仍向旧工程添加资源的缺口。正式 Release 构建成功，完整 reference-panel 3.519 秒 exit0，双工程资源／revision／历史／画布及窗口选择保护通过。详见 reference-resource-view-migration-20261123.md；无新增人工截图，整体仍 INCOMPLETE。
+
+
+## 2026-11-24 工程参考图库文件生命周期
+
+实际面板检查串起半透明粘贴／原子落盘／真实文件重开／普通PNG导出隔离／浮窗粘贴与实际删除按钮／删除后再次保存重开。资源像素、选择回退、metadata dirty及作品历史隔离通过，保留前述目标隔离与九语言检查。唯一正式 Release 成功，完整 reference-panel 4.106 秒 exit0；无产品改动或新增人工截图，详见 reference-resource-view-migration-20261123.md。整体仍 INCOMPLETE。
+
+
+## 2026-11-24 扩展定时器注册时钟
+
+修复运行时／窗口VM空闲后注册定时器按旧pump时间提前触发，使用实际单调时钟从注册时起算。双VM宿主回调延时／取消／参数／重复定时器通过。唯一正式Release及测试构建成功，完整extension-js25.10秒通过，正式操作事件入口5.606秒exit0。来源／差异检查通过；见quickjs-native-runtime.md，整体仍INCOMPLETE。
+
+
+## 2026-11-24 原生扩展窗口请求生命周期
+
+修复发送序列化异常后pending闭包滞留，复用Runtime发送失败清理并匹配256待响应预算；明确拒绝超限，正常／错误响应释放名额，后续重试可用。连续失败／满额／响应／重试与原实际表单重启关闭流程通过。唯一正式Release成功，完整extension-js25.10秒及正式事件入口6.161秒通过；见quickjs-native-runtime.md。整体仍INCOMPLETE。
+
+
+## 2026-11-24 扩展console诊断转发
+
+修复窗口所有日志被记成error、运行时普通日志覆盖状态提示的问题，两路保留五种级别及扩展身份并走原生console。真实runtime/form逐项验证且不重复report。唯一正式Release成功，完整extension-js25.34秒、正式操作事件6.381秒通过；来源及diff通过。详见quickjs-native-runtime.md；整体仍INCOMPLETE。
+
+
+## 2026-11-24 扩展嵌入窗口返回契约
+
+对照旧版embedded分支验证两项明确空操作、五项宿主管理几何拒绝，修正窗口诊断console缺少窗口ID；实际form验证事件message/level/windowId。正式Release成功；完整extension-js25.20秒和正式事件5.737秒通过。首轮原生产观察器失败未复现、原因未确认，已增强错误详情且保留断言，详见quickjs-native-runtime.md。来源及diff通过，整体仍INCOMPLETE。
+
+
+## 2026-11-24 扩展事件监听器交付
+
+修复单监听器异常中断后续交付、分发中新增监听器立即收到当前事件的问题，沿旧浏览器语义快照交付并检查移除。双VM顺序／异常／增删检查通过。唯一正式Release成功，完整extension-js25.09秒、正式事件入口5.724秒通过。此前观察器偶发失败仍未确认原因。来源及diff通过，详见quickjs-native-runtime.md；整体仍INCOMPLETE。
+
+
+## 2026-11-24 扩展停用清理异常隔离
+
+修复呈现器close异常跳过表单／VM／会话清理，全部清理完成后报告首错，析构捕获异常。实际抛错呈现器验证销毁、注销、重复stop和同ID重启。唯一正式Release成功，完整extension-js25.18秒与正式事件入口6.141秒通过；来源及diff通过，详见quickjs-native-runtime.md。整体仍INCOMPLETE。
+
+
+## 2026-11-24 扩展正常关闭异常清理
+
+先移除Page所有权再调用外部关闭，修复关闭异常后的重复close；完成本轮清理后报告首错。正常关闭／停用双路径验证一次销毁、注销和同ID重启。唯一正式Release成功，完整extension-js25.30秒、正式事件入口5.877秒通过。来源及diff通过，详见quickjs-native-runtime.md；整体仍INCOMPLETE。
+
+
+## 2026-11-24 扩展原始执行错误保留
+
+修复执行错误被次级清理错误覆盖的问题，保持error()与对外异常一致，同时完整释放并可重启。真实双异常命令夹具通过；启动分支仅源码核对。正式Release成功，完整extension-js25.84秒、正式事件入口5.797秒通过。来源及diff通过，见quickjs-native-runtime.md；整体仍INCOMPLETE。
+
+
+## 2026-11-24 扩展启动生命周期
+
+每会话只允许启动一次，拒绝停止后访问已释放VM及重复执行入口；失败启动的排队写入／命令清除、令牌失效、重复stop与新会话交付通过。唯一正式Release成功，完整extension-js25.22秒、正式事件入口6.052秒通过；来源及diff通过，见quickjs-native-runtime.md。整体仍INCOMPLETE。
+
+
+## 2026-11-24 扩展窗口替换失败回滚
+
+来源：`legacy/src/renderer/src/components/extensions/ExtensionRuntimeHost.tsx` 的单嵌入对话框替换、`ExtensionWindow.tsx`，以及原生 `WindowServices::open` 先成功再发布契约。原生候选呈现器与 VM 创建后，旧呈现器关闭抛错会导致候选未经显式关闭便析构；现在失败分支显式关闭候选，保留首个异常。旧页面仍由原会话持有，后续替换成功后释放。
+
+唯一正式 Release 和 extension-js-tests 构建成功。新增实际 SessionHost → WindowRouter → JsForms 用例检查旧窗口保留、候选关闭及销毁、原错误、随后重试与最终清理；夹具首次漏写必需的 runtime 权限，补齐后完整 extension-js CTest 25.38 秒通过。无人工图像验收。
+
+正式 `--script-entry-check --operation-events-only` 13.957 秒 exit1：扩展存储 ReplaceFile Win32 1175。独立 extension-storage 在连续写入序列18复现相同错误，失败保留的内存／磁盘一致断言未另报错。该问题已在来源台账 storageMutation20261111 登记，当前未修改存储实现；未定位外部占用或底层原因，不以重跑通过掩盖。窗口回滚定向证据成立，正式入口验收受阻，整个扩展领域与整体迁移仍 INCOMPLETE。
+
+
+## 2026-11-24 扩展存储单次原子提交
+
+定位到旧原生路径先调用公共原子写入器将 temp 重命名成 staging，再由 ReplaceFile 发布 staging，重复提交同一新文件。独立 Windows 探针直接写入／刷盘／替换／重开64次通过；加入第一次 MoveFileEx 后，第29次 ReplaceFile 复现1175，旧值与 staging 均保留。该对照缩小了触发条件，未确认外部过滤器或 Windows 底层根因。
+
+复用公共 atomic_write.h 与 system_atomic_file.cpp 的创建、分块写入、刷盘、关闭、错误和临时文件清理，新增快照发布变体；扩展存储只写一个未发布临时文件并提交一次。已存在目标仍用 ReplaceFile 保留 delete-sharing 旧读取快照；缺失目标仍使用不覆盖其它写入者的 MoveFileEx。其它调用方原有 MoveFileEx 提交不变。内存只在磁盘提交成功后更新；无自动重试、删用户数据或降低配额。
+
+唯一正式 Release 与两个测试目标构建成功。extension-storage 1.41秒、atomic-write 0.19秒、完整extension-js 25.32秒均通过；正式 --script-entry-check --operation-events-only 5.926秒exit0。旧快照新增逐字节检查，原占用目标set/remove拒绝、失败保留旧值／清理／同实例解锁重试、32次连续保存重开均通过。该结果补充并解除上一窗口回滚阶段的当前正式入口阻断；不将一次通过扩大为所有Windows文件竞争已解决。无新增人工图像验收，整个扩展兼容及整体迁移仍 INCOMPLETE。
+
+补充：实际执行 legacy extensionStorage 与原生存储 oracle，命名空间、精确配额、非法键拒绝与UTF16顺序对照通过；来源1178文件／快照及diff检查通过。
+
+
+## 2026-11-24 图层属性显示颜色状态
+
+按实际LayerPropertyEditor恢复无色时自定义编辑器蓝色起点，分开null与透明RGBA，修复无色／预设活动状态。唯一正式Release成功，完整metadata-normal-grid17.389秒exit0，实际打开不改动、切换／透明／历史／重开及原组与预览流程通过。来源1178／快照及diff通过，无新增人工图像验收；见[layer-display-color-state-migration-20261124.md](layer-display-color-state-migration-20261124.md)。整体INCOMPLETE。
+
+
+## 2026-11-24 网络方法与正文边界
+
+实际 legacy ExtensionRuntimeHost.tsx 将 network.fetch 的 method/body 交给 fetch；其请求方法遵循HTTP token校验，拒绝CONNECT/TRACE/TRACK（大小写不敏感），仅将DELETE/GET/HEAD/OPTIONS/POST/PUT规范化为大写，自定义方法保留大小写。原生此前只比较大写GET/HEAD，小写get可能绕过正文准入。现于创建HttpRequestMessage前完成相同校验与规范化，规范化后的GET/HEAD拒绝包括空字符串在内的正文。
+
+使用Node Request核对常见大小写、非法方法和正文拒绝；实际本机HTTP服务验证非法请求没有到达服务器、标准方法线上拼写、自定义pAtCh大小写及小写post的payload。唯一正式Release与extension-network-tests构建成功，完整extension-network CTest28.86秒通过，保留原GET/POST/status/header、2MiB边界、15秒超时、停用取消与跨会话隔离检查。未请求外部HTTP端点，未新增人工界面验收。来源1178文件／快照和diff检查通过；整体迁移仍INCOMPLETE。
+
+
+## 2026-11-24 网络重定向与正文契约
+
+来源为 legacy/src/renderer/src/components/extensions/ExtensionRuntimeHost.tsx 的 network.fetch：默认跟随重定向、credentials omit、字符串正文、15秒总超时和2MiB响应上限。原生Windows自动处理POST301时实际返回“HTTP重定向请求必须由用户确定”。现在关闭系统自动跳转，由现有worker在同一deadline/cancellation内跟随301/302/303/307/308；POST在301/302转GET，303将非GET/HEAD转GET并去掉正文，307/308重发原正文，最多20次跳转。每跳保留HTTP(S)限制并拒绝URL内凭据；初始URL也在联网前拒绝凭据。
+
+本机HTTP实际验证十种POST/PUT跳转、20/21次边界、UTF8/NUL正文、字符串Content-Type、跳转Cookie隔离、HEAD/204空正文和URL凭据拒绝。Node fetch本机对照确认方法/正文转换表。首轮Content-Type断言纠正了分号后的合法空白；随后复现原生301错误，再修复，未把夹具失败当成产品问题。完整extension-network30.49秒通过，保留原方法、响应大小、超时、取消和跨扩展隔离检查。唯一正式Release构建成功；来源1178文件/快照与diff通过。无外部HTTP请求或新增人工UI验收，跨源浏览器CORS等完整等价不由本检查证明，整体迁移仍INCOMPLETE。
+
+
+## 2026-11-24 扩展窗口资源权限完整链路
+
+实际来源：legacy/src/renderer/src/components/extensions/ExtensionWindow.tsx 的初次readExtensionRuntimeResource和resources.read；legacy/src-tauri/src/platform_extensions.rs的read_enabled_runtime_resource先调用ensure_extension_runtime_permission(resources)。原生过去直接用候选目录读资源，漏掉该权限，且旧测试误将无resources的窗口加载/读取成功当成正确行为。
+
+现首次加载、窗口重试和脚本resources.read均在目录IO前核对resources权限；未授权窗口使用现有加载错误界面，脚本不执行。授权窗口仍保留独立存储/assets及原读资源流程。修正正式入口、媒体与生命周期测试的授权清单，不对用户扩展自动授予权限。
+
+完整extension-js25.28秒、extension-media0.26秒通过，实际无权限窗口首次/重试报错且存储副作用未发生、授权读取/重启/关闭保持；唯一正式Release构建成功，正式 --script-entry-check --operation-events-only6.774秒exit0。中间测试断言wchar/char32类型错误已纠正，不计通过。来源1178文件/快照及diff通过，无新增人工图像验收；整体功能迁移仍INCOMPLETE。
+
+
+## 2026-11-24 首页语言实际持久化
+
+完成真实文件占用失败、同窗解除占用重试、完整偏好解码重读、取消不写盘与损坏位置记录保留。唯一正式Release成功，完整home-sections9.510秒exit0；来源1178/快照及diff通过。使用现有测试自有目录，未访问用户配置；无独立进程重启或新增人工图像验收，整体INCOMPLETE。详见home-community-language-migration-20261124.md补充记录。
+
+
+## 2026-11-24 窗口能力声明与实际呈现器
+
+旧版 ExtensionRuntimeHost.tsx 固定报告native/dialog/overlay。用户确定的原生宿主子集及EX-005要求能力发现反映实际实现；原生此前即使没有呈现器，也报告全部三类。现由当前活动WindowRouter的呈现器列表提供windowPresentations，再按windows权限过滤。未连接、停用或断开时返回空列表。通用具备完整回调的服务默认保留三类型；实际QuickJS表单工厂只声明当前dialog/overlay，无工厂返回空列表。不改变实际窗口创建路由、权限或调用失败语义；各类型仍有form/sprite组件子集约束，不代表任意HTML窗口可用。
+
+能力检查0.07秒、完整extension-js25.94秒通过，覆盖未连接、连接、子集、权限排列、停用/断开及真实JsSession绑定。唯一正式Release构建成功，正式 --script-entry-check --operation-events-only7.185771秒exit0。来源1178文件/快照及diff通过，无新增人工图像验收，整体迁移仍INCOMPLETE。
+
+
+## 2026-11-24 ASE调整图层导出准入
+
+来源为实际legacy core/aseprite.ts orderedAseItems、encodeAseprite、animationLayerAtFrame：编码器不拒绝adjustment种类，按已有栅格表面输出普通ASE图层，不保存调整参数；蒙版、剪贴和组效果等已有条件才触发跨层合成。原生此前额外拒绝adjustment，导致这一旧版可达导出失败。现仅解除该类型拒绝，复用原有Cel编码与合成分支，继续报告editable格式损失，不擅自把所有调整图层改为扁平化。
+
+实际通过既有jiti执行旧版编码/解码，100%/200%确认普通层记录、透明1×1/2×2表面与调整参数丢失。原生新增两帧×两倍率×普通/已有效果合成检查，覆盖格式损失提示、导出重读和源像素/修订/历史不变。完整aseprite-io0.47秒、aseprite-save-policy0.46秒通过，唯一正式Release构建成功。来源覆盖与差异检查见本轮日志；未新增人工导出窗口验收，完整ASE兼容与整体迁移仍INCOMPLETE。
+
+
+## 2026-11-24 PSD调整图层导出
+
+解除原生额外kind拒绝，按实际旧版保存普通栅格层记录和调整后的合并预览，保留editable/frames损失提示。旧版实际编码/独立读取、四份原生输出及完整PSD导入导出检查通过；唯一正式Release成功，来源1178/快照与diff通过。见psd-export-20261103.md补充记录，未新增Photoshop/人工窗口验收，整体INCOMPLETE。
+
+
+## 2026-11-24 选区修饰键绑定
+
+接通选区复制/加选/比例缩放/整数缩放/旋转吸附的现有自定义绑定，三个移动分支共用constrainAxis。唯一正式Release成功，完整modifiers5.200秒exit0，五绑定识别和实际F9复制/旧Ctrl移动/Undo、原默认流程通过。自定义各变换完整手势和其它修饰键仍保留，来源1178/快照与diff通过；见selection-modifier-bindings-migration-20261124.md。整体INCOMPLETE。
+
+
+## 2026-11-24 直线连接修饰键
+
+接通直线连接与方向约束自定义绑定，预览与落笔共用既有解析，保留旧版临时移动优先级及锚点历史。唯一正式Release成功，完整modifiers5.198秒exit0；默认/自定义两种约束状态实际像素、预览及旧Shift失效通过。来源1178/快照与diff通过，无新增人工图像验收，整体INCOMPLETE。详见selection-modifier-bindings-migration-20261124.md。
+
+## 2026-11-24 选区修饰键完整手势
+
+唯一正式Release构建成功，完整modifiers5.729秒exit0。加选／比例缩放／整数缩放／旋转吸附实际默认键与F9路径的像素、选区、几何、释放提交及UndoRedo通过。详见selection-modifier-bindings-migration-20261124.md。整体INCOMPLETE。
+
+## 2026-11-24 直接临时工具映射模块
+
+按实际quick-tools.ts补齐喷枪／柔化／液化／魔术橡皮／曲线／多边形／自由形状临时目标，以及全部相关工具标志的覆盖与恢复。唯一正式Release成功，完整shortcuts-input10.462秒exit0；26直接目标×2基础工具的实际按键、释放和失焦恢复、像素与历史不变通过。来源1178／快照及diff通过；详见selection-modifier-bindings-migration-20261124.md。无新增各目标落笔／人工图像验收，整体INCOMPLETE。
+
+## 2026-11-24 临时工具跨工程与笔画闭环
+
+修复临时恢复回调写入切换后工程的问题，按原会话弱引用和文档身份恢复。实际跨工程按住／释放隔离及八类临时／永久工具指针输出、笔画中途松键、单次提交和UndoRedo通过。唯一正式Release成功，完整shortcuts-input8.514秒exit0，保留前轮52组状态检查及原输入检查。来源及差异检查见本轮日志；详见selection-modifier-bindings-migration-20261124.md。无新增人工图像验收，整体INCOMPLETE。
+
+## 2026-11-24 图层状态快捷键模块
+
+接通toggleSelectedLayerVisibility／toggleSelectedLayerLock，沿实际旧版逐目标反转、活动图层fallback和选中组顺序，保留每目标历史、显示隐藏祖先与属性锁定不解锁祖先规则。唯一正式Release成功，完整shortcuts-input7.804秒exit0，混合值、重复键、活动／选择、祖先状态及撤销检查通过。来源1178／快照及diff通过。详见selection-modifier-bindings-migration-20261124.md，整体INCOMPLETE。
+
+## 2026-11-24 全局快捷键路由
+
+接通主页、前景背景交换、颜色模式循环三项缺失入口，复用既有功能；模式顺序和主页边界按实际旧版。唯一正式Release成功，完整shortcuts-input10.186秒exit0；实际重绑定、重复键、工程保留／角色交换不改作品及循环与显式模式UndoRedo通过。来源1178／快照及diff通过。详见selection-modifier-bindings-migration-20261124.md，整体INCOMPLETE。
+
+## 2026-11-24 栏目弹窗迁移进行中
+
+已定位实际useAppWorkspaceLayout.ts的togglePopupPanel及PopupPanelWindow.tsx：同命令关闭、不同命令替换、已浮动栏目不执行、外部点击／Escape／应用失焦关闭、独立尺寸保留。原生已接六个目录命令，复用现有栏目／浮动布局，加临时原布局快照、关闭恢复及工作区捕获隔离。新增六栏目路由／重复键／切换替换／关闭路径和作品不变检查，尚未运行通过。
+
+首轮辅助函数访问私有成员编译失败，改为窄范围friend入口；修正尺寸保存函数的命名空间调用。头文件变化触发正式Editor大范围重编译，当前正式构建仍在执行，不能标记模块完成。来源覆盖1178文件通过；功能运行、渲染／命中、独立尺寸存储及工作区保存实际验收仍待完成。整体INCOMPLETE。
+
+## 2026-11-24 栏目弹窗核心生命周期验收
+
+唯一正式Release构建成功。完整--shortcuts-input-check9.0335058秒exit0：实际F8重绑定覆盖颜色／颜色板／图层／预览／瓦片集／笔刷六类栏目打开、同键关闭、重复键抑制、替换、Escape、外部点击和应用失焦关闭，已浮动栏目不弹出，关闭恢复停靠模型和可见性，捕获的工作区与作品像素／历史保持原值。
+
+首轮Escape夹具投递事件缺少接收者已补齐，仍复现未关闭；实际主窗口Manager注册早于弹窗过滤器，加入Manager输入入口前置处理后上述路径通过。原生适配复用现有栏目控件、浮动模型及临时快照，工作区捕获返回原布局、普通布局写入跳过临时状态。弹窗尺寸按独立配置记录，损坏配置保留；实际持久化失败／重启重读、拖动缩放、子窗口交互和人工画面仍未验收，本模块及整体迁移不能标完整完成。没有新建预览版本或删除构建／用户数据。
+
+## 2026-11-25 栏目弹窗完整模块收口
+
+承接六个旧版快捷键（颜色／颜色板／图层／预览／瓦片集／图案笔刷）。来源是实际useAppWorkspaceLayout.ts、PopupPanelWindow.tsx、WorkspacePanels.tsx；复用原生栏目、已有浮动几何及控件、原素材和原子写入，不添加Web内容。临时布局与原工作区隔离，单实例替换、同键关闭、重复抑制、外部点击/Escape/应用失焦及恢复已在前一记录通过。
+
+本轮补齐与修正：已浮动的目标在改变当前弹窗前直接忽略；栏目打开的设置／原生子窗口保留自己的输入；其它快捷命令先恢复临时布局后执行，主页按钮和工程切换亦结束临时状态。独立尺寸配置可重读，保存占用失败报告并保留旧文件／允许关闭，解除占用后继续保存，损坏配置保留不覆盖。测试通过现有recentSettingsOverride定向到带标记的独立测试目录，不访问用户配置。
+
+正式Release已构建成功。最终完整--shortcuts-input-check8.7667354秒exit0，覆盖前轮六栏目生命周期及本轮既有原生拖动/右下缩放手势、关闭后fresh popup状态从真实文件重读尺寸、真实CreateFile共享锁替换失败／旧字节保留／解锁保存重试、损坏文件保留、内嵌设置与原生child Entry的Escape不被抢走、直接主页／工程过渡清理。原作品像素和历史保持不变。前一构建同检查12.903秒通过；新增Entry夹具参数错误已修正，不计失败构建为通过。
+
+六类正式Framebuffer截图已逐张合成检查，栏目内容、图层／预览／瓦片集／笔刷库控件可见，结果位于build/Release/popup-column-{0,1,2,3,11,12}.bmp；检查缩览为build/popup-column-contact.png。该图像检查不代替物理鼠标、多DPI及长期使用；尺寸重读使用同进程销毁并重建状态，未声称独立进程重启。六类弹窗迁移及上述定向验收已收口，完整工作区替换验收与整体软件迁移仍INCOMPLETE。
+
+## 2026-11-25 共用工具快捷键轮换
+
+实际旧版app/app-tools-shortcuts.ts的createToolShortcutHandler通过app-active-tool-shortcut.ts::activeToolShortcutFor读取当前会话工具／子类型，再从匹配目录中取下一个；未匹配当前工具时从第一项开始。原生先前只使用lastShortcutTool_，经工具栏、其它绑定或工程切换改变当前工具后可能从旧位置继续，且键盘重复键会提前更新旧轮换状态。
+
+现键盘与鼠标路由共用纯函数nextShortcutTool，按现有activeRailTool映射旧版语义，包含选区笔刷归到selection、六种形状、直线曲线、移动切片、桶与渐变以及魔术橡皮。沿用目录顺序和现有冲突／重复／手势延后分派，不新增绑定或持久化状态。旧字段不再参与轮换（避免为删除一个空闲成员触发整个Editor重编译）。原有设置smoke首项改从无关手形工具开始，继续验证首候选行为。
+
+唯一正式Release成功，完整--shortcuts-input-check9.2731073秒exit0。实际F7与WheelUp重绑定覆盖绘画／选区／形状／直线曲线／填充／移动六族，从每个显式工具切换后的状态验证下一个目录候选、绕回、键盘repeat抑制和无关工具从首项开始；像素与历史不变。该检查也保留此前临时工具、图层状态、全局命令和栏目弹窗检查。完整设置窗口检查未重复，未新增物理输入验收。来源1178文件／快照和diff通过；整体INCOMPLETE。
+
+## 2026-11-25 笔刷参数快捷键模块
+
+实际来源为app-tools-shortcuts.ts的brushShape快捷键（setBrushImage(null)、setBrushTexture(solid)、setBrushShape），app-completion-shortcuts.ts／useAppShortcutRouter.ts的尺寸路由，以及workspace-commands-tool.ts和workspace-session.ts的工具配置所有权。旧原生形状分支只写brushProfiles，导致柔化的独立smoothBrush.shape没有变化；只在图片对象存在时清除ID且遗漏temporaryBrushActive，可能残留图片激活状态。
+
+现形状命令始终清除图片对象／ID和临时激活标志，柔化写smoothBrush并复用saveSmoothPreferences；其它工具使用原画笔／橡皮配置保存。现有fillPattern.texture恢复Solid，保留独立brush.dither（旧版同样分别存brushTexture和brushDither），不把实体纹理与抖动混为同一字段。尺寸现有路由核对无须改写：喷枪scatterRadius、液化radius、柔化size与其它工具当前profile；固定尺寸图片对普通画笔／橡皮拒绝缩放，柔化／形状及独立半径继续可调。
+
+唯一正式Release成功，完整--shortcuts-input-check9.7001703秒exit0。实际F8重绑定覆盖普通画笔／橡皮／柔化×三种形状、图片／临时退出、当前纹理Solid、其它配置隔离、尺寸／透明度／抖动保留；六类工具尺寸增减、repeat、1/64边界和intrinsicSize准入；作品像素／历史不变。既有工具轮换、实际笔画、图层状态、全局命令和弹窗检查同时保留通过。来源1178文件／快照及diff通过。该验收不证明所有绘制工具的cracks/wood/grain纹理与完整profile切换已经迁移，相关能力仍按绘图领域记录保留，不用局部快捷键通过替代。未新增硬件／人工画面验收，整体INCOMPLETE。
+
+## 2026-11-25 桶填充静态纹理模块
+
+范围更正：实际core/brushes.ts::activeBrushInputsForTool仅对fill/bucket启用brushTexture，普通画笔／橡皮／线条／形状均返回solid。canvas-raster-stroke.ts与createCanvasBrushConfig.ts使用这一准入，EditorToolOptions.tsx也只在桶工具显示纹理入口。因此此前“普通工具纹理尚待接通”的泛化不是迁移要求，不向这些工具新增裂纹／木纹／颗粒效果。
+
+具体缺口：旧版chooseStaticTexture先setBrushImage(null)，再setBrushTexture；原生showFillTexturePopup只改texture，残留fillPattern.brushes优先于静态纹理，导致选择木纹仍然填图片。现静态四选项统一清理图片对象／ID、临时标志、多笔刷、选择高亮和图片名称，再设纹理；图片激活时静态项不误显示为活动状态。复用原FillTexture采样、倍率1..16、保存与原生窗口，无新图标或另建绘制算法。
+
+通过现有jiti执行真实legacy brushTextureContains，在16×16与{1,2,13,11}选区、Solid/Cracks/Wood/Grain×倍率1/3/16生成12份FNV覆盖摘要。原生实际窗口按钮Click和倍率changed到正式Document::fillPatternPixels，验证旧图像色不残留、活动项与倍率显隐、覆盖摘要相等、单次历史及UndoRedo。验证夹具仅verify模式保存并恢复原工具状态，不复制真实用户的大笔刷。唯一正式Release成功，完整--shortcuts-input-check9.8028209秒exit0；来源1178文件／快照与diff通过。未新增物理鼠标或人工纹理窗口截图，程序纹理及全部绘图组合仍按各自证据保留；静态桶纹理本轮收口，整体INCOMPLETE。
+
+
+## 2026-11-25 程序化桶纹理模块（正式验证进行中）
+
+按实际 core/brushes.ts、pattern-fill-sampler.ts、tools-pixel-edit.ts 和 EditorToolOptions.tsx 承接噪声／云纹／细胞／纤维。连续坐标采样不重复64×64预览，默认值／范围／JS取整、每类三预设、保留种子与方向、0..9999随机种子、旧refresh素材、抖动及抗锯齿输出按旧版；只在桶填充启用，普通画笔不启用程序化图片。九语言标签由实际locale生成，原生窗口按字体测量留宽，长预设使用单列，属于控件排版适配。阈值／黑白场／反相保留底层设置，不新增旧版没有的程序纹理可见开关。
+
+新增独立检查已通过48份实际旧版覆盖摘要（含负坐标和跨64像素边界），以及四类Document填充／UndoRedo和设置编解码。实际按钮／参数／预设／随机种子／存盘重读的检查已接入原正式shortcuts-input入口，最终正式构建、运行与画面检查仍待通过，不能标记模块完成。来源覆盖1180文件及diff检查通过，整体INCOMPLETE。
+
+用户本轮另行明确：瓦片浮动取消后再撤销尺寸或替色，按资源重建缓存，保证保存重开一致；此决定优先于旧版恢复未确认浮动缓存像素的行为。该语义已在2026-11-23瓦片浮动与文档命令模块中实现并通过64组资源／显示／保存重开检查，详见 floating-tile-document-commands-migration-20261123.md 的“本模块最终结果”；此处原待实现状态已于2026-11-25核正。
+
+
+### 程序化桶纹理最终结果
+
+唯一正式Release最终构建成功（procedural-fill-final-build.log）。完整 --shortcuts-input-check 11.0277568秒exit0，保留静态纹理、快捷键和栏目既有检查，并通过四类实际生成按钮、每类三预设保留种子／方向、随机种子范围、种子输入／尺度夹限、抖动／AA切换、真实Document填充UndoRedo，以及独立测试目录中的真实偏好批量写入／生产加载器重读后重建生成源。切回静态纹理清除程序源通过。独立procedural-fill-tests再次exit0，48份实际旧版摘要与四类填充／历史及设置编解码通过。
+
+补齐BrushThumbnail.tsx的白色alpha64×64覆盖预览，按五参数缓存并使用最近邻显示；来源为既有生成数据，不是新图标。实际正式Framebuffer procedural-fill-window.bmp已转PNG查看，四种预览、纤维参数／方向、三预设和输出控件可见，无发现文字裁切或重叠。正式assets/preferences-language.json九语言所需catalog键均解析；未声称九语言真实窗口、多DPI或硬件手工验收。持久化检查为同进程使用生产加载器重读，不声称独立进程重启。来源覆盖1180文件／快照及diff通过，strict exit1对应全局已知缺口。本程序化桶纹理模块的上述迁移和定向验收收口；整体迁移仍INCOMPLETE。
+
+
+## 2026-11-25 对称轴设置模块（正式窗口验证中）
+
+当前源码核对确认：用户资源权威的瓦片浮动Undo决定早已在document.cpp::pushEdit落实，最终64组资源／显示／保存链路记录见floating-tile-document-commands-migration-20261123.md。此前程序化纹理轮次只把该答复重新登记为待做，是状态概括遗漏，本轮未重复改写瓦片历史。
+
+本轮实际缺口为SymmetryControls.tsx的更多菜单。早期原生菜单只有中文和八档粗细／HEX输入，缺少旧版调整区与ColorValueControl。改为原生属性弹窗保留reset、lock/unlock、adjust展开和立即生效，复用refresh/lock/unlock/properties素材、ColorEditorPopup的RGBA颜色控件、1..8数字输入与滑条。锁定提示、五轴和更多工具提示以及窗口文案使用真实旧版九语言键；外观设置保留既有symmetry.txt，使用现有原子写入工具，测试仅写带marker的隔离目录。
+
+首轮编译因suffix类型与不同控件指针列表推导失败，修正后正式构建成功。早期--symmetry-shortcuts-check退出0只证明既有快捷键路径：它在主窗口打开前运行，新弹窗立即关闭，定时检查未执行／截图未生成；此结果不作为新UI通过。已把设置窗口检查移到现有可见窗口的--shortcuts-input-check，新增定时断言未执行即失败保护，正在正式增量构建。整体INCOMPLETE。
+
+
+### 对称轴设置最终结果
+
+唯一正式symmetry-settings-language-build成功。最终完整 --shortcuts-input-check 9.672495秒exit0，实际九语言窗口均确认定时检查已执行：展开／隐藏准入、锁定状态与动态文字、1..8粗细上限夹限和滑条同步、原ColorEditorPopup打开及RGBA回调、子颜色窗点击不关闭父窗、实际symmetry.txt参数读回、作品像素和历史不变、Reset与外部点击关闭。旧普通输入、程序纹理、快捷键与栏目检查继续通过。英文／法文正式framebuffer已查看，标签／数值／滑条／颜色控件无发现裁切重叠，旧版refresh/lock/unlock/properties素材显示正确。
+
+验证中捕获并修复：早期对称快捷入口尚未打开主窗，窗口定时器没有执行，原退出0不算本UI通过；添加未执行即失败保护后，可见入口查出旧排队FocusLeave导致立即关闭。曾解引用旧焦点控件而发生AV，最终改为只查询管理器当前有效焦点，丢弃已被新焦点取代的旧事件，不访问已销毁控件。真实截图还发现颜色编辑器共享语言回调令非中文窗口内部变回中文，九语言夹具改为同步实际runtime语言并在结束后完整恢复偏好，最终截图与控件宽度检查通过。中间失败日志保留，不把失败当完成。
+
+本更多设置入口的上述迁移及定向验收收口；没有物理鼠标、跨DPI、数位笔或长期使用的新增验收。全软件迁移仍INCOMPLETE，来源覆盖1180／证据快照和diff检查通过，strict继续因全局已知缺口失败。没有发布、外部工程、用户数据清理或版本变更。
+
+
+## 2026-11-25 笔刷抖动浮窗完整模块
+
+实际来源为EditorToolOptions.tsx的BrushDitherPreview、八模板按钮、阶段步进和brushDitherResident／drag／outside／blur／Escape／tool变更生命周期，以及gradient-color.ts::brushDitherSettingsForTemplate／brushDitherContains和workspace-commands-tool.ts／workspace-session.ts的设置所有权。原生已有八模板采样和比例换算保留；此前本地模态ToolPropertyPopup缺失预览、九语言、标题拖动后的驻留及继续绘画能力。
+
+改为Editor属性持有的原生非模态BrushDitherWindow，复用PixelDialog、控件、原生捕获／坐标和旧left/right/close素材；8×8预览直接使用原brushDitherContains，未另造绘画算法。选择当前模板关闭抖动，切换按阶段数量比例JS正数取整，边界步进1..count；铅笔和橡皮分别使用当前配置，沿既有批量偏好队列保存。标题拖动达到3逻辑像素后驻留，位置按旧版边距约束；临时窗外部点击／应用失焦关闭，驻留窗保留并允许画布继续交互，Escape／关闭按钮／同一入口关闭，改为不支持工具或普通图片笔刷关闭。模式、位置和驻留状态不写工程或新建持久化格式。布局和预览按抖动字段／语言／整体缩放缓存，未改状态时不重新测量文本或使整窗失效。
+
+唯一正式brush-dither-popup-complete-build成功。最终完整 --shortcuts-input-check 11.8256204秒exit0，保留此前快捷键、静态／程序纹理、对称设置检查。新增九语言×两配置×八模板真实回调，检查比例阶段、当前项关闭、阶段上下限、禁用步进和标签边界；实际批量写盘后读回brush-dither-options.txt；设置阶段像素／历史保持不变。原生标题按下／移动／释放得到驻留和位置变化，驻留外部／失焦保留、临时外部／失焦关闭、Escape、同入口、图片笔刷和不支持工具关闭通过。驻留状态下实际Editor指针落笔，Bayer4半覆盖在相邻像素产生on/off/on，单次历史及UndoRedo通过；不是仅调用核心画笔假定原生非模态可用。
+
+实际英文和法文Framebuffer brush-dither-popup-1/4.bmp已转换查看，八种预览、阶段、旧左右／关闭素材及文字可见，未发现裁切重叠。早期两次完整检查12.066774／11.530393秒均通过，最终补充失焦与真实抖动像素断言后采用上述11.8256204秒结果。首轮编译的两项非致命warning（未使用at返回值／int与bool比较）已一并修正，未新增测试目标或运行全量套件。来源1180文件／快照及diff通过；strict仍因全局已知迁移缺口失败。本抖动浮窗模块的上述迁移与定向验收收口，物理鼠标、多DPI、长期使用和全软件替换验收仍未完成；整体INCOMPLETE。
+
+
+## 2026-11-25 墨水模式菜单模块
+
+依据实际EditorToolOptions.tsx::INK_MODE_OPTIONS／InkMenuItem和workspace-commands-tool.ts::setInkMode／setSyncInkAcrossTools：三个模式为simple、copy-alpha-color、lock-alpha，模式点击关闭菜单，同步开关留在菜单；开启同步把当前模式写到全部八个刷子配置，关闭不回滚已有值，之后非同步修改只写当前配置。旧版说明只在标签Tooltip出现，沿实际九语言ink键承接。默认同步false与既有native ToolSessionState一致，未改变默认或刷子算法。
+
+原生旧PixelMenu缺少说明／多语言，且同步选择会随普通菜单项关闭。改用既有ToolPropertyPopup及原生受控checkbox承接菜单radio／checkbox语义：模式仍总是选择指定模式并关闭，不因重复点击当前项变为无模式；同步开关保持窗口。标题／标签按字体测量留宽，复用原生选择素材，不增加自绘图标。保留currentInkMode／chooseInkMode、既有八槽映射与ink-v1原子配置格式及损坏读取保护。生产打开不复制整份工具／图片笔刷状态，恢复快照只在隔离验证开启。
+
+唯一正式ink-menu-final-build成功；完整 --shortcuts-input-check 12.518477秒exit0，原有快捷键、栏目、静态／程序纹理、对称设置和驻留抖动检查保留。九次真实窗口检查均要求定时回调已执行，三个模式实际行回调分布覆盖铅笔／橡皮／直线，核对当前选中、九语言标签几何和实际说明Tooltip注册、同步打开保留菜单并复制当前值、关闭同步保留值／菜单、模式选择关闭、独立／同步八槽配置、实际保存后调用生产加载器重读。作品像素、历史大小和revision保持不变。最终英文／法文原生Framebuffer ink-menu-1/4.bmp已转PNG查看，文字、三个选择标记和同步标记无发现裁切重叠。
+
+本模式菜单模块完成上述迁移及定向验收，未新增三模式全工具像素矩阵、物理hover／鼠标、多DPI或长期使用验收，不用UI通过替代既有核心算法的独立证据。来源1180文件／快照和diff通过；strict继续因全局已知缺口失败。整体软件迁移仍INCOMPLETE，无发布、版本变更、外部工程或用户数据清理。
+
+
+## 2026-11-25 八类绘画工具配置（进行中，不能标记完成）
+
+实际workspace-session.ts::brushProfileFromSession／applyBrushProfile／rememberBrushProfile和tool-preferences.ts::BRUSH_TOOLS表明：铅笔、喷枪、柔化、橡皮、填充、直线、形状、液化各自保留笔刷基本属性、角度、抖动、图像／模式、纹理、过程纹理和动态；完美像素、工具子类型、填充布局参数不在profile内。此前原生只有两个基本BrushOptions槽和额外柔化设置，直线／形状等会共用铅笔配置，不能把此前菜单／快捷键通过当成此处已迁移。
+
+已新增八类配置模型和切换／codec，保留原生两个live槽和柔化控件适配，不更换工具算法。普通永久切换捕获旧profile并恢复新profile；非绘画工具保留live值但不回写旧profile，临时快捷覆盖不触发永久profile切换。fillPatternBrushes按实际canvas-input-fill.ts保留全局候选，仅在新活动图片属于候选时启用；填充布局仍全局。老原生配置缺少八profile文件时从现有已加载参数建立回退，保留已有橡皮／柔化值；新文件只保存参数和资源ID，图片运行期快照沿现有C++值所有权在永久切换时捕获，未向每次笔画／布局增加图片复制。新文件用既有原子写入，解析候选完整成功后发布；损坏／过大配置留原文件并停止覆盖。旧配置格式／路径继续写入，以保持既有加载和恢复兼容。
+
+独立tool-brush-profiles-tests已构建且通过：八类参数和图像隔离、非brush不回写、全局完美像素／布局保留、多图案候选、设置往返、程序化源重建及损坏拒绝。已加实际原生工具命令×八类、真实PNG库ID、生产写入／重读和损坏文件保护检查，尚未运行；正式Editor头文件变化触发大范围构建。首轮构建已主动中止，批量补齐选区制刷先切铅笔后安装图片、临时制刷完整返回profile及恢复顺序，避免安装结果被新profile覆盖。来源初登记漏scope已修正；正常覆盖1183文件／快照通过。完整模块及整体迁移仍INCOMPLETE，下一步为正式构建、实际专用检查及临时工具综合回归，不能把当前模型通过当完整完成。
+
+
+### 八配置进行中补充：实际旧版和临时覆盖边界
+
+在native/build/tool-brush-profiles-legacy-oracle.cjs抽取实际未改写的setTool、isBrushTool、brushProfileFromSession、applyBrushProfile、rememberBrushProfile、两个clone函数及BRUSH_TOOLS，并以空闲／可用目标适配器执行八工具＋hand切换；真实输出tool-brush-profiles-legacy-oracle.json通过尺寸／透明度／图像ID／抖动阶段和全局填充布局保持检查。它没有运行手势锁定／图层准入分支，不能代替完整Store或鼠标验收。另直接执行实际applyQuickToolTarget：pencil size3临时eraser仍size3/image0，原session.tool仍pencil；不能应用永久eraser profile size6。
+
+正式构建当前仍在运行，尚无实际GUI通过结论。代码审阅还识别了待批量补齐的集成边界：临时覆盖需要把来源当前的基本笔刷值映射到目标的原生活动槽，并在释放／换工程时恢复目标槽、保留来源上编辑；临时墨水读取也应沿原profile owner。brushPaintMode在旧版只有一个字段，捕获／应用须统一native stroke imagePaintMode与fillPattern.paintMode的活动语义。magic-eraser虽原生复用fillTool标志，仍不是BRUSH_TOOLS，不能误切fill profile。临时制刷期间永久改工具需恢复捕获的选择参数并清捕获标志，不应由新profile覆盖已安装图片。这些属于完整工具配置模块，仍待构建结束后修改和验收，不能把八profile模型通过扩展成模块完成。
+
+
+### 八类工具配置最终结果
+
+本轮完整配置切换模块完成上述迁移及定向验收。旧版实际函数对照已通过八工具永久切换／hand不回写，以及pencil size3临时eraser仍size3、原会话tool不变的输入。原生profile模型检查通过，保留全局完美像素／布局和多图案候选；只对永久切换捕获现有C++值所有权资源，参数保存和笔画热路径不复制图片。跨来源／目标活动槽的临时覆盖只保存固定大小参数，不复制图片；临时编辑写回来源，释放恢复目标原值，墨水沿来源owner读取。brushPaintMode按活动工具统一现有stroke／fill适配字段；magic-eraser明确排除在八个profile之外。
+
+最终唯一正式tool-brush-profiles-final-build成功；独立tool-brush-profiles-tests exit0。最终真实 --tool-brush-profiles-check 3.2062084秒exit0：八个正式工具入口与八份实际PNG库资源ID，尺寸／透明度／形状／角度／抖动／图案／输出／过程纹理／动态隔离，全局填充布局保留，生产队列写入／生产加载器重读；不同来源／目标参数的临时铅笔／橡皮／柔化及持有期间改值、目标槽恢复；沿用旧temporary-brush.test.ts的size7、ellipse、2×2捕获及无内容历史断言，永久切换结束捕获；新工程继承八类默认且已开工程彼此独立；只含原有七文件布局时保留pencil11、eraser17、smooth23/angle31及line继承旧pencil回退，新配置首次生成通过；损坏新文件保留原字节且后续不覆盖。
+
+生产逻辑最后一次变更后的完整 --shortcuts-input-check 12.0786567秒exit0，保留现有实际指针、像素、历史及工具／弹窗回归；之后只增加专用测试的新工程／旧配置场景并重新正式构建，未重复无变化的综合测试。原有柔化临时／永久对比夹具把来源设size1、目标设size3，之前借目标参数才相等；按实际quick源码修正为双方都size3，保留原像素与UndoRedo断言。抖动浮窗的纯笔刷夹具在每次切工具后明确清图片并重开，图片关闭浮窗的独立断言保留。损坏文件初次检查被尚未结束的前序合法写入覆盖，已先等待队列结束再注入样本，未改变生产解析拒绝规则。中间失败日志保留。
+
+来源1183文件／证据快照与diff通过，strict仍因其它已知迁移缺口失败。该结论不包含数位笔硬件、多DPI、任意大图片切换内存／时延或全软件替换验收；整体仍INCOMPLETE。没有版本／发布／外部工程变更或用户数据清理。
+
+
+## 2026-11-25 笔刷动态设置完整模块（构建前）
+
+实际对照EditorToolOptions.tsx::BrushDynamicsSettingsPanel、selectMapping、keepsBrushDynamicsOpen及pressure.ts默认值。承接空详情、当前映射关闭与其它映射只选择不重置、柔化仅大小／角度行、固有尺寸与橡皮渐变准入／回退、渐变专属颜色带／抖动、输出滑条及互相夹限的数值端点、实际九语言与曲线说明。保留原生非模态窗口、范围控件、遥测和笔画解析，不重复迁移已有非模态能力。窗口自有过滤器允许画布继续绘画及选择菜单，外部／焦点／失焦／Escape关闭，保留既有数字草稿首个Escape取消。新增检查接原可见窗口tool-dynamics-only，正式构建和运行尚未通过，不能标完成；整体INCOMPLETE。
+
+
+### 笔刷动态设置最终结果
+
+本设置窗口模块完成迁移及定向验收。实际来源为EditorToolOptions.tsx::BrushDynamicsSettingsPanel／selectMapping／keepsBrushDynamicsOpen、pressure.ts的输入默认值和patch，以及workspace-commands-tool.ts的首次启用预览行为。原生已有非模态能力保留，复用既有BrushDynamicsRange、遥测、输出滑条、数字草稿和旧check／checkbox素材；没有新建Web界面、偏好格式或笔画算法，也没有改Editor公共头。无映射时显示空详情；点击其它已启用映射只选择不重置，点击当前映射关闭并清详情；柔化仅显示大小／角度，固有尺寸／橡皮渐变按实际准入和回退。输出端点互相夹限，角度使用度数，压力／速度阈值和步长保留；渐变颜色带／抖动仅在渐变详情出现。37条实际旧版消息×九语言均有值，曲线说明保留Tooltip。首次启用动态会开启现有绘画预览，None改为Full-edge。
+
+窗口过滤器允许画布继续绘画，保留自己的数值草稿和菜单交互；同入口／Escape／外部点击／应用失焦和上下文失效按上述定向路径关闭。原生MenuBox打开时没有普通焦点子控件，其模态循环负责焦点与Escape；鼠标仍区分子菜单、父窗、画布和其它区域，实际打开子菜单后点击父窗与子菜单外部关闭父窗通过。不是只把核心算法设为可用就假定窗口可继续绘画。
+
+最终唯一正式dynamics-settings-final-corrected-build成功。普通 --tool-dynamics-only 4.1129751秒exit0，保留原数字输入／表达式／Enter／blur／Escape、范围指针／键盘、压力可靠性、速度停止／合并、原生包FIFO／工程隔离及动画检查；新增九语言实际窗口几何、空详情／选择／关闭、默认阈值、已有映射不重置、输出夹限和滑条、角度单位、固有尺寸／橡皮回退、柔化显隐、真实九选项菜单、子菜单打开时外部点击、生产v6保存重读、各关闭路径、真实Manager指针落笔／单次历史／UndoRedo，以及迟到原生prepare和实际顶栏溢出恢复后的语言刷新。实际未改写旧版selectMapping、pressureSensorBounds及pressure patch／clone函数六项对照通过，oracle位于build/dynamics-panel-legacy-oracle.*；它不代替完整React／Store或物理输入验收。
+
+同一最终程序完整 --shortcuts-input-check 12.5678449秒exit0，原快捷键、栏目、纹理、对称、墨水及驻留抖动回归保留。英文／法文Framebuffer已查看，最终转换文件为build/dynamics-settings-final-{1,4}.png，未发现裁切／重叠；九语言检查不等于九语言人工可读性验收。正常来源覆盖1183文件／快照及diff通过，strict仍因全局已知缺口exit1。
+
+验证中修复：新增输出滑条原先会抢走范围端点方向键，现只在本滑条获得焦点时消费按键，不修改共享滑条算法。扩展夹具先前持有旧范围的WidgetState，旧控件销毁后其计时器仍活着；释放测试持有引用，并避免测试跨弹窗重建持有过滤器共享所有权。随后普通退出捕获了实际菜单缺陷：restoreTopMenuEntries在扩展菜单恢复时删除“更多”，却没有像普通layoutTopMenu一样注销语言缓存，语言刷新写入已释放菜单项。依据Release map和调试器栈修复具体销毁路径，强制创建溢出／恢复顶栏／缓存注销／语言切换的断言通过；初步脚本菜单假设的局部改动已撤回。另在Editor成员销毁前停止动态遥测订阅／计时器，复制出的原生prepare在访问旧owner之前检查弱生命周期，实际销毁后回调检查通过。临时异常诊断处理器已移除，中间失败日志保留，不以诊断版本偶尔exit0替代最终普通版本结果。
+
+本轮未新增真实数位笔硬件、多DPI、长期使用或全工具动态算法组合验收；全软件替换验收和整体迁移仍INCOMPLETE。未发布、改版本、创建外部工程或清理用户数据。
+
+
+## 2026-11-25 基础笔刷形状选择模块（验证前）
+
+实际对照BrushShapePresetButton、chooseBasicBrush、chooseAirbrushShape及setBrushImage(null)／setBrushTexture／setBrushShape。普通形状菜单原来仅修改shape，残留图片笔刷；柔化与喷枪使用各自中文模态菜单。现三入口共用原生非模态三预设，复用原brush-round／square／line素材并按旧版角度旋转预览、九语言Tooltip、受控单选和关闭生命周期。基础选择复用已有快捷命令；补齐图片清空时的实际多图案缓冲与全局候选清空，保留抖动和其它参数；喷枪仅改自身粒子形状。实际窗口、配置与历史检查已接完整shortcuts-input，正式构建／运行尚未通过。
+
+另已确认普通基础笔刷旋转绘制的底层缺口：Document::beginStroke／brushPreview的普通spans仍未采用brushAngle；本选择菜单不代替该绘图算法迁移，也不把已有选区／柔化的旋转足迹通过扩展成普通绘画旋转完成。整体INCOMPLETE。
+
+
+### 基础笔刷形状选择最终结果
+
+本选择入口模块完成上述迁移与定向验收。铅笔／橡皮／直线／选区画笔／柔化及喷枪复用同一个原生非模态三预设窗口；实际旧版PixelShapeIcon来自components/app/editor-tools.tsx::pixelMasks，既有import-legacy-utility-icons.py生成的brush-round／square／line SVG路径已逐一与原mask严格相等校验，未新画图标。方形／线形菜单预览沿实际角度变换既有素材，喷枪按旧版菜单保持不旋转预览。三项Tooltip与各触发入口提示来自实际九语言catalog，选中项仍是单选，重复选择不会取消。
+
+基础选择复用已有brushShape命令，先清图片对象／ID／临时激活，补齐实际setBrushImage(null)会清除的多图案runtime缓冲及全局候选，再恢复Solid并设置当前工具形状；保留独立抖动、尺寸、不透明度和角度。喷枪入口仅设置自身粒子形状，保留其它图片／纹理及喷枪参数。没有新偏好格式、算法或Editor公共头。窗口使用原生按钮材料，选择后关闭，同入口、Escape、外部点击、焦点移到其它控件、应用失焦及切换工具关闭；文档身份也在原布局刷新有效性检查中校验。
+
+唯一正式basic-brush-selector-corrected-build成功，完整 --shortcuts-input-check 12.9260157秒exit0。新增检查仅由已有可见窗口入口的显式属性开启，不给普通打开路径复制整份工具／图片；生成test-owned.marker、真实配置文件及英文／法文Framebuffer，证明检查已实际执行。九语言×三预设真实控件Click，六类工具×三形状，图片／临时／多图案清理与喷枪隔离，当前配置与其它参数保持，单选／再次选择，窗口关闭路径，现有写入队列完成后调用生产加载器重读，以及内容像素／历史不变通过。此前工具配置／快捷键、栏目、静态／程序纹理、对称、墨水和抖动回归保留通过。初次编译遗漏PixelDialog的纯虚内容绘制覆盖，补齐空内容背景覆盖后正式构建与运行通过，不把失败构建算通过。
+
+英文Framebuffer已查看，三项图标、37度旋转的方形／线形预览与选中背景可见，无发现裁切或重叠；原图位于native/build/Release/brush-shape-test-owned/19646906/shape-selector-{1,4}.bmp，当前英文转换图为build/basic-brush-selector-en.png。这里是原生控件自动回调和FrameBuffer检查，不是物理鼠标／多DPI验收。
+
+普通基础笔刷旋转绘制仍按前述Document普通spans缺口保留，不能由本菜单预览通过宣布其完成；整体仍INCOMPLETE。未发布、改版本、创建外部工程、增加测试目标或清理用户数据。
+
+本模块最终来源覆盖1183文件／证据快照和diff检查通过；strict继续因全局已知缺口exit1。
+
+
+## 2026-11-25 普通基础笔刷旋转绘制模块（验证中）
+
+普通beginStroke／蒙版及brushPreview复用现有selectionBrushFootprint和旧版三角函数／16项缓存，以原size/2存储锚点平移旋转行。方形尺寸、普通／几何／动态间距和静态轮廓包含角度与优化旋转状态。普通画笔／橡皮／直线／曲线补原生角度草稿输入，复用每工具配置、现有持久化及范围窗；大小1、圆刷、固有图片隐藏。实际旧版paintBrush／paintLine和PixelEdit闭包生成50组RGBA／索引色样本，正式构建及像素／UI核对尚未完成，不能标记模块完成。旋转线刷的连续取点边界仍在核对。整体INCOMPLETE。
+
+
+### 普通基础笔刷旋转绘制最终结果
+
+本模块完成上述迁移及定向验收，收口基础形状选择记录所单独登记的普通笔刷旋转缺口。实际依据tools-brush.ts的geometryAngle、brushStampDimensions、solidBrushPreviewRowSpans、paintBrush、paintLine及selection.ts的连续线刷补点；原生复用已有selectionBrushFootprint、三角函数与16项缓存。普通落笔／蒙版和静态预览采用旋转行与旋转锚点；轮廓包含角度和优化旋转状态，最大64px方刷使用足够的旋转遮罩。方形刷的普通／动态／几何及对齐路径间距采用旋转尺寸；旋转线刷保留输入方向、连续>=／<=交点与X优先补点，继续使用有界主轴遍历，未退回无界数组。旧动态普通线此前使用连续取点，斜线样本揭示其与实际paintLine的严格>／<取点差异，现按旧版采用raster分支，旋转线刷独立使用连续分支。已有事务、覆盖、稀疏存储、自由瓦片来源委派和历史所有权保留。
+
+普通画笔／橡皮／直线／曲线的角度输入放在尺寸之后，复用已有每工具angle与保存队列，-180..180、1度、Math.round负半值行为、原生草稿输入及非模态滑杆。圆刷、大小1和固有图片隐藏；缩放图片的尺寸输入继续可用。现有toolControls存储索引未重排，选区／柔化原有适配保留。直线刷新不先隐藏仍适用的角度控件，避免范围窗打开时释放焦点。滑杆单位来自输入框，角度实际显示度数。
+
+正式basic-brush-rotation-final-preview-build成功。actual legacy生成50组RGBA／索引色样本，包含代表性角度、大小、三种形状、32px方刷间距、斜线／反向、越界／稀疏、墨水／选区、预览和普通／动态／完美像素四路径的实时内容、取消／提交／Undo／Redo，以及2组链接事务；两个CTest通过，2.43秒。正式 --tool-parameter-drafts-only 3.1846742秒exit0，覆盖实际字段／范围窗、草稿与负半值提交、单位、条件隐藏和直线／曲线焦点。--optimized-rotation-check 2.775202秒exit0，完整 --shortcuts-input-check 12.8042805秒exit0。最后 --brush-preview-check 2.7211908秒exit0，包含实际旋转轮廓、角度缓存恢复、预览模式、退出、落笔显隐、橡皮及连接线。此前失败日志保留，不将失败当通过。
+
+旧预览fixture的三处前提已依据实际旧版修正：独立软件光标不受笔刷预览None控制，故先渲染无指针画布，再调用生产paintBrushPreview；工具配置同步之后显式设置测试笔刷；3px方刷旋转可能保持相同栅格，采用7px方刷区分角度。canvas-render-brush.ts明确规定落笔期间Full铅笔没有覆盖，Full-edge才保留受drawingBrushPreviewEnabled控制的轮廓，修正旧fixture要求Full显示边缘的预期，未改变生产模式语义。
+
+实际Framebuffer basic-angle-range.bmp已查看，尺寸后的45度输入和范围窗度数可见，无发现裁切／重叠；转换图native/build/basic-brush-angle-range.png。来源覆盖1186文件／证据快照、diff通过；全局strict继续因已知缺口exit1。没有据此声称自由／网格瓦片全部组合、硬件笔、多DPI、长期使用或全软件替换验收完成；整体INCOMPLETE。未发布、改版本、清理用户数据或创建外部工程。
+
+
+## 2026-11-25 直线／曲线笔刷属性栏完整模块（验证中）
+
+直接对照EditorToolOptions的isStrokeBrushTool／supportsBrushOpacity／activeLibraryBrush、setBrushOpacity、setCurveAnchorCount与toggleBrushLibrary；直线／曲线并无动态入口，原生继续隐藏。现补齐其抖动、笔刷库、不透明度、固有图片绘制模式及曲线控制点，保留既有尺寸／角度／完美像素／墨水／对称和绘图锚点。复用已登记控件与实际绘图事务，不新增另一套画笔逻辑。笔刷库按钮改接已迁移栏目toggleBrushLibraryPanel命令，属性顺序按旧版；固有图片隐藏尺寸／角度、禁用抖动，缩放图片恢复尺寸。曲线控制点使用默认2和1..8的旧NumberInput提交／Math.round语义；共享文字／图片模式和曲线标签来自实际九语言。字段在布局时保持挂载焦点，范围窗复用既有过滤器生命周期。现有原生草稿检查扩充实际直线与曲线绘制、取消／UndoRedo、37%不透明度、图片模式／库开关及九语言布局，正式构建／运行未完成，不标记模块完成。整体INCOMPLETE。
+
+
+### 直线／曲线属性栏：实际旧版语义复核
+
+实际画布检查揭示普通RGBA直线原走纯色形状路径，未承接图片／角度／抖动。现改接已经存在的几何笔刷路径。进一步实际读取useCanvasShapeCommit／paintBrushPath确认：旧UI提供不透明度，但预览按该值，提交固定opacityScale1；先前把提交100%判断为功能缺口不准确，已纠正检查预期并保持旧版。普通RGBA预览复用既有索引色几何路径的packed提交／RGBA显示双缓冲；光有显示缓冲不再被误判为索引色新Cel。常见实体刷保留旧canvas-solid-brush-path行区间合并、局部旧区域恢复与每像素一次采样，不以每次拖动整时间轴克隆代替该优化。保留原生资源预算和既有特殊目标适配。实际旧版createCanvasBrushPath、createCanvasPreviewPixels、paintBrushPath及PixelEdit闭包生成42组直线／曲线预览和提交样本，独立原生比较正在构建。整个模块仍在验证，不标完成。
+
+
+### 直线／曲线笔刷属性栏最终结果
+
+本属性栏模块及普通RGBA／索引色路径定向验收完成。两类工具均接入实际旧版的形状、抖动、现有笔刷库栏目、尺寸、不透明度、角度、固有图片绘制模式、完美像素、墨水与原有对称／绘图锚点；曲线另外有独立1..8控制点输入／无单位滑杆与旧版标签。动态仅属于旧版允许的铅笔／橡皮／柔化，未给直线／曲线添加新入口。固有图片隐藏尺寸／角度并禁用抖动，切换时丢弃未提交尺寸草稿；缩放图片恢复尺寸输入。实际笔刷库按钮复用toggleBrushLibraryPanel，与旧版toggleBrushLibrary一致。控件保持原存储索引，布局按旧版顺序、10px像素字体和既有水平滚动区承接；曲线控制点补进滚动区及高级工作区登记，刷新不先隐藏仍挂载的数值字段。
+
+普通RGBA直线原先走纯色形状预览，未传图片／角度／抖动；现接既有几何笔刷路径。普通RGBA和索引色共用原有packed提交／RGBA显示双缓冲算法。界面不透明度仅影响预览，而paintBrushPath提交固定100%笔刷强度，这是实际旧版行为，予以保留，不将提交100%误报为功能缺口。已有indexedDisplay成员现在也用于RGBA独立显示缓存；新Cel实际格式从owner／文档模式判断，不能凭显示缓存存在就创建索引色Cel。实际旧版组件还证明曲线预览使用当前line墨水；纠正先前手工预期中的curve=simple，并修正透明像素全透明混合时的RGBA显示值。共用预览将repeatMode继续传到实际提交候选。
+
+常见完整RGBA实体笔刷直接迁移canvas-solid-brush-path的行区间排序／合并和逐像素一次采样，复用已有缓冲及旧区域局部恢复，不在每次移动时克隆整时间轴。其它几何路径复用已有原生准备／覆盖／预算／历史机制，未重新设计绘图算法或资源所有权。
+
+新增42组对照直接执行实际createCanvasBrushPath、createCanvasPreviewPixels、paintBrushPath与PixelEdit闭包，覆盖直线／曲线、三墨水、0／37／100%预览、透明／半透明颜色、方／圆／旋转线刷、固有／缩放彩色图片；原生检查显示像素、权威内容不变、取消、提交、RGBA格式与Undo／Redo。脚本只提供无真实存储的window宿主与数据资源导入，删除TypeScript已擦除类型导入并保持模块副作用；没有替换实际预览／提交函数。该42组与既有1,074组索引路径（含102组链接检查）、文档事务共5个CTest通过，7.15秒。旧索引脚本的提交实际调用legacy，显示期望原来手工写成curve=simple；现按实际组件证据纠正，不把旧手工显示预期当作旧版事实。
+
+正式Release构建line-curve-toolbar-final-verified-build成功。最终 --tool-parameter-drafts-only 3.8927282秒exit0，验证输入草稿、范围窗、Math.round、固有／缩放图片模式、实际库开关、九语言标签，以及生产指针路由中的预览不变／37%显示／100%提交、单笔历史、取消／Undo／Redo。--gradient-shape-check 8.491829秒exit0，完整 --shortcuts-input-check 13.133578秒exit0。综合形状的重复手势fixture原来继承其它模块的不透明度／图片状态并假定预览=提交，现明确使用100%基础直线以隔离几何检查。对称设置fixture原来在HEX仍焦点时直接注入新颜色，关闭又提交旧HEX文本；现先完成真实焦点切换再检查颜色保存，没有修改同步保存逻辑，也没有用重复重试掩盖失败。中间失败日志保留，最终合并结果见native/build/line-curve-toolbar-validation-final.json。
+
+实际法文直线不透明度与曲线控制点Framebuffer已转换查看，完整locale刷新后菜单／栏目与本工具栏文字正常，37%／2的范围窗、单位和可滚动字段可见，无发现裁切重叠；原图位于native/build/Release/tool-draft-test-owned/34912-23723765，转换图native/build/line-toolbar-fr.png、curve-toolbar-fr.png。首次截图仅改了表单语言而未刷新整窗，造成旧文字与新字体不匹配；已修正fixture并重新捕获，不将该旧截图当作字体缺陷或通过证据。
+
+来源覆盖1,188文件／证据快照及diff检查通过；global strict继续因已知缺口exit1。既有蒙版／网格瓦片／自由瓦片来源预览仍使用原隔离适配，其完整显示不透明度、图片／墨水和跨资源组合留作下一完整特殊目标预览模块，本轮不把这些全部组合、物理鼠标／数位笔、多DPI、长期运行或全软件替换验收算完成。整体INCOMPLETE。未发布、改版本、创建外部工程或删除用户数据。
+
+
+## 2026-11-25 特殊目标几何笔刷预览模块（进行中）
+
+接续直线／曲线属性栏明确登记的蒙版／网格瓦片／自由瓦片预览边界。本模块未完成，不将蒙版核心通过扩大成全部特殊目标或正式程序验收。
+
+已定位通用隔离候选分支在蒙版目标上读取draft.canvasPixels（普通图层）作为preview，却另外读取候选蒙版display，混用了目标。现蒙版复用既有packed提交／RGBA显示路径，以activeMask.surface为采样源，并使用旧版maskCoverageFromColor／normalizedMaskColor语义。publishMaskPreview显示独立缓存，commitMaskPreview提交packed值；保留旧版预览不透明度和固定100%提交强度的差异。普通图层像素不得改变。
+
+make-special-path-oracle执行实际旧版蒙版创建／隔离显示、createCanvasBrushPath／createCanvasPreviewPixels、paintBrushPath和PixelEdit闭包，42组Core比较通过，包含形状／角度／三墨水／0、37、100%预览／固有及缩放彩色图片、权威内容不变、取消、提交、Undo／Redo及普通图层隔离。新夹具使用可见owner以满足实际蒙版创建准入；没有绕过该准入。正式Release暂未构建本轮改动，尚需网格／自由瓦片预览及整体定向回归。整体INCOMPLETE。
+
+
+### 特殊目标预览补充核对（正式构建中）
+
+实际旧版样本扩至222组：42组蒙版与180组资源预览，资源覆盖Edit／Hybrid／Create／Free及两种透明占位模式、三墨水／不同不透明度／角度／固有和缩放图片，并补入对称＋选区＋抖动、来源／目标图案。首轮发现占位Hybrid缺少引用捕获，补齐后222组通过；占位fallback仅Edit符合实际分支。48组既有自由源曲线旋转／镜像／控制点／完美像素组合、明确世界路径、共享引用提交、保存重开和UndoRedo通过。
+
+进一步读取canvas-render-tile-preview确认：实际画布临时资源只替换活动Cel的各个引用；queueTilesetTilePreview另发资源面板事件，不改其他图层／帧缓存。此前把预览等同提交后的全资源投影范围过大。最终改为活动Cel投影并增加其他owner缓存不变检查；提交仍沿既有资源事务刷新全部引用。最后正式构建与运行待验收，不能标完整完成。
+
+
+特殊目标最终构建成功，正式tool-parameter-drafts-only 3.8801191秒与gradient-shape-check 8.2334311秒均exit0。7项定向CTest（普通文档、42组普通几何路径、222组特殊预览、蒙版和网格事务及实际旧版样本生成）4.86秒全部通过。另加的free-tile-transform-check在实际场景进度写入前发生0xC00000FD，不算通过；COFF目标码检查识别704144／553936字节的大型诊断lambda帧。正按同文件现有noinline场景隔离方式分离九个原验收scope，保留全部断言和程序默认栈限制。该项重建／重跑前仍不标模块完成。
+
+
+### 特殊目标几何笔刷预览最终结果
+
+本蒙版／网格瓦片／自由瓦片直线与曲线预览模块完成上述迁移及定向验收。蒙版使用自身surface采样与packed权威提交、独立RGBA显示；不再读取普通图层候选像素。网格Edit／Hybrid按实际路径顺序修改临时瓦片，同一源像素被不同世界引用触及时后访问覆盖；Hybrid空格用屏幕覆盖，透明占位fallback仅Edit。按实际canvas-render-tile-preview只替换活动Cel内引用，资源面板继续读取临时tileset，其他图层／帧缓存在预览期间不变，实际提交仍沿已有事务刷新共享引用。Free源预览是原图层屏幕覆盖，独立候选用于最终源局部提交，保留旧版预览对称与源提交抑制文档对称的区别。资源显示damage用64位坐标夹入画布；沿用既有内存准入和资源事务，不重新设计所有权。
+
+222组直接执行实际旧版组件的预览对照通过：42蒙版及180资源。包含三墨水、0／37／100%预览、旋转基础刷、固有／缩放彩色图片、对称＋选区＋抖动、来源／目标图案、透明占位和取消／权威数据隔离。42蒙版还逐像素对照实际旧版提交与UndoRedo；180资源提交检查验证原生事务与UndoRedo，不将它们描述成180份独立旧版资源提交oracle。48组既有自由源曲线明确世界路径／旋转镜像／控制点／完美像素、所有共享引用提交更新、保存重开与UndoRedo检查通过。新增其他owner的预览缓存不变断言，避免仅单层样本掩盖投影过大。
+
+正式special-resource-path-final-build成功。7项定向CTest在special-resource-ctest.log中4.86秒全部通过，覆盖普通文档、普通直线／曲线42组旧版对照、特殊预览222组旧版对照、附属蒙版及网格事务；没有运行全量测试。正式tool-parameter-drafts-only3.8801191秒、gradient-shape-check8.2334311秒均exit0。另加free-tile-transform-check首次0xC00000FD，实际进度文件仍是旧日期，不能当通过；COFF检查识别大诊断lambda帧后，按同文件已有noinline场景边界隔离九个独立scope，没有删除断言或增加正式程序栈。最后special-resource-smoke-stack-build成功，唯一正式程序该入口4.6742461秒exit0。此后只改文档；没有重跑生产代码未变的两个已通过入口。该focused入口不代表完整layer-context内所有曲线场景，曲线事务证据来自上面的48组核心检查。
+
+结构化证据：native/build/special-resource-core-validation.json、special-resource-ui-validation.json（保留首次失败）、special-resource-free-ui-final.json及special-resource-validation-final.json。来源1191文件／快照及diff通过；global strict因其余已知缺口仍exit1。未新增布局／硬件鼠标与数位笔／多DPI／长期使用或全软件替换验收，不把自动像素对照称为新增人工图像验收。全软件迁移仍INCOMPLETE。未发布、改版本、提交生成物、创建外部工程或删除用户数据。
+
+
+## 2026-11-25 矩形／椭圆形状属性栏模块（待正式验收）
+
+依据实际EditorToolOptions.tsx、NumberInput.tsx、workspace-commands-tool.ts、tool-preferences.ts和useCanvasShapeCommit.ts。普通四种矩形／椭圆填充与描边使用plain NumberInput：轮廓宽1..64px、矩形圆角开关与0..256px、固定比例0.1..100／0.1步进、冒号与旧swap素材；开启比例必须新建1:1，而非恢复禁用前比例。实际旧输入默认live=false、步进和滚轮即时，普通字段没有范围浮窗。前期口头把缺少范围窗作为缺口不准确，已在实现前纠正；仅移除形状轮廓宽度从共用画笔字段带来的额外浮窗，不给圆角／比例新加弹窗。
+
+复用原生PixelEntry延迟草稿、表达式、步进／滚轮和既有形状几何／持久化；字段仍挂载时布局不先隐藏以免丢焦点，条件隐藏或换工具时丢弃未确认草稿。圆角／比例／宽度／提示与交换说明使用实际旧版九语言，按10px字体测量复选框长度，恢复轮廓宽度标签与比例冒号。没有新图标或偏好格式。旧isStrokeBrushTool不包含shape，原生四种形状额外墨水入口移除；Editor形状事务传Simple，保留当前墨水设置本身和直线／曲线墨水逻辑。直接Document API的Ink参数未改，普通形状预览全填充与旧版轮廓显示的更大差异保留单独台账，不能用本属性栏完成替代形状预览全量等价。
+
+真实窗口检查已接原tool-parameter-drafts-only：草稿／表达式／夹限／0.1步进滚轮／条件卸载、比例新1:1／交换、既有设置写盘及生产加载器读回、九语言文字几何与英文／法文Framebuffer，以及四形状2:1实际指针得到11×6含端点边界、圆角／线宽接线、继承LockAlpha仍在透明底提交Simple及单次UndoRedo。正式构建和执行尚待通过；整体仍INCOMPLETE。
+
+
+### 矩形／椭圆形状属性栏最终结果
+
+本四种规则形状属性栏模块完成迁移及定向验收：形状轮廓宽为普通NumberInput与原宽度标签，半径／比例有原生延迟草稿、表达式、实际步进／滚轮和上下限；0.1步进不被整数范围窗替代。条件隐藏丢弃未确认草稿，仍挂载时刷新不先隐藏数字字段。比例开关每次开启新建1:1、保留原交换、冒号和既有配置格式。矩形／椭圆移除旧版不存在的墨水入口，Editor提交使用Simple，即使当前墨水是LockAlpha也能在透明底绘制；直线／曲线模式及直接Document API保留。绘图锚点沿现有组件放在圆角／比例前，九语言按真实旧版文案和字体测量显示，所有图标继续复用旧check／checkbox／swap／形状素材。
+
+实际旧版canvas-input-resize.ts经过Node类型擦除后执行，类型擦除遗留的空类型import移除；setShapeRatio／setShapeRounded／setShapeCornerRadius方法从真实workspace-commands-tool.ts原文提取，在只提供mutateActive及不写盘persist宿主的VM中执行。8次比例／半径调用确认2.34→2.3、0／999夹限为0.1／100、9.5→10及半径0／256；实际shapeBounds在(4,4)→(14,9)、2:1得到(4,4,11,6)。证据regular-shape-legacy-contract.json，不把此宿主称为完整Store／React窗口测试。
+
+唯一正式regular-shape-toolbar-final-build与capture-build成功。首轮编译因验收误用不存在的loadBrushPreferences而失败，改为现有loadSessionToolPreferences(false)后通过，未引入新加载器。最终 --tool-parameter-drafts-only5.258452秒exit0：圆角草稿／JS取整／表达式／非法值恢复、半径与比例夹限、0.1步进／实际滚轮、Ellipse／圆角开关卸载不提交、比例新1:1／交换／禁用后重开、既有生产写入及生产加载器读回、九语言标签几何，四形状实际指针11×6含端点边界、半径／线宽参数接线、继承LockAlpha仍Simple提交及单次UndoRedo。原有普通／直线／曲线、柔化、喷枪、液化数字草稿检查继续通过。生产变更后的 --gradient-shape-check8.184611秒、完整 --shortcuts-input-check13.3340934秒均exit0；之后只补拍截图并重新正式构建，未重复生产代码无变化的两项回归。
+
+真实英文／法文Framebuffer已转换查看：圆角文案、比例两输入／冒号／上下步进及英文Width／px框可见，未发现可见控件重叠；属性栏超出默认宽度部分使用既有横向滚动，不声称默认宽度同时显示全部字段。截图shape-toolbar-en/fr.png、shape-ratio-en/fr.png、shape-outline-en.png，最后BMP目录native/build/Release/tool-draft-test-owned/31040-28099328。没有用这些截图声称整窗所有旧文字、九语言或所有DPI均已验收。交换回调有实际入口断言，未把未拍入的交换按钮称为新增图像验收。
+
+结构化记录native/build/regular-shape-toolbar-validation-final.json。来源1191文件／证据快照及diff检查通过；global strict仍因已知缺口exit1。未新增核心算法测试目标或全量套件，未发布／改版本／分支／外部工程或清理用户数据。普通RGBA形状显示为完整填充而旧版预览为轮廓，以及特殊目标规则形状的对应预览差异，明确保留为下一个预览模块，不把本属性栏完成扩大成全部形状功能等价。全软件迁移继续INCOMPLETE。
+
+
+## 2026-11-25 规则形状轮廓预览模块（核心对照中）
+
+真实renderCanvasShapePreview对四种矩形／椭圆均调用unboundedShapePreview＋drawShapeContourPreview，含有填充的形状拖动时也只显示轮廓；显示用Simple和当前brushOpacity，实际paintShape／paintShapePixelPoints提交完整几何且固定强度。规则形状对网格和Free均为屏幕覆盖，不像直线／曲线的网格Edit／Hybrid预览修改临时资源；没有排队瓦片面板资源预览。已有索引色算法已承接该分离，本轮直接复用其几何／采样／预算与稀疏历史，扩展到RGBA和蒙版。保留用户已批准的0°规则形状起点整数取整。
+
+原生网格／Free权威候选继续沿既有事务生成，显示另外生成轮廓；网格清除暂存资源显示，不更新共享引用／资源面板。旧提交覆盖与可见轮廓分开保存，避免拖动后取消／提交带入旧位置像素；Free保留原候选完成标志，显示只使用原Timeline＋覆盖。Free既有112种形状旋转／镜像等检查的最终明确世界几何、共享引用、保存重开和UndoRedo不删除，只把规则形状“预览源已变”改成实际屏幕覆盖边界。旧版的普通UI中心填充预览断言改为轮廓有色、中心不变，提交中心有色断言保留。
+
+复用special-path oracle，新增120组真实renderCanvasShapePreview＋createCanvasBrushPath＋createCanvasPreviewPixels输入，覆盖RGBA／蒙版／Edit／Hybrid／Create／Free×四种形状×五种透明度／旋转／圆角／线宽／选区／对称配置，另生成透明颜色及移动再返回显示，RGBA／蒙版还执行实际paintShape/history获得提交、Undo和Redo预期。复核旧脚本发现对称轴误用数组，改为实际SymmetryAxes对象，并补18组不受选区限制的对称分支；旧的“对称覆盖已通过”记录不能单独当有效证明，本轮修正样本后需重新对照。合计360组样本已生成，原生尚待通过。首轮编译查出替换误入渐变尾部，已将规则形状分支限于updateShapePreview后重建；不能将当前状态标模块完成。整体INCOMPLETE。
+
+
+### 规则形状轮廓预览最终结果
+
+本四种矩形／椭圆（填充／描边）预览模块完成迁移及定向验收。直接扩展既有索引色unboundedShapePreview／稀疏几何与packed提交＋RGBA显示路径；普通RGBA／蒙版现在显示独立轮廓，显示取当前笔刷不透明度和Simple，提交完整几何／固定强度。蒙版仍按自身surface采样／归一化、普通owner像素隔离。沿用原几何预算、源范围扩展和历史，不新增公共头文件或另造图形算法；保留用户既已批准的0°起点取整，四份真实旧版缺陷证据仍留在indexed oracle。
+
+网格／Free规则形状的真实旧版是屏幕覆盖，故不发布临时瓦片到面板，不提前更改别的共享引用。原有权威提交候选仍独立保留；网格只重置上次提交覆盖，显示轮廓范围独立，避免移动再返回后旧位置残留，同时跳过会被丢弃的资源投影。Free仍沿原源局部事务，提交之后刷新引用，预览原Timeline／缓存不变。
+
+最终special-path的2项CTest3.51秒通过，360组真实组件预览包括120规则形状样本、240既有或修正后的蒙版／资源笔刷样本。新规则样本包含六目标×四形状×五配置，实际执行renderCanvasShapePreview、createCanvasBrushPath、createCanvasPreviewPixels；每组检查透明颜色、移动／返回显示、取消、权威内容和历史不变。40组RGBA／蒙版还对照真实paintShape/history的提交／UndoRedo；80组资源验证原生事务、旧位置候选清理及UndoRedo，不声称它们是新资源提交legacy oracle。旧脚本对称数组改为实际对象并增18组未受选区限制样本，本轮重新通过后才作为有效证据。
+
+已有1186组索引色shape对照及4组缺陷见证继续通过（2项CTest10.42秒）。既有112种Free形状／旋转／双镜像组合及边界／源限制例通过，明确世界几何、共享引用提交更新、保存重开、UndoRedo全部保留。普通文档及蒙版回归通过。网格旧例原来要求规则预览立即更新所有引用，已按实际来源改成预览引用／资源不变和选中屏幕像素变化，并新增提交全部引用更新、单次历史、Undo／Redo和还原后继续原渐变检查；最终tilemap-document通过，不删除渐变／填充的共享预览断言。
+
+正式regular-shape-preview-ui-fixture-build成功。最终gradient-shape-check8.262055秒、tool-parameter-drafts-only5.0898409秒、free-tile-transform-check4.7480531秒全部exit0。首次窗口路由检查的重复释放例把显示当提交而失败；现保留重复事件不重算／无damage、完整像素提交、UndoRedo和取消断言，规则形状提交以另一路调用已由legacy oracle验证的核心事务作为冻结参考，不将轮廓数组当填充预期。独立3×3例改为边缘有色、中心预览不变，提交中心有色的原检查保留。首轮编译误将条件替换到渐变尾部，已恢复渐变原分支并限定形状分支，失败日志保留。
+
+结构化记录native/build/regular-shape-preview-validation-final.json。来源1191文件／快照与diff通过；global strict仍因其它已知缺口exit1。上述原生入口检查含Editor实际输入路由／模型与已有窗口入口，不扩大为物理鼠标、数位笔、多DPI、长期使用或新增人工Framebuffer图像验收。没有新图标／布局／公开API／发布／版本／分支／外部工程或用户数据清理。全软件迁移仍INCOMPLETE。
+
+
+## 2026-11-25 多边形／自由形状完整模块（最终验收中）
+
+实际canvas-input-shape、canvas-input-path、canvas-input-controller、useCanvasKeyboardInput及renderCanvasShapePreview确认：多边形点击顶点、悬停仅作轮廓、左双击至少三顶点确认、右键局部Undo；自由形状记录移动点并在匹配按键释放时提交。局部Undo删掉最后一点后input.finish结束整个草稿，下次Undo进入作品历史，不再有可Redo的“空路径草稿”。旧原生允许空草稿存活并Redo首点，实际不等价，已修正为调用现有cancelStroke，释放预览／捕获且不产生作品历史。
+
+显示直接复用规则／索引色packed提交＋RGBA显示分离，扩展到两种路径及全部六类目标。实际polygonLassoPreviewPoints的原始缓存轮廓在对称后才裁切屏幕，避免提前转文档内mask丢掉可反射入画布的点；显示用Simple和当前透明度，继承旧drawn Set的逐目标像素一次采样，原生以文档像素位图承接。提交仍只使用已点击／记录的路径，忽略悬停点、笔刷不透明度与墨水，网格／Free预览不提前更改资源；既有前缀边栅格缓存、源局部事务／稀疏历史保留，不另造路径框架。
+
+实际组件样本新增72组（两路径×六目标×六配置），包括半透明／透明／零不透明度、选区、对称、平衡阶梯、自交、单点／两点／空路径、移动悬停点再恢复。RGBA／蒙版实际调用filledPolygonPathPixelPoints／filledShapePathPixelPoints＋paintShapePixelPoints/history获得提交／UndoRedo。合计432组曾通过，补入逐像素显示去重后的最终回归正在检查。既有Free源112种形状变体的最终明确几何、共享提交、保存重开／UndoRedo全部保留，路径预览改为实际屏幕覆盖。
+
+另用既有Node加载适配执行真实CanvasInputState、appendCanvasPathStep、undoActiveCanvasPathGesture和redoCanvasPathStep，两个路径类型均得到1→2→1→2→1→结束，结束后Redo无效；证据native/build/polygon-path-gesture-contract.json。只是宿主适配，不代替React／原生输入运行。已补实际polygon／freeform原生入口检查，尚需最终正式验收；整体INCOMPLETE。
+
+
+### 多边形／自由形状模块最终结果
+
+本模块完成上述迁移与定向验收。最终生产代码的432组实际legacy组件样本（含72组新增路径形状）、1186组索引形状及保留缺陷见证、附加蒙版和网格文档检查通过；既有Free来源112种形状变换与边界／资源用例通过，保留明确填充几何、共享资源、保存重开和UndoRedo断言。document-transactions旧夹具仍把路径预览当填充、1%不透明度当满强度，现提供实际轮廓点，分别断言零透明度全空、内部不变和1%轮廓alpha2；完整强度提交／取消／选区／UndoRedo断言保留，最后fixture-only正式构建成功，该CTest最终0.33秒通过。
+
+实际原生专项需完整路由 --workspace-check --named-workspace-only 加 --polygon-cut-sampling-only 或 --curve-freeform-create-only；两个唯一正式程序运行分别7.57秒／7.27秒exit0。覆盖37%多边形轮廓、0%自由形状轮廓、最后顶点撤销结束草稿、不允许Redo复活、后续普通历史UndoRedo、右键、取消和填充提交。此前漏掉named-workspace-only进入通用工作区，先在smokeModalBackground报Dialog hid background controls并异常退出，未到本模块；失败保留，通用工作区验收问题未因此消失，不将其算作本专项通过。
+
+结构化记录native/build/polygon-freeform-preview-validation-final.json。没有最后复验后再改生产逻辑；未新增公共头、图标、API、外部工程、版本或发布。资源提交仍使用原生明确几何／历史／保存检查，不声称新增独立legacy资源提交oracle；物理输入、多DPI、长期使用和完整软件替换验收保留。整体仍INCOMPLETE。
+
+用户另已明确：瓦片浮动取消后再撤销尺寸／替色，采用按资源重建缓存，保证保存重开一致；该批准作为相关模块的行为依据，不保留旧版未确认浮动缓存像素的不一致语义。
+
+
+## 2026-11-25 弹窗背景显示／重绘检查收口
+
+准确诊断确认：picker=1、primary=1、secondary=1、preview=1，只有recent=0，同时recentPreference=0。实际legacy/components/panels/RecentColors.tsx从偏好读取recentColorsVisible，关闭或无颜色时返回null；styles.css普通modal-backdrop背景透明，既有原生layoutPalette已经遵从该偏好。本次没有发现需要改变生产显示逻辑的缺陷，不为通过测试强制显示用户关闭的最近颜色。
+
+既有smokeModalBackground改为明确覆盖最近颜色false／true两种状态，每种状态检查打开前／弹窗期间／关闭后可见性，保留拾色器及前景／背景色和预览面板、弹窗期间交互禁用、关闭重新启用及作品像素／历史不变。旧固定偏移在当前几何下未保证内外区域都采样，改为按拾色器实际宽高的1/2、1/3定位，两块区域非空断言和所有像素比较保留。作用域守卫恢复偏好值、最近颜色、弹窗几何及面板开关，不写偏好文件。
+
+唯一正式modal-background-entry-build成功；现有named-workspace检查路由新增modal-background-only子项，复用其test-owned目录和恢复机制，不新增测试目标或公开头。完整命令 --workspace-check --named-workspace-only --modal-background-only，exit0，5.8183782秒；两种最近颜色状态×两种部分覆盖位置的实际原生重绘检查通过。结构化记录native/build/modal-background-validation-final.json。
+
+完整 --palette-mouse-check在modal-background-overlap-ui.json中12.7302428秒失败，现已越过本背景检查，停在后续First stroke did not synchronously lay out dirty tab controls；该独立失败保留，尚未定位，不将综合检查写作通过。本结论仅收口此前Dialog hid background controls的夹具前提与覆盖问题，不代表所有弹窗交互、图层属性迁移、工作区或全软件替换完成。没有生产显示变更、版本、发布、外部工程或用户数据清理；整体仍INCOMPLETE。
+
+
+## 2026-11-25 首笔绘画与工程标签同步验收收口
+
+诊断正式运行证实：active=1、dirty=0、tool=pencil、opacity=100、closeDelta=0、newDelta=0、project=0、own=1、inDocument=1、capture=1、ink=0。即真实落笔已进入正确画布并捕获，但前序颜色交互留下透明前景色，当前透明内容未发生变化。实际legacy DocumentTabs.tsx仅在document.dirty时显示标记，tools-pixel-edit.ts普通透明颜色写零；原生已有editor_input.cpp::wasDirty变化同步调用layoutDocumentTab，本例不应擅自将无像素变化的笔画标脏。
+
+只修正既有smokePaletteMouse夹具：经生产setSharedColor设不透明前景色后清最近颜色，再markSaved、测量干净标签并发送原有实际MouseDown。保留笔画active／dirty、关闭与新建按钮精确位移、绘画产生最近颜色的断言，最后取消笔画、恢复原文档和最近颜色。未修改生产dirty、绘图、标签布局语义，未新增公开头／测试目标。原失败诊断保留。
+
+唯一正式first-stroke-tabs-fixture-build成功；完整 --palette-mouse-check最终15.3154886秒exit0，包含前序色板／滚动条／工具属性／下拉框、最近颜色开关与弹窗逐像素重绘，以及首笔标签同步、取消恢复、关闭／新建和后续栏目上下文断言。这也收口前轮综合检查在首笔标签处的阻断，不仅是越过该断言。结构化记录native/build/first-stroke-tabs-validation-final.json。
+
+本轮没有生产功能变更、版本、发布、外部工程或用户数据清理；没有扩大到全部多工程标签、完整工作区、物理输入、多DPI或全软件替换验收，整体迁移仍INCOMPLETE。
+
+
+## 2026-11-25 桶填充属性栏完整模块（正式构建中）
+
+直接核对EditorToolOptions.tsx的ToleranceControl／GapClosingControls／FillSettingsControl、NumberInput、contiguous-region阈值归一化及workspace-commands-tool真实setter。补齐智能闭合阈值标签与px单位、连续／智能闭合两级条件显隐；草稿挂载有效性同时检查bucket种类／连续状态／闭合开关，避免全局模式隐藏后提交已失效草稿。填充参数在本工具正常布局时不再先全部隐藏，以保留焦点和未提交输入。容差0..255、阈值1..16、既有草稿表达式／范围窗和保存路径沿用。
+
+属性栏、提示及参考图层／4或8连接菜单接入实际九语言catalog，按照原字体测量标签／勾选文本宽度；新增标签后用控件身份判断显隐，不继续依赖旧数组索引。旧版共享fillReference／fillConnectivity的原生三工具同步保持。继续复用既有properties/check素材、原生菜单、填充算法、事务／历史和持久化格式，不另建采样或填充框架。
+
+既有fill-parameter-drafts-only新增单位、普通重排保留草稿、全局切换取消闭合草稿和范围窗、九语言实际字段及36次真实菜单选项回调检查。正式构建及运行待完成，当前不标模块验收通过；全软件仍INCOMPLETE。
+
+
+### 桶填充属性栏最终结果
+
+本属性栏完整模块完成上述迁移和定向验收。继续核对实际NumberInput后补齐既有原生上下增减按钮与表达式输入过滤；容差／阈值标签的实际指针入口打开原范围窗。增减按钮沿用现有原生NumericEntry及旧up/down素材，阈值默认保持2（实际contiguous-region常量与tool-preferences），取值范围仍1..16；不因旧测试把下限误当默认而改应用默认值。参考图层／连接方式继续共享，不改变桶算法、历史或存储格式。
+
+唯一正式bucket-toolbar-numberinput-final-build成功。最终 --fill-parameter-drafts-only 4.8874499秒exit0：实际默认值、原草稿Enter／blur／范围／Escape、px单位、实际增量按钮9→10、表达式配置、重排保留草稿与焦点、切全局取消失效闭合草稿并关闭范围窗、恢复已提交阈值、标签指针入口、现有横向滚动露出完整控件、九语言字段宽度和36次真实菜单选项回调／选中状态／菜单几何及共享参数检查全部通过。实际15条catalog键×九语言非空值核对通过，不扩大为九语言字形可读性或人工截图验收。
+
+同一最终程序完整 --shortcuts-input-check 13.2841752秒exit0，保留原实际桶按下提交／取消／释放、快捷键、基础／图案笔刷与静态／程序纹理等回归。没有生产算法变化，不重复无关的核心矩阵。首次运行的控件可见性假设按真实横向滚动修正；旧默认1断言按真实常量2修正；首次新增消息测试编译调用受保护入口，已改现有公开sendMessage，失败日志保留，最终普通程序通过。
+
+结构化记录native/build/bucket-toolbar-validation-final.json。复用既有控件、范围窗、原生菜单与素材；没有新公开头、测试目标、算法、持久化格式、版本、发布、外部工程或用户数据清理。未新增全填充目标／全部算法、独立重启偏好、物理输入、多DPI、长期使用或全软件替换验收，整体仍INCOMPLETE。
+
+
+## 2026-11-25 魔棒／魔法橡皮共享属性栏模块（正式构建中）
+
+直接依据实际EditorToolOptions的魔棒与magic-eraser两分支、ToleranceControl／GapClosingControls、NumberInput及selection-properties／workspace-magic-eraser setter与原测试。两工具共享容差／智能闭合／阈值与参考／连接设置，各自连续开关独立；阈值默认2、范围1..16，容差0..255不变。原生旧wandNumber逐键立即提交，现承接既有数字草稿、表达式过滤、增减按钮、px单位、标签指针入口及范围窗。
+
+共享布局按实际两级条件显示闭合／阈值，保留正常重排中的焦点和草稿；全局选择、闭合关闭、工具切换或选区属性上下文失效会卸载数值草稿并关闭范围窗。范围窗原来只接纳填充或选区变换，补入魔棒创建参数的已有入口，不新建范围框架。新增阈值标签追加在旧selectionControls末尾，原变换／圆角等槽位不重排。属性栏与两条新增提示复用实际九语言catalog，共享参考设置菜单沿用前轮本地化实现。
+
+扩展既有fill-parameter-drafts-only，分别从实际魔棒／魔法橡皮工具入口检查输入草稿、Enter／blur、增减、单位、重排、全局取消、连续开关隔离、换工具取消、标签入口、九语言与菜单和内容历史不变。正式构建与最终运行仍待完成；整体INCOMPLETE。未修改选区／擦除算法、数据格式、公开头或新增图标／测试目标。
+
+
+### 魔棒／魔法橡皮共享属性栏最终结果
+
+本属性栏完整模块完成上述迁移及定向验收。沿用现有草稿／表达式／增减／范围框架，两个入口承接容差、连续、智能闭合、带px阈值和共享参考／连接菜单；草稿在正常重排保留，条件失效与换工具取消，两个连续偏好彼此隔离。阈值默认2及范围1..16不变，容差0..255不变。原控件表既有变换／圆角索引不变，新增标签追加末尾；原生范围窗补入魔棒创建参数准入与numericMounted退出校验。没有改魔棒／擦除算法、存储格式、公共头或新增素材／测试目标。
+
+唯一正式wand-toolbar-module-build成功。扩展 --fill-parameter-drafts-only 6.1385556秒exit0，保留前轮桶属性栏检查，新增实际魔棒／魔法橡皮入口、容差输入Enter、阈值draft／blur／默认2、px及实际增量按钮9→10、重排焦点／草稿、全局卸载取消与范围关闭、连续状态隔离、已提交值恢复、换工具丢弃草稿、标签实际指针、九语言标签宽度及18次真实共享菜单操作和内容／历史不变。--tool-parameter-drafts-only与完整 --shortcuts-input-check分别通过，精确时间见native/build/wand-toolbar-regressions-ui.json。--magic-eraser-only 2.9366217秒exit0，保留按下预览、提交／取消／Escape／右键取消、实际连续擦除、偏好重读和快捷键检查。
+
+结构化记录native/build/wand-toolbar-validation-final.json。实际来源为EditorToolOptions／NumberInput及selection-properties／magic-eraser setter和现有测试，文档／源码来源登记按模块补齐。没有新手工图像、多DPI、硬件输入、全部选区／擦除组合或全软件替换验收；整体仍INCOMPLETE。没有版本、发布、外部工程或用户数据清理。
+
+
+## 2026-11-25 渐变参数编辑与属性栏入口模块最终结果
+
+实际对照EditorToolOptions的渐变分支、ToleranceControl／NumberInput、GradientDitherSelect和file-preferences的gradientApplicationMode。渐变属性栏原多出即时／确认模式按钮，旧版该模式由首选项管理，现隐藏额外按钮，保留存储偏好和原提交行为；只在pending时保留取消／应用。容差承接现有草稿、表达式过滤、增减按钮、标签实际指针入口和范围窗，正常重排不先隐藏释放焦点；换工具取消失效草稿。现有范围生命周期准入渐变容差并支持待确认预览中的编辑，拖动期间仍禁用，不另建预览／历史。
+
+属性栏容差／连续／自由色标、类型提示、确认操作及九个抖动名称复用实际九语言，宽度按字体测量；抖动顺序与旧版一致。原综合fixture从额外应用模式按钮改为旧版实际自由色标入口的滚动可达性，模式按钮必须隐藏。
+
+唯一正式gradient-toolbar-module-build及最终增量构建通过。--fill-parameter-drafts-only 7.1882001秒exit0，包含前轮桶／魔棒模块，新增实际容差draft／Enter／表达式Enter不blur／按钮15→16／范围／Escape／换工具取消／标签入口、九语言标签、81次抖动选择回调与9次真实共享参考菜单，参数不改作品历史；待确认渐变输入保持draft，blur更新原预览不推历史，取消恢复原像素。相同正式程序 --gradient-shape-check 8.3160171秒、--shortcuts-input-check 13.3856322秒及 --palette-mouse-check均exit0，精确记录native/build/gradient-toolbar-regressions-ui.json。未修改底层算法，不重复无变化核心矩阵。
+
+结构化记录native/build/gradient-toolbar-validation-final.json。本结论仅收口渐变数值／控制生命周期和已列入口。实际旧GradientDitherSelect还有分组、逐选项说明与104×16渐变预览，当前原生普通下拉尚未承接，明确保留下一模块；本轮文字与回调通过不代表整个渐变属性栏或工具迁移完成。自由色标编辑器全量等价仍按自身记录，不由本轮扩展宣称。没有新增公开头、算法、存储格式、图标、测试目标、发布、版本、外部工程或用户数据清理；无新增手工截图／硬件／多DPI／长期验收，全软件仍INCOMPLETE。
+
+
+## 2026-11-25 渐变抖动选择器完整模块最终结果
+
+直接对照GradientDitherSelect.tsx、ThemedSelect.tsx、styles.css和gradient-color.ts。本次纠正上一轮“缺少说明”的判断：实际组件showOptionTooltips=false、showCheck=false，renderOption只显示名称和104×16渐变预览；分组只是section间边框分隔，没有可见组标题或选项说明。原生按实际可见行为承接，在无抖动与其余八项之间放一条分隔线，保留旧九项顺序／九语言和无勾选／无说明。
+
+复用PixelDropdown／PixelMenuItem原有选择、键盘、菜单滚动、焦点与关闭生命周期；增加可选通用ui::Property像素预览数据。调用方通过现有GradientSampler一次生成并缓存九份黑→白104×16像素，通用控件只消费像素，不依赖渐变业务算法。每行采用原有menu_item／hover皮肤，名称加缩略图；预览按原生整体倍率最近邻显示，原生10px字体采用104×16逻辑像素及34逻辑像素行高，属于从旧网页固定3×显示适配到原生1×／2×界面的必要排版适配。原公开Editor头、算法、偏好格式均未改。
+
+新增make-gradient-dither-preview-oracle.cjs复用既有legacy-source-loader，执行实际gradientColorAt／GRADIENT_DITHER_PRESETS，生成14976个明确打包RGBA参考像素（默认native/build/Release/gradient-dither-preview-oracle.txt）。不是复制采样公式自证。现有fill-parameter-drafts-only验证全部参考像素及九语言×九行实际原生menu framebuffer的每个放大像素、尺寸、单分隔线／无标题／无勾选、真实菜单选择与selectedIndex和内容历史不变。原生整体倍率下每个像素块都逐点比较，没有双线性插值。
+
+唯一正式gradient-dither-selector-namespace-build成功；首次构建的新通用类型命名空间错误已修正为moon，失败日志保留。最终 --fill-parameter-drafts-only 7.7162353秒exit0；同一正式程序 --gradient-shape-check 8.0027822秒、完整 --palette-mouse-check 12.9341307秒均exit0，保留普通下拉框及现有菜单／绘画检查。没有核心算法变更，不重复无变化矩阵。结构化记录native/build/gradient-dither-selector-validation-final.json。
+
+本结论收口上轮明确登记的渐变抖动选择器预览／分组缺口，说明缺口按上述真实渲染纠正，不新增旧版隐藏的说明或标题。自动菜单行framebuffer检查不扩展为人工截图、物理输入、多DPI、长期或全软件替换验收；整体迁移仍INCOMPLETE。没有新图标／测试目标、外部工程、版本、发布或用户数据清理。
+
+
+## 2026-11-25 矩形选区圆角参数模块最终结果
+
+按实际EditorToolOptions矩形选区分支／NumberInput、selection-properties setter和tool-preferences补齐圆角参数。原生旧半径逐键即时提交，现复用既有数字草稿／表达式过滤／增减按钮，0..256与px单位不变，不增加旧版没有的范围窗。正常布局保留草稿／焦点，关闭圆角、切椭圆或退出有效矩形创建上下文取消未发布草稿，恢复时使用已提交值；默认圆角关闭、半径4不变。圆角勾选文案接实际九语言，宽度按字体测量。保留现有框选几何、控件索引和偏好写入。
+
+唯一正式selection-rounded-toolbar-build成功。--tool-parameter-drafts-only5.2284881秒exit0，覆盖草稿、重排、9.5→10取整、表达式Enter不失焦、坏表达式恢复、blur夹限256、实际增量按钮4→5、关闭／椭圆卸载及恢复、九语言宽度；实际指针创建半径3矩形框选，中心命中／角落排除，作品像素全空，仅一项选区历史及UndoRedo恢复通过。相同正式程序 --selection-check5.0955652秒、完整 --shortcuts-input-check13.5528552秒exit0。结构化记录native/build/selection-rounded-toolbar-validation-final.json。
+
+本参数模块定向验收收口，不等于所有选区／格式组合或整软件完成。无新增算法、公开头、图标、测试目标、独立重启偏好检查、硬件／多DPI／手工截图验收；没有版本、发布、外部工程或用户数据清理。整体仍INCOMPLETE。
+
+
+## 2026-11-25 选区笔刷角度完整模块最终结果
+
+实际追踪EditorToolOptions的isSelectionBrushTool／showBrushAngle、NumberInput、canvas-selection-brush-gesture与canvas-stage-helpers：选区笔刷沿用session.brushAngle，不存在独立selectionBrushAngle。原生旧私有角度导致当前继承的笔刷角度与选区笔迹不一致，现UI、实际选区几何、覆盖轮廓及基础形状预设旋转统一读已有pencilImageBrushAngle。旧原生字段保留读取兼容，并在角度编辑时镜像，不改偏好格式、不重新设计工具profile。
+
+角度NumberInput接入现有草稿／表达式／增减和范围生命周期，-180..180、1度、度数单位与JS负半值取整；普通重排保留焦点与草稿，圆刷、尺寸1、退出笔刷创建上下文时隐藏并取消未发布值／关闭范围窗。提示沿用实际旧版九语言键。
+
+新增make-selection-brush-angle-oracle.cjs执行实际collectSmoothBrushArea：32×24、size7、方形／线形×37／90度，点10,10到18,14，默认写正式Release旁的selection-brush-angle-oracle.txt。用原生真实指针入口对四组3072个掩码像素逐点比较，并故意把旧私有角度设-90，证明实际使用共享角度。每组仅一项选区历史、作品像素不变及UndoRedo全部通过。初次轻量源码加载器无法处理该模块依赖，已复用现有基本笔刷oracle的Node TS加载适配执行真实旧模块，不复制算法。
+
+唯一正式selection-brush-angle-build成功；--tool-parameter-drafts-only通过，精确时间见native/build/selection-brush-angle-ui.json，包含上述实际旧版比较、继承角度、草稿／重排、-37.5→-37、表达式、范围／Escape、圆刷／单像素条件及切工具取消。相同正式程序 --selection-check5.1840274秒、完整 --shortcuts-input-check13.5781007秒exit0。结构化记录native/build/selection-brush-angle-validation-final.json。
+
+本完整角度入口及覆盖衔接模块收口；不扩展为全部选区笔刷动态／资源组合、独立重启配置、硬件／多DPI／手工截图或整软件验收。没有版本、发布、外部工程、新图标／公开头／测试目标或用户数据清理，全软件迁移仍INCOMPLETE。
+
+
+## 2026-11-25 选区笔刷基础尺寸控件生命周期模块最终结果
+
+实际EditorToolOptions把选区笔刷设为basicOnlyBrushTool：基础形状、1..64px尺寸和适用角度，隐藏图片库／透明度／笔刷抖动；BrushSizeNumberInput封装NumberInput和既有笔刷尺寸预览订阅。原生选区分支每次布局先隐藏全部toolControls，使尺寸输入重排丢焦点；尺寸飞窗也未接现有range owner的统一结束。现仅保留有效的形状／尺寸控件，尺寸接既有草稿、表达式过滤、增减按钮和范围生命周期；切选区类型／进入属性上下文时卸载草稿并关闭范围窗。保留原共享尺寸、三形状窗口、采样／选区算法和1..64px边界。
+
+唯一正式selection-brush-size-toolbar-final-build成功。最终 --tool-parameter-drafts-only5.5719947秒exit0，新增basic-only显隐、尺寸7→12草稿与普通重排焦点／range owner、Enter提交、3+4表达式、真实增量按钮7→8、滑杆设9、Escape结束、切矩形取消未提交44并保留9；前轮角度、四组真实legacy掩码和规则形状／圆角选区等检查保留。--selection-check5.4327903秒、完整 --shortcuts-input-check13.69秒左右exit0，精确值见native/build/selection-brush-size-toolbar-final-ui.json。结构化记录native/build/selection-brush-size-toolbar-validation-final.json。
+
+本基础尺寸控件生命周期及显隐模块收口，不扩展为整个选区笔刷、动态／资源全部组合或全软件验收。没有新算法／数据模型、图标、公开头、测试目标、独立重启偏好验证、硬件／多DPI或手工截图；没有版本、发布、外部工程或用户数据清理。整体仍INCOMPLETE。
+
+
+## 2026-11-25 选区变换属性完整模块最终结果
+
+实际对照EditorToolOptions选区属性分支、NumberInput、selection-property-size.ts、selection-properties命令、selection-transform-geometry、selection.ts与比例锁会话测试。原生只接五个数值框，缺比例锁／斜切；位置尺寸错误开启范围窗、旋转未围绕选定枢轴，完整标签与算法语言不齐。现一次承接X／Y／带符号宽高、比例锁、旋转／斜切、枢轴／收缩及算法选择的上述属性模块。位置尺寸用普通草稿数字框，无额外范围弹窗；旋转-180..180／斜切-89..89以0.1°步长使用现有整数滑杆的10倍内部单位与valueLabel。数字增减／表达式沿用既有组件。所有标签、算法文字／选中勾选／标签提示按实际九语言；比例锁使用已有aspectLink素材。保持旧控件槽位，新增状态与控件经局部Property承接，不改Editor公开头。
+
+带符号尺寸按实际离枢轴较远边缩放、保留翻转原点；旋转围绕当前枢轴；斜切数值保留小数，继续使用已有轴分解，不改鼠标拖动时位移取整。通过既有legacyShear元数据适配旧版属性坐标与原生居中斜切几何，保证已有横／纵斜切后的再次编辑一致。比例锁为文档会话临时状态，切工程各自保留，新选区／自由变换按源逻辑清除，关闭工程的临时条目清理，不写工程或偏好新格式。所有数值操作继续调用原浮动选区事务，保留当前原生坐标／分配预算。
+
+make-selection-property-transform-oracle.cjs执行真实resizeSelectionPropertyTarget／rotateSelectionTargetAroundPivot／shearTransformedSelection及控制点函数生成144组：已有横／纵斜切、翻转、0／35／90度、中心／外部枢轴、带符号尺寸、47.5度旋转及20.5度斜切。原生逐组比较8个世界控制点、翻转状态及两个原点，共1152个控制点；不是复制期望公式。专用实际UI覆盖普通X／宽高draft／Enter／blur、重排焦点、16×12比例尺寸、负宽翻转、外部枢轴30.5度旋转、0.1°范围、斜切输入／提交、自由变换禁用比例锁、九语言滚动可达与算法标记／提示、单次提交／取消／UndoRedo和真实切工程后比例锁隔离。
+
+唯一正式selection-properties-regression-fixture-build成功；最终 --selection-transform-drafts-only3.1281874秒、--selection-check5.2202352秒、完整 --shortcuts-input-check13.7486931秒均exit0。初次普通比例夹具错误调用了投影四边形自由变换，已改普通浮动事务；综合选区测试前段主动滚到右侧，后段却假定桶容差可见，现仅该桶夹具先重置既有滚动条，完整桶像素／取消／容差断言保留，未改应用工具切换滚动规则。失败日志保留，最终通过才记验收。结构化记录native/build/selection-properties-validation-final.json。
+
+本选区变换属性模块收口，不以144组数值几何和原生UI／事务检查替代全部像素格式／瓦片资源／工具组合或全软件验收。原核心算法矩阵仍按各自证据，无新增独立重启、手工截图、物理输入、多DPI或长期验收。没有版本、发布、外部工程、新图标／测试目标、公开API或用户数据清理；整体迁移仍INCOMPLETE。
+
+
+## 2026-11-25 旋转视图工具属性栏模块最终结果
+
+直接对照 legacy/src/renderer/src/components/app/EditorToolOptions.tsx 的 rotate 分支、NumberInput.tsx 和 store/workspace-commands-view.ts 的 setView。补齐普通角度输入与重置按钮：范围0..359.9、步长0.1，显示值按旧版保留一位小数；重置仅清零旋转，保留镜像。复用既有原生 PixelEntry 草稿／表达式／增减按钮与 PixelButton，更新沿用 setViewRotation 和已有视图持久化队列，不创建作品历史、不标脏。普通布局保留焦点及草稿，外部角度更新恢复显示值，切工具卸载取消未发布草稿；不增加范围滑窗。标签及重置复用实际九语言，按原字体测量宽度。
+
+唯一正式 view-rotation-toolbar-build 构建成功；本轮实际运行 --tool-parameter-drafts-only 与 --view-rotation-check 均 exit0，精确用时见 native/build/view-rotation-toolbar-ui.json。覆盖实际旋转工具入口、草稿与布局、Enter／blur／表达式、上下限、0.1度实际增量按钮、保留镜像的重置、外部视图更新、切工具取消、九语言可达性以及作品像素／历史／dirty不变；既有旋转坐标、缩放锚点与拖动 Escape 检查保留。
+
+本结论收口旋转工具属性栏模块，不代表完整视图持久化生命周期或全软件替换验收。未新增算法、公共头、图标、存储格式、版本、发布、外部工程或用户数据清理。没有新增物理输入、人工截图、多DPI或长期验收；全软件仍 INCOMPLETE。
+
+
+## 2026-11-25 移动工具属性栏完整核对与补齐
+
+直接对照 legacy/src/renderer/src/components/app/EditorToolOptions.tsx 的 moveKind=move 分支及 updateMoveLayerPreference、workspace-commands-tool.ts。原生已经有自动选择图层／点击闪烁／显示边缘三个实际开关、独立保存和画布效果，未重复实现移动算法。本轮补齐自动选择图层的实际九语言标签，以及点击闪烁／显示边缘的旧版 preferences.moveLayerClickFlashHint／preferences.moveLayerContentPreviewHint 悬浮描述，复用现有 TooltipManager、原生 checkbox 素材和字体测量布局。后两项可见标题在实际旧组件是中文常量，继续原样承接，不凭空新增翻译。
+
+唯一正式 move-toolbar-module-final-build 成功，首次错误引用不存在的 tooltip_manager.h 已移除，继续复用 Editor 已有 ui/tooltips.h，失败日志保留。实际 --tool-parameter-drafts-only 6.07秒、--layer-move-check 14.28秒均 exit0，精确记录 native/build/move-toolbar-module-ui.json。新增九语言下三个完整控件的可见／可用／字体测量检查、54次真实 Click 切换与恢复及勾选素材同步、切片模式排除、拖动禁用、切工具隐藏、作品像素与历史不变；既有移动操作检查同时通过。悬浮说明为源码接线核对，未声称本轮物理悬停或提示窗口图像验收。来源1196文件／证据快照检查通过。
+
+同时修正此前汇总仍把瓦片资源权威 Undo 语义写为未实现的过期状态：详细模块和代码早已完成用户批准行为，本轮重新运行 floating-document-commands-tests 的 tile fixture，64组资源／显示／保存重开与回放检查 exit0，见 native/build/tile-approved-history-recheck.log。未重复更改已正确实现的瓦片历史。
+
+本结论收口移动工具三项属性入口的本轮核对及缺口，不扩大为所有移动目标／资源组合或全软件替换验收。未新增独立重启、硬件、多DPI、人工截图或长期验收；无新图标、公共头、算法、存储格式、版本、发布、外部工程或用户数据清理。全软件迁移仍 INCOMPLETE。
+
+
+## 2026-11-25 取色工具属性栏完整模块最终结果
+
+实际对照 components/app/EditorToolOptions.tsx、EyedropperSourceControl.tsx、ColorValueControl.tsx、ThemedSelect.tsx、styles.css 及 core/eyedropper-source.ts。原生已有取样、前景／背景颜色编辑、全局颜色拖动及替色入口，本轮补齐缺失的来源标签、两个来源选项及勾选／说明、前景／背景角色名称、替色标题与提示的实际九语言。ThemedSelect 的单组 label 是内部标识，没有可见组标题，本轮不增加组标题。来源、角色与替色使用已有字体测量与工具属性栏滚动生命周期，离开取色工具隐藏来源标签；取色手势期间保留原有禁用规则。
+
+复用 PixelDropdown、TooltipManager、PixelButton 颜色素材、showRoleColorEditor 与既有 source preference／采样／替色管线，不重写算法。共享颜色控件新增可选 colorRoleLabel，默认为空以保留其它调用方；取色栏按旧 filled-color-trigger 的 hex＋role 横向呈现，角色同样采用用户要求的原生统一10px字体，不缩为旧网页 small 字号，并按完整标签留宽。角色颜色编辑标题同步使用对应实际九语言。保留旧 refresh 图标、透明棋盘和 RGBA 对比文字配色。
+
+扩展既有 tool-parameter-drafts-only：九语言完整属性入口、两项来源选择状态／变更回调与选中标题、两项说明与勾选标记、角色完整宽度、替色图标、采样禁用、换工具隐藏及作品历史不变。本模块最终结果见下文；没有新增测试目标、素材、存储格式、Editor公开API、版本、发布、外部工程或用户数据清理。全软件仍 INCOMPLETE。
+
+
+### 取色属性栏最终验证与图像核对
+
+最终唯一正式 eyedropper-toolbar-final-build 成功，产物仍为 native/build/Release/moonsprite-native.exe。共享控件头触发依赖重编译，首次串行构建在已生成部分对象后人为停止，随后仅本次命令使用 /MP4 完成同一正式目标，未修改工程编译配置或建立预览产物。
+
+最初两项运行虽 exit0，实际截图却暴露新增消息未进入语言生成器：回退键名与回退键名比较导致原断言不足。已补入 actual toolOptions.eyedropper*、replaceColor／replaceColorHint 和前轮移动栏 autoSelectLayer 的实际 locale 数据；未编造译文。新增九语言×11个必需消息非空且不等于原键的断言。修正后 --tool-parameter-drafts-only 6.90秒及 --palette-mouse-check 13.16秒均 exit0，见 native/build/eyedropper-toolbar-module-ui.json；最后仅调整截图夹具恢复语言时的完整 refresh，最终正式程序 --tool-parameter-drafts-only 6.8289519秒 exit0（native/build/eyedropper-toolbar-final-ui.json），未重复无生产变化的颜色交互矩阵。
+
+九语言来源标签、角色名称完整宽度、来源选择／变更回调／选中标题与说明、勾选、四控件逐项原生横向滚动可达、采样期间禁用、切工具隐藏及作品历史不变均通过。实际2×默认中文画面 native/build/Release/eyedropper-toolbar-smoke.bmp 已查看，来源标签、当前图层原色及前景色色值／角色文字正常；较窄工作区的后续控件沿既有横向滚动到达，不据左端截图声称全部控件同时可见。先前截图恢复语言后栏目标头未刷新的夹具问题已改为完整 refresh，最终图不含该陈旧标题。
+
+来源与差异检查最终通过；此处收口取色属性栏已登记入口，不代替所有取样图层／颜色格式／硬件组合、九语言字形、多DPI、物理悬停或全软件替换验收。全软件仍 INCOMPLETE。
+
+
+## 2026-11-25 原生 keyed 语言资源生成完整模块最终结果
+
+承接取色栏图像检查暴露的人工白名单遗漏。定向核对所有直接使用 preferenceMessage 的原生调用文件，发现 actual legacy catalog 的 layers.custom、preferences.moveLayerClickFlashHint 和 preferences.moveLayerContentPreviewHint 三项尚未登记到运行时 keyed 表；前轮移动栏虽接入说明，未证明说明文本已经进入实际资源。
+
+生成器继续通过现有 legacy-source-loader 执行九份实际 locale 模块，另从66个原生 keyed 调用文件提取存在于旧版目录的字符串键及同文件选项数组，共1028个键；沿用原别名、原生必要适配消息和其它语言资源边界。结果新增三行，实际资源共2267行，原105项原生标识／未映射项保留，不据此宣称全部文字完成。生成结果新增 nativeKeyedInputs／nativeKeyedMessages，记录本轮输入和键来源。直接完整字面量消息若既非旧版键也未显式登记为原生适配消息，生成失败并列出来源；计算式／运行时扩展键不在本静态检查范围。既有 CMake custom target 本来每次构建都会运行，因此无需额外改造依赖框架或重编译应用源码。
+
+正式 native-preferences-language-resource 目标成功，复制到唯一正式程序的 assets/preferences-language.json。独立验证从九份真实 locale 重新读取三项共27份值，与实际运行时资源逐值相等且非空／非键名；无重复 source，生成文件与运行时复制字节相等。内存中给现有调用文件附加一个不存在的完整消息键，确认生成失败；未改源码、未改运行时资源，不把测试桩作为原生界面验收。结果 native/build/keyed-language-module-validation.json。
+
+现有正式程序 --tool-parameter-drafts-only 6.6030936秒 exit0，保留前轮所有属性栏及九语言实际运行检查，见 native/build/keyed-language-module-ui.json。本轮只改生成脚本／资源和来源记录，没有生产 C++／公开头／图标／算法／存储格式变化，不重复无关核心矩阵或重新链接程序。来源覆盖／证据快照及差异检查通过。三项语言资源缺口本轮收口，不代替动态消息、105项未映射标识、九语言字形／物理悬停或全软件替换验收；全软件仍 INCOMPLETE。
+
+
+## 2026-11-25 ZIP64 工程容器完整模块最终结果
+
+对照实际旧版 projectZipDirectory 的null回退和 decodeProject 的 fflate unzipSync，在现有归档parser及writer内补齐预算内ZIP64目录、条件扩展字段、本地头、计数和写出闭环。资源数达到65535时写出ZIP64目录计数；普通工程继续原ZIP32，保持256MiB／100000条目的既有默认预算及原压缩／CRC／stored backing／原子保存。没有新归档框架、公共头、格式schema或UI。
+
+真实旧版12种ZIP64变体及65535条目ZIP32边界通过，原生读取与异常／溢出／预算检查通过；原生65535／65536条目输出经原生和真实fflate双向读取。合法实际工程的生产导入、原子保存、重开、资源／像素／身份／历史和超限保护通过，真实旧版decodeProject也读取输入与重存两个工程。初始未登记资源的错误夹具已按既有manifest规则改为合法ZIP64工程，未削弱应用校验。相关三项CTest总约2秒通过；正式固定产物构建成功。完整来源、适配边界、日志和验收见[模块记录](project-zip64-migration-20261125.md)。整体迁移仍INCOMPLETE。
+
+
+## 2026-11-25 JPEG方向与WebP元数据完整模块最终结果
+
+实际执行旧raster-image.ts的ImageBitmap／Canvas解码和预览，核对JPEG八方向及WebP实际忽略EXIF的边界。原生工程导入、图片笔刷、画布参考图和缩略图统一承接JPEG方向，复用WIC与已链接Skia整数复制；参考图的WebP仅在解码副本移除被浏览器忽略的EXIF，保留原持久化字节及既有动画缓存。缩略图缓存内部v4重算旧像素，应用版本／schema／UI未改。
+
+47个真实浏览器静态样本在生产入口逐像素通过，含两种字节序／无标记／越界值／损坏IFD／错误类型、冷／热缓存和旧v2／v3错误像素替换；代表工程实际原子保存重开、来源字节及历史隔离通过。5个动画WebP首／次／循环帧通过，既有笔刷、缩略图回归通过。参考图原24064组检查的中文路径窄字符入口错误已改为UTF16参数后通过；未移动路径、清缓存或削弱断言。正式固定Release成功，来源与快照检查通过。完整输入宿主范围、修复日志、内存适配和未验收边界见[模块记录](image-orientation-migration-20261125.md)。整体迁移仍INCOMPLETE。
+
+## PNG eXIf 分入口模块（2026-11-25）
+
+完成[PNG方向元数据](png-exif-migration-20261125.md)的完整本模块迁移：实际UPNG文档／笔刷保留原始方向，ImageBitmap缩略图与HTMLImageElement参考图按首个IDAT前的首个CRC有效eXIf显示，含重复／损坏／空块及后置标记边界。复用WIC、Skia TIFF解析与整数转向，预览缓存v5重算旧v4错误图，不删除用户缓存。30组实际旧版输入的四入口像素、冷／热缓存、旧缓存替换及工程保存重开通过；既有47静态／5动画JPEG-WebP对照通过，四项CTest6.02秒全部通过。唯一正式Release构建成功（png-exif-final-build.log）。无新窗口、图标、版本、发布、外部工程或人工设备验收；APNG、ICC及整体迁移仍INCOMPLETE。
+
+## 浏览器栅格透明度模块（2026-11-25）
+
+完成[BMP／WebP导入透明度像素边界](raster-alpha-migration-20261125.md)：BMP复用SkPixmap预乘／反预乘，WebP直接沿用原解码器预乘输出后反预乘，文档与笔刷共用；WebP缩略图同步修正，缓存v6重算旧v5错误像素。实际旧版16样本覆盖4096像素及全部256透明度，包含BMP、有损／无损及动画WebP首帧；导入、笔刷存储回读、冷／热缓存、旧缓存替换及工程保存重开通过。六项原有定向回归及最终两项alpha检查通过（最终2.73秒）；夹具失败／修复记录见模块文档，不将失败轮算作全绿。唯一正式Release构建成功（raster-alpha-final-build.log），来源1202文件、公共头编译与架构721源文件／302目标通过。无新窗口、图标、发布、版本、外部工程或人工设备验收；ICC、完整参考图播放及整体迁移仍INCOMPLETE。
+
+## PNG存储解码核对与灰度修正（2026-11-25，模块尚未收口）
+
+推进[PNG存储模块](png-storage-migration-20261125.md)：实际旧UPNG及浏览器52个合法color/depth、tRNS和Adam7样本中，38个无取舍样本已对齐文档／笔刷／参考图渲染／预览／保存重开。修正16位灰度高字节转换和灰度tRNS隐藏RGB，复用原有libpng逐行路径，保留宽图后备及读取／像素预算；不新增解码算法。另14样本涉及UPNG低位深灰度行尾填充与1位索引色Adam7缺陷，两项行为选择已向用户提出，等待决定，不能登记为完成。最终八项定向CTest10.77秒通过，明确包含只验证38项的png-storage-uncontested，不把跳过14项算作全模块通过。唯一正式Release／公共头编译、来源1204文件及架构722源文件／302目标通过。无新UI、图标、版本、发布或人工设备验收；本模块与整体仍INCOMPLETE。
+
+## APNG各入口与参考图动画模块（2026-11-25）
+
+完成本轮[APNG已登记路径迁移](apng-migration-20261125.md)：文档与笔刷沿实际UPNG首帧，缩略图用浏览器首个合成帧，参考图承接局部补丁、Source／Over、Background／Previous、帧时长与有限／无限循环；取色继续读旧Canvas首帧。19个实际旧版样本含默认静态图不参与动画、局部首帧、半透明合成、零分母／分数毫秒／短延迟、损坏首帧，以及CRC／序号／声明帧数的不同入口容错。复用既有libpng、SkPngDecoder、来源于raster.ts的直通普通图层合成器及参考图时钟／上传／持久化；工作预算明确、实际帧数有界，大跨度跳过整循环。实际HTMLImageElement DOM两帧截图及动画中Canvas首帧采样核对通过。原生文档／笔刷／冷热预览／参考图各帧与取色／保存重开及原始字节隔离通过，缓存v7重算旧v6，不删除缓存。最终13项定向CTest15.73秒全部通过（apng-complete-final-ctest.log），其中PNG存储仅验证原38项，14项前轮产品取舍仍待回复，未混算为通过。唯一正式Release与公共头编译成功（apng-complete-final-build.log），来源1206文件及架构723源文件／302目标通过。无新控件、布局、图标、应用版本、外部工程或发布；没有原生GUI人工图像／物理取色手势及穷尽ICC／任意损坏组合验收。整体仍INCOMPLETE。
+
+## 参考图取色与有限动画末帧模块（2026-11-25）
+
+完成本轮[参考图取色模块](reference-sampling-migration-20261125.md)：GIF／WebP播放时及结束后仍沿实际legacy Canvas1×1裁切API取首帧，复用APNG已有samplingPixels／samplePixel。静态半透明颜色复用SkPixmap栈上单像素预乘／反预乘，不增加静态整图缓存或改原始资源。有限GIF进入末帧时SkAnimatedImage可能同时返回kFinished，现读取并发布可用末帧，避免画面停在倒数第二帧。实际DOM三帧截图与旧API取色对照7样本覆盖有限／无限GIF-WebP及静态PNG-BMP-基础SVG，显示／期限／末帧／重启／播放中首帧采样／静态取整／参考图源工程保存重开通过。半透明WebP WebCodecs与DOM差异按实际入口区分，精确预期取DOM/API，不降低采样断言；SVG截图与Canvas量化不同，本模块只确认SVG取色，完整SVG显示缺口保留。唯一正式Release及公共头编译成功（reference-sampling-final-build.log）；9项定向CTest22.91秒全部通过，其中实际canvas-references-ui3.79秒通过，来源1207文件与架构723源文件／302目标通过。无新UI／图标／版本／外部工程／发布或原生人工截图／物理手势验收，前轮PNG两项产品取舍仍待回复，整体仍INCOMPLETE。
+
+## 图片笔刷导入文件名规范化（2026-11-25）
+
+完成本轮[图片笔刷导入文件名规范化](brush-import-name-migration-20261125.md)：按实际brush-library-service.ts的末尾扩展名移除与JS trim，统一WIC、WebP与特殊PNG三分支，覆盖25个空白码点／内部空格／零宽空格与NEL保留／.png回退。实际文件回归发现filesystem::extension把.png视为无扩展名，已按旧fileExtension末尾句点规则修正导入后缀。55组实际旧版JS与原生名称对照、真实Unicode／.png来源ID和像素导入、原绘制撤销／失败检查通过；最终pattern-brush-import0.37秒通过（brush-import-name-corrected-ctest.log），初始.png失败保留记录不计通过。唯一正式Release与公共头编译成功（brush-import-name-corrected-build.log），来源1207文件、架构723源文件／302目标及差异检查通过。现有中文默认名保持，工作线程全九语言回退不在本模块完成声明；批量队列、尺寸和像素算法不变。无新UI／图标／版本／外部工程／发布或物理文件选择器验收。PNG两项行为选择继续待回复，整体仍INCOMPLETE。
+
+## GIF图片笔刷完整解码边界（2026-11-25）
+
+完成本轮[GIF笔刷导入模块](gif-brush-migration-20261125.md)：按真实brush-library-service与gif-import.ts先完整解码GIF再取默认首帧，修正后续帧截断仍被原生首补丁路径接纳的问题。GIF后缀及PNG后缀GIF缓存复用原openGifAnimation，保留逻辑画布／透明／偏移裁切／64尺寸限制和工作预算，候选失败不进入原worker库保存；无新解码器或帧合成。14个真实legacy输入覆盖1／2／64／65尺寸、画布边缘及外偏移100、2／3帧、PNG后缀、头／后续帧截断；准入与首帧像素、笔刷PNG回读、名称／来源及原文件不变通过。最终4项CTest0.76秒通过（gif-brush-final-ctest.log），唯一正式Release与独立导入测试构建成功（gif-brush-final-corrected-build.log）；额外格式独立链接发现原隐含core依赖，已显式登记后重建通过。来源1208文件、架构723源文件／302目标和差异检查通过。无新UI／图标／版本／外部工程／发布或新增物理选择器／取消手势验收。整体仍INCOMPLETE，前轮PNG两项行为选择仍待回复。
+
+## 图片文件打开后的文档名称（2026-11-25）
+
+完成本轮[图片文件文档名称模块](imported-image-names-migration-20261125.md)：实际旧document-files.ts在解码后统一document.name=fileName，现原生普通PNG／JPEG／BMP／WebP及ASE／ASEPRITE文件包装器保留完整文件名，修正错误stem去扩展名；GIF／PSD、GIF内容PNG缓存的原有完整名称保持。两前缀×9格式加PNG缓存19实际文件检查通过，核对Unicode／多句点／空格／大小写、名称／来源边界、干净无撤销、原生工程名称像素重开及原文件／对象身份不变。旧结构化入口以实际函数执行18元数据案例、浏览器异步最终赋值源核对；不冒充完整Store或新像素对照。imported-image-names定向CTest0.60秒通过，唯一正式Release／公共头编译成功（imported-image-names-final-build.log），来源1208文件、架构723源文件／302目标和差异检查通过。无新UI／图标／版本／外部工程／发布或物理选择器验收；低层ASE来源赋值仍由已有Editor完成，备份／恢复／序列命名不改。PNG两项行为选择继续待回复，整体仍INCOMPLETE。
+
+## GIF时间轴拖入入口核对（2026-11-25）
+
+完成本轮[GIF时间轴拖入入口模块](timeline-gif-entry-migration-20261125.md)：核对真实useAppDocumentIO／useTimelineFileDrop与workspace事务，现有时长／特殊空槽／颜色转换／浮动与撤销上下文逻辑复用不重写。修正filesystem::extension漏掉.gif／.GIF合法前导句点文件的入口差异，按旧/\.gif$/i识别。原生注册拖放链路新增.gif／.GIF／Unicode GiF实际文件，覆盖悬停复制／插入帧／图层完整名／首帧像素／旧帧355ms与溢出270ms／单次历史／两轮UndoRedo及选择，继续原有失败／去重／多文件／混合特殊层检查。旧版两真实测试文件11项9.08秒通过；唯一正式Release／公共头编译成功，正式--timeline-gif-drop-check11.7957787秒exit0（timeline-gif-entry-native-result.json）。来源1208文件、架构723源文件／302目标和差异检查通过。无新UI／图标／版本／外部工程／发布、物理人工拖放或1×／多显示器图像验收。前轮PNG两项行为选择仍待回复，整体仍INCOMPLETE。
+
+## 文件格式后缀入口一致性（2026-11-25）
+
+完成本轮[文件格式后缀一致性模块](file-extension-consistency-migration-20261125.md)：依据实际document-files.ts最后句点／normalizeSaveDialogPath，统一既有打开、栅格解码、保存格式／来源目标、ASE策略、另存为和原生工程回退、图片笔刷及最近图片／ASE／PSD／工程备份预览，支持.png／.ASE等前导句点文件。已知后缀改格式替换，未知后缀追加，JPEG／ASE别名和备份拒绝保持；未扩大旧Rust启动参数接纳。复用image_file_signature.h helper，无新路由／格式／解码或缓存算法。旧实际规范化函数42输入捕获，原生28实际图片加点文件工程／备份预览与保存策略断言通过，最终3项CTest2.01秒通过（file-extension-final-ctest.log）。唯一正式Release／公共头编译及最终Editor回退修正构建成功（file-extension-fallback-final-build.log），实际--aseprite-save-check最终7.4294622秒exit0（file-extension-final-native-save-result.json）。来源1208文件、架构723源文件／302目标及差异检查通过。无新UI／图标／版本／外部工程／发布或物理选择器／CLI验收；前轮PNG两项行为选择仍待回复，整体INCOMPLETE。
+
+## 资源保存兼容与参考图提示核对（2026-11-25，产品决定待回复）
+
+完成本轮[资源保存证据核对](resource-save-compatibility-audit-20261125.md)，不将提示模块登记完成。真实旧版分类扩展至330组：项目笔刷／切片／参考图库／画布参考图／组合资源×RGBA-indexed×11格式，308合法分类对照通过，原22非法orphan-tile-cel保持拒绝。38实际持久化边界确认原生工程／恢复保留资源，PNG／ASE／PSD不保留参考资源而作品可见像素保持；原文档资源／修订／历史不变。已核实旧版与当前原生在仅参考图时无资源提示，GAP-017已补实际证据；是否补提示已向用户提问，等待决定，不推定同意。扩展持久化夹具的空旧归档／palette.nextId／索引ID与RGBA比较错误已纠正，不改生产源码。最终2项CTest4.63秒通过（resource-save-compatibility-final-corrected-ctest.log），来源1208文件及架构723源文件／302目标通过；生产可执行文件不变，未无意义重建。无新UI／图标／版本／发布或GUI确认验收。参考图提示及前轮PNG两项产品取舍继续待回复，整体INCOMPLETE。
+
+
+## 扩展命令请求派发模块（2026-11-25）
+
+完成[命令请求派发模块](extension-command-dispatch-migration-20261125.md)：按真实 ExtensionRuntimeHost.handleRequest／stringParam 先验证 commandId 字符串，再按原ID查找，修复非字符串折叠空ID可能误执行命令及错误信息不一致。复用原RuntimeRegistry／CommandHandlers，Lua、Runtime、设置优先级、权限先行、未注册Runtime不回退、失败回调效果及响应均按旧版。实际旧函数执行捕获2400组，原生准确错误／结果／回调次序逐项通过；原请求宿主CTest0.04秒通过，唯一正式Release／公共头编译成功，同程序extension-workspace-check2.7666586秒exit0。来源1209文件、架构723源文件／302目标与差异检查通过，strict预期1。本模块不等于全部扩展API或整体验收完成；无新UI／图标／版本／发布／外部工程或用户数据清理，整体INCOMPLETE。
+
+
+## 扩展宿主服务请求核对（2026-11-25）
+
+完成[资源／通知／设置／文本剪贴板请求边界核对](extension-service-dispatch-audit-20261125.md)：实际旧版处理器472组准确结果／错误／副作用与所有者对照通过，保留严格类型、权限先行、资源声明检查、500个UTF16通知截断和失败回执。真实QuickJS／认证会话检查实际ResourceCatalog字节、文本往返、设置处理器、Promise拒绝及失败后文本保持。最终原请求／服务传输两项CTest0.17秒通过，来源1210文件、架构723源文件／302目标通过。首次孤立代理差异为夹具普通UTF8转换，已复用既有javascriptJsonUtf8修正；未改生产源码，不重复构建正式程序。较广extension-js在后续观察器的扩展存储ReplaceFileW遇Windows1175，现场及错误保留，根因未明、不计全套通过，继续登记待处理。无用户剪贴板覆盖／缓存清理／新UI／图标／版本／发布。整体INCOMPLETE。
+
+
+## 扩展快照发布模块（2026-11-25）
+
+完成[扩展快照发布修正](extension-snapshot-publication-migration-20261125.md)：直接单次Flush／ReplaceFileW探针第201次复现1175，原二次提交解释不足。普通MoveFileEx不能保留允许删除共享的旧快照，改用已有目标FileRenameInfoEx POSIX一次发布；新目标保持原不覆盖／写穿透MoveFileEx，其它工程／图片／恢复提交不变。两组256次中文小文件真实重开、旧句柄内容保持、只读拒绝及原锁定／配额／失败旧值／清理检查通过。最终storage2.69秒、完整extension-js14.44秒，两项17.18秒通过；atomic-write0.22秒通过。唯一正式Release／公共头最终构建成功，正式operation-events-only4.1073639秒exit0。来源1210、架构723／302、diff通过，strict仍1。初次测试构建small宏冲突修正及探针缺NUL现场保留，不混算通过。不新增UI／图标／版本／发布／外部工程或删除用户数据。当前观察器阻断解除，内部过滤器／Windows原因未声称根除，整体INCOMPLETE。
+
+
+## 扩展工具与颜色控制模块（2026-11-25）
+
+完成[五个工具／颜色API本轮迁移](extension-controls-migration-20261125.md)：修正floor(n+.5)在0.5相邻下界误进位，复用非负std::round与范围夹取；严格类型／finite／权限／空工作区和角色返回按旧版。工具回调按真实workspace.setTool在可用性和同类别返回前确认浮动，保留手势／待确认渐变阻断、子类型与既有命令。1697组真实旧版请求对照和原请求回归通过；真实旧工作区三分支顺序测试通过；QuickJS控制传输CTest0.10秒通过。唯一正式Release／公共头最终构建成功，正式extension-workspace-check2.79056秒exit0，含两类同工具浮动单次历史／Undo和半值共享颜色跨工程／修订隔离及原全部15工具检查。来源1212、架构723／302、diff通过，strict仍1；无新UI／图标／版本／发布／外部工程或用户数据清理，整体INCOMPLETE。
+
+
+## Runtime启动／重载／停用模块（2026-11-25）
+
+完成[Runtime生命周期本轮迁移](extension-runtime-lifecycle-migration-20261125.md)：按实际旧effect依赖extension对象和同ID／同版本替换测试，复用既有listingRevision补入协调器判重，修复保留mtime替换及失败后新列表无法重新加载；同修订／切语言不重启。保留旧窗口关闭／解绑后新绑定、失败隔离、旧代际失效与禁用／移除／重新启用。补齐start的WinRT失败清理，原错误重抛且待写入不执行。旧版三项真实测试3.01秒通过（五项未运行）；双真实目录／QuickJS生命周期CTest0.14秒通过。唯一正式Release／公共头成功，实际hello-runtime-only3.4993302秒exit0，保留菜单／握手／Unicode设置／窗口与作品隔离检查。来源1212、架构723／302及diff通过，strict仍1。无新扫描器／重试／UI／图标／版本／发布／外部工程或数据清理；整体INCOMPLETE。
+
+
+## Runtime／窗口字符串传输模块（2026-11-25）
+
+完成[字符串传输本轮迁移](extension-wire-migration-20261125.md)：同步／异步回执、窗口转发消息／诊断四处普通UTF8转换改为已有javascriptJsonUtf8，保留孤立代理、JSON键和诊断截断后的UTF16值。实际旧runtimeBootstrap／handleRequest／extensionStorage通过structuredClone副作用边界捕获22组，原生真实QuickJS／会话／存储／双向窗口／延迟worker回执全部逐项通过，停止后旧回执隔离通过。原完整extension-js12.66秒通过；唯一正式Release／公共头成功，正式hello-runtime-only3.4506331秒exit0。wire夹具目录已固定至native/build/Release，首次三个自有根目录夹具完整移入构建目录；仅测试重建后22组再验通过，无用户数据删除。来源1213、架构723／302、diff通过，strict仍1；无新UI／图标／版本／发布／外部工程／preview，整体INCOMPLETE。
+
+
+## 扩展动态菜单模块（2026-11-25）
+
+完成[动态菜单本轮迁移](extension-dynamic-menu-migration-20261125.md)：以真实onMessage内handle及setExtensionMenuItems为据，修正menuId类型／归属与commands权限的顺序、坏参数WinRT错误及项目错误信息不一致。严格承接80个UTF16标签／ASCII ID事件、64条目、boolean勾选／分隔、重复ID与原错误；整体验证后原子发布，重复归一不通知、失败标题／条目不变。289组真实旧请求／状态／revision／通知对照及原请求回归通过，旧版两文件14测试6.10秒通过。正式Release／公共头成功，实际extension-menus-check7.0213856秒exit0，保留动态菜单实际呈现／点击／状态／九语言／代际／停用清理检查。来源1214、架构723／302及diff通过，strict仍1；无新UI／图标／版本／发布／外部工程或数据清理，整体INCOMPLETE。
+
+
+## 扩展窗口请求路由模块（2026-11-25）
+
+完成[窗口请求路由本轮迁移](extension-window-routing-migration-20261125.md)：按实际外层handle／低层handleRequest／overlayBounds修复非字符串ID误匹配合法空ID嵌入窗口，避免错投消息和关闭全部漏关；保留JS truthiness、显式空串、String转换历史／冲突语义。修复原生坐标0.5相邻下界取整，覆盖层小数不变。42组顺序旧源对照和原窗口请求回归通过，旧RuntimeHost八测试4.17秒通过。夹具缺回调和可变快照问题已修正且失败日志保留。唯一正式Release／公共头成功，实际pet-module-only2.8507819秒exit0，含真实覆盖层／表单管理和停用清理。来源1215、架构723／302、diff通过，strict仍1。呈现仍是原生dialog form／overlay sprite，不把路由模型当通用HTML已迁移；无新UI／图标／版本／发布／外部工程或数据清理，整体INCOMPLETE。
+
+
+## 扩展工作区／文档与工程事件模块（2026-11-25）
+
+完成[工作区／文档API与工程事件模块](extension-workspace-migration-20261125.md)：程序化激活保持主页，同ID不确认浮动，不同ID沿用一次提交／撤销；初始化订阅基线消除重复初始project事件，保留旧版事件依赖及跨ID dirty→clean的document-saved语义。75组实际旧请求、两条实际旧事件序列与真实QuickJS对照通过，旧分屏测试6项通过。正式Release成功，workspace检查3.053秒、多工程检查2.936秒均exit0。来源1216、架构723／302通过，整体INCOMPLETE。
+
+
+## 扩展事件权限／预加载／停用模块（2026-11-25）
+
+完成[事件生命周期模块](extension-event-lifecycle-migration-20261125.md)：按真实旧send／sendAuthorized／onLoad／清理核对七权限族、加载前缓存／256上限／最新设置合并／加载失败和停止隔离；补回队列满时原遗漏的既有console错误通道。12旧序列及20旧快照差量共888阶段经真实SessionHost通过，精确比较事件结构和溢出日志；旧事件测试4项通过。正式Release成功，生命周期／完整extension-js两项CTest17.12秒通过，正式operation-events-only5.031秒exit0。来源1217、架构723／302、diff通过，strict仍1。快捷指令栏同名view字段的初步缺口判断已由后续quick-command-state模块按真实写入路径纠正，不扩大为全部事件源等价，整体INCOMPLETE。
+
+
+## 快捷指令栏配置／会话核对（2026-11-25）
+
+完成[快捷栏本轮配置与会话模块](quick-command-state-migration-20261125.md)：真实旧QuickCommandBar位置／展开来自全局偏好，纠正上一轮仅据初始化view字段推断的事件遗漏，原生不补发旧版没有的view.changed。修复JS数组对象候选被跳过及栏身份／32单元栏名普通UTF8保存损失，复用现有UTF16名称与JSON编码helper，保持全局配置／非活动pane视觉折叠／激活展开、默认升级／顺序／拖动语义。119旧栏配置、6命令配置及32拖排、三个实际旧toggle闭包通过，旧组件3测试7.84秒通过；新增原始旧JSON字符串比较避免同一解析器掩盖损失。唯一正式Release成功，默认2×quick-command12.385秒与document-panes-only5.471秒均exit0，含偏好操作无workspace事件及实际非活动pane按钮激活展开。来源1217、架构723／302、diff通过，strict仍1；无新布局素材／版本发布／外部工程或用户数据清理，整体INCOMPLETE。
+
+
+## 扩展网络字符串／URL入口（2026-11-25）
+
+完成[网络输入入口本轮迁移](extension-network-input-migration-20261125.md)：对照旧handleRequest真实URL/body经过Node fetch与loopback HTTP抓获23份线上字节；修正HTTP(S)特定缺斜杠入口、URL控制字符／NUL截断、孤立UTF16代理造成的URL／正文转换错误。既有会话worker／权限／重定向／超时／响应限额／停用取消保持。完整网络回归29.51秒、完整extension-js 24.17秒和正式runtime示例3.616秒全部通过；来源1218及架构723／302、diff通过，strict仍1。未声明完整WHATWG解析器、旧WebView CORS或所有错误文案兼容，整体INCOMPLETE。
+
+
+## Lua／MSE 文档事务顺序模块（2026-11-25）
+
+完成[事务顺序模块](lua-batch-order-migration-20261125.md)：原生原先全结果语义预演抑制了后续失败之前的成功批次及外部效果。现统一复用已有逐批compound／顺序操作／COW失败回滚，保留全回执线协议验证；先前已完成事务及通知／播放／面板效果按真实旧版保留，仅当前失败批次文档修改回滚。内部metadata允许同批锁定后继续，下一栅格批次／回调仍严格拒绝；保留原工作区／浮动／选区变换和IO专用路径。旧真实service／workspace／history／operations14测试7.11秒通过；原生Rust Lua回执及完整invocation7.00秒通过，修正旧测试中与源码不符的全局预演预期。唯一正式Release成功，完整script-entry-check57.295秒exit0；来源1219、架构723／302及diff通过，strict仍1。无新布局素材／版本发布／外部工程或数据删除，整体INCOMPLETE。
+
+
+## Lua／MSE 瓦片资源与显示缓存（2026-11-25）
+
+完成[瓦片资源显示缓存模块](lua-resource-cache-migration-20261125.md)：修复MSE重绘网格／自由瓦片时将RGBA字写进Indexed缓存，导致当时显示与保存重开不一致。复用既有RasterColorContext色板匹配，资源保持RGBA，已有缓存按自身格式写回，新建MSE瓦片图层／新增free Cel按文档模式初始化；原格局部重绘／实例顺序／根链接和预算不改。旧真实service/workspace12场景覆盖三模式×普通／MSE创建×grid/free通过，灰度夹具按真实sRGB127修正；原生真实Lua14场景覆盖三模式／链接及独立／资源原值／单条历史／UndoRedo／保存重开，完整invocation7.43秒通过。最终Release成功，完整script-entry-check64.166秒exit0；首次空白链接夹具误判已纠正，仅测试重建。来源1220、架构723／302、diff通过，strict仍1。无新界面素材／版本发布／外部工程或数据清理，整体INCOMPLETE。
+
+
+## 切片默认名称：普通操作与Lua／MSE（2026-11-25）
+
+完成[切片默认元数据命名模块](slice-default-names-migration-20261125.md)：真实旧工作区通过当前语言workspace.slice.defaultName命名，原生普通创建和MSE此前各自固定中文。用现有owner绑定／事件线程适配模式与既有preferenceMessage接入同一创建命名入口，core不依赖UI，析构解除，脚本LiteralHistoryLabels不屏蔽名称语言；保留九语言原文、序号、显式重命名／导入和已存名称。完整Lua invocation8.63秒通过，普通Slice 1／真实Lua Slice 2及切语言后UndoRedo保留原名。唯一正式Release成功，--slice-check10.260秒exit0，实际九语言资源／元数据及原切片工具／表单／导出流程通过；来源1221、架构724／302、diff通过，strict仍1。无新增界面／图标／版本发布／外部工程或用户数据清理，整体INCOMPLETE。
+
+
+## Lua／MSE 文档快照投影（2026-11-25）
+
+完成[MSE快照投影本轮核对](lua-mse-snapshot-migration-20261125.md)：原layerInfo固定rgba导致Indexed文档查询错误；现按文档图层模式返回indexed／rgba，保留个别Cel原始存储语义及资源／range／预算／顺序。真实旧服务／快照5测试7.41秒通过，初次对矛盾混合Cel／linked-free未考虑ensureAnimationDocument归一化的假设已按实际旧结果纠正，没有据误判修改产品数据路径。新增三模式／多图层及真实Rust Lua查询不改历史／revision，完整invocation7.70秒通过。正式Release／公共头构建成功，未重复未改GUI；来源1222、架构724／302、diff通过，strict仍1。无新界面素材／版本发布／外部工程／数据清理，整体INCOMPLETE。
+
+
+## Lua/MSE 文档文件身份（2026-11-25）
+
+完成[文档路径模块](lua-document-path-migration-20261125.md)：按真实旧服务与MSE快照的保存路径优先、来源回退、显式空值语义，接入当前会话保存路径。首次运行与持久回调统一，保留原来源和显式捕获覆盖；路径解析复用worker已有JSON校验，不增加界面线程资源快照解析。真实旧版10测试9.45秒通过；最终完整Lua调用12.57秒、CTest总12.65秒通过，含Unicode/空格、三类初始身份、回调路径变化及来源/revision/history保持。唯一正式Release/公共头最终构建成功（lua-path-worker-final-build.log，exit0），来源1222/证据快照、架构724/302及差异检查通过，strict仍1。首次WinRT Collections头缺失构建失败已修复并保留日志；没有新增物理选择器/真实另存为手势或人工图像验收，不重复无界面变更的GUI全套。整体INCOMPLETE，无新UI/图标/版本发布/外部工程/用户数据清理。
+
+
+## 条件播放与提醒最终验收（2026-11-25）
+
+[完整模块记录](pet-trigger-reminder-acceptance-20261125.md)替代早期空闲/冷却/多宠物最近者/休息提醒尚未验证的状态。当前24类条件、活动退出、工具匹配、重复/冷却及完整提醒链复核通过；本轮补齐首个可用槽位顺序、空帧/冷却跳过、忙碌丢弃不排队和零冷却打断。实际包源保留检查通过，最终完整pet-sprite-runtime10.05秒、CTest总10.10秒通过。仅测试/来源/文档变更，无生产或架构改动，不重复GUI构建。物理设备/DPI/长期使用、任意排列/失联竞争及独立包容量验收不由本模块证明，整体仍INCOMPLETE。
+
+
+## 保存与文件打开后的名称模块（2026-11-25）
+
+完成[文件名称模块](saved-file-name-migration-20261125.md)：真实桌面操作发现native保存不更新标签，按旧saveActive成功回执统一更新filename，保留失败/取消/旧修订dirty和portable基线。普通工程打开按实际文件名，低层manifest API及备份/恢复契约不改。桌面复查另发现native另存名称.v2被删除，已复用现有normalizedImageSavePath修正准备/回退调用点。旧版实际工作区回执/文件包装及实际保存路径15项9.05秒，原生保存三项4.03秒通过；最终正式构建saved-file-name-stem-build.log退出0。真实Windows鼠标笔画/Ctrl+Z/按钮Redo/原生中文另存为/外部打开/最终.v2名称和即时标签回查通过，最终另存逐Cel摘要相同、原文件完整摘要未改，证据build/desktop-input-test-owned-20261125-165139/observations.json。来源1223/快照、架构724/302和diff通过，strict仍1。系统保存对话框自动化助手的模态索引/焦点缓存不一致未当成应用保存失败，也未当成该选择器完成；IME硬件/DPI/长期/整体替换继续保留。测试窗口已正常退出，无新UI素材/版本发布/外部工程或数据清理。
+
+
+## 空工作区与首次文件启动（2026-11-25）
+
+完成[空启动模块](desktop-empty-startup-migration-20261125.md)：正式启动在挂载Editor后、首个窗口及文件投递前，复用已有关闭最后会话流程退役无修改的原型Document。无参数启动显示首页/零标签，文件启动只有目标标签，显式创建的干净/未保存会话不作为占位删除。唯一正式Release/公共头desktop-startup-build.log成功；同产物通过唯一启动器运行新专项实际exit0/2.680秒，含首次/重复按当前政策/显式clean和dirty/迟到初始化保护；真实Windows首页新建/关闭和带文件启动回查通过，无残留进程，程序身份与诊断一致。旧实际store/encode/decode两项9.72秒通过，初次重复文件dedup假设被真实旧版否定并纠正，已就“旧独立会话/现原生激活已有标签”单独询问用户，未静默改变。来源1224/快照、架构724/302和diff通过，strict仍1；结果build/desktop-empty-startup-test-owned-20261125/final-result.json。无新图标/布局/版本/发布/外部工程或数据清理，整体INCOMPLETE。

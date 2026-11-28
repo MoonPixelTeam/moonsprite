@@ -1,4 +1,5 @@
 #include "document.h"
+#include "layer_property_name.h"
 #include "document_history_target_validation.h"
 #include <algorithm>
 #include <stdexcept>
@@ -21,7 +22,7 @@ void Document::applyLayerEdit(const Edit& e,bool redo) {
   auto& layers=timeline_.state_.layers;auto it=std::find_if(layers.begin(),layers.end(),[&](const auto& l){return l.id==e.layerHistory.targetLayerId;});if(it==layers.end())throw std::logic_error("Missing history layer");
   const auto visible=redo?e.layerHistory.afterVisible:e.layerHistory.beforeVisible;const auto opacity=redo?e.layerHistory.afterOpacity:e.layerHistory.beforeOpacity;const auto locked=redo?e.layerHistory.afterLocked:e.layerHistory.beforeLocked;
   const auto autoLink=redo?e.layerHistory.afterAutoLink:e.layerHistory.beforeAutoLink;if(autoLink)it->autoLinkAnimationCels=*autoLink;
-  const auto& name=redo?e.layerHistory.afterName:e.layerHistory.beforeName;if(name)it->name=*name;
+  const auto& name=redo?e.layerHistory.afterName:e.layerHistory.beforeName;if(name)applyLayerPropertyName(timeline_.state_,*it,*name);
   const auto& metadata=redo?e.layerHistory.afterLayerMetadata:e.layerHistory.beforeLayerMetadata;if(metadata){it->displayColor=metadata->displayColor;it->description=metadata->description;}
   const auto& blend=redo?e.layerHistory.afterBlendMode:e.layerHistory.beforeBlendMode;if(blend){it->blendMode=*blend;change_={0,0,width_,height_};}
   if(visible)it->visible=*visible;if(opacity){it->opacity=*opacity;syncActiveLayerCelOpacity(it->id);}if(locked)it->locked=*locked;if(visible || opacity || locked || autoLink)change_={0,0,width_,height_};

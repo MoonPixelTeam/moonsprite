@@ -1,0 +1,7 @@
+# 活动色板与隐藏清单承接（2026-11-26）
+
+来源PalettePanel.tsx的activePaletteId/hiddenBuiltInPaletteIds、panel-preferences.ts存储键及platform_palette.rs资源ID。承接活动ID与仅字符串隐藏清单至原生palette-library.txt。换行身份不能由既有行存储表达时明确失败，不写损坏记录。
+
+资源承接建立旧JSON ID／外部文件路径哈希→新资源ID映射；同ID冲突选择导入副本，完成账本重跑亦恢复相同映射，删除副本不复活且不转而选择原生同名资源。色板读取／复制失败时延后依赖设置，允许之后重试。已有原生记录及用户修改／删除保持优先。
+
+真实压缩旧库与PaletteLibrary目录检查通过9.42秒：同ID不同颜色冲突后活动副本正确，隐藏清单过滤，删除不复活及原生设置修改／删除保护。原偏好对照亦通过；新增夹具首次缺布局字段已修正。来源1266文件、编辑器749源码及架构309目标检查通过。唯一正式Release构建退出0，日志build/palette-identity-official-build.log；exe SHA256 37F5B8772B56432927E29201FB847079DDD593045FDEDE212D0B81846060CC71。桌面未启动，整体迁移未完成。

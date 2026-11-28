@@ -124,3 +124,15 @@
 - **证据状态**：部分源码与自动测试已核对；具体 FS-008 子项、模拟边界、待执行项见[文件生命周期专项](../file-lifecycle.md)。不是整条需求验收通过。
 - **证据与复核入口**：[docs/product/behavior.md](../../../../legacy/docs/product/behavior.md)；[docs/file-format.md](../../../../legacy/docs/file-format.md)；[src/renderer/src/store/document-file-service.ts](../../../../legacy/src/renderer/src/store/document-file-service.ts)；[src/renderer/src/store/document-save-queue.test.ts](../../../../legacy/src/renderer/src/store/document-save-queue.test.ts)。领域级定位不等于该测试覆盖本条全部内容。
 
+
+
+### FS-002/FS-003 文件名称补迁（2026-11-25）
+
+[模块与实际桌面证据](../../saved-file-name-migration-20261125.md)：普通工程文件打开按实际filename；native成功保存及旧修订回执更新名称，取消/失败不更新，portable基线不变；另存名称未知.v2后缀按旧版保留并追加格式后缀。实际旧版15例、原生三项保存检查及正式程序真实鼠标/原生另存为回查通过。低层清单名称、备份/恢复处理不混为普通文件包装器；整个FS-002/003及系统选择器/IME/DPI仍按各自证据验收。
+
+
+### FS-001/FS-002 空启动会话补迁（2026-11-25）
+
+[专项记录](../../desktop-empty-startup-migration-20261125.md)：真实旧store初始无会话，正式原生启动现进入已有首页/零标签状态，不把控件背后的原型Document注册为用户工程。首次文件打开仅目标会话，显式新建clean/dirty内容保持。正式专项2.680秒exit0与正常Windows输入回查通过；重复直接打开旧版创建独立会话、原生既有去重激活的差异待产品选择，未用本次空启动结果宣称等价或闭合整个文件领域。
+
+2026-11-26 FS-006保留期限：[原生期限清理](../../recovery-retention-migration-20261126.md)按旧版整数时间/mtime回退/严格期限接入后台列举，复用目录锁与删除预检，保护匹配pending及孤儿；自有磁盘和完整恢复检查通过，正式构建成功。实际窗口触发未运行验收，不将此记录算作FS-006完整通过。

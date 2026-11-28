@@ -1,4 +1,7 @@
+#include "basic_brush_stamp.h"
+#include "geometric_brush_preview.h"
 #include "document_history_storage.h"
+#include "history_label_language.h"
 #include "animation_cel_color.h"
 #include "sheet_import_task.h"
 #include "sheet_import_storage.h"
@@ -20,6 +23,7 @@
 #include "cel_properties.h"
 #include <limits>
 #include "layer_blend.h"
+#include "layer_property_name.h"
 #include "javascript_text.h"
 #include <set>
 #include <atomic>
@@ -96,7 +100,7 @@ void PixelRegion::include(int px,int py) {
 Document::Document(int w,int h,std::size_t maxBytes,std::size_t maxEntries)
   : width_(w),height_(h),history_(maxBytes,maxEntries) {
   static std::atomic<std::uint64_t> nextIdentity{0};identity_=++nextIdentity;
-  if (w < 1 || h < 1 || w > 32768 || h > 32768 || std::uint64_t(w)*h > 64ull*1024*1024)
+  if (!editableImageDimensions(w,h))
     throw std::invalid_argument("Canvas exceeds native coordinate or 256 MiB pixel budget");
   timeline::State initial;
   initial.layers.push_back({"layer-"+std::to_string(identity_),U"图层 1"});
@@ -108,7 +112,7 @@ Document::Document(int w,int h,std::size_t maxBytes,std::size_t maxEntries)
   first.opacity=1;first.surface=std::move(surface);initial.cels.push_back(std::move(first));
   activeLayerId_=initial.layers.front().id;activeFrameId_=initial.frames.front().id;initial.canvasWidth=width_;initial.canvasHeight=height_;timeline_=timeline::Timeline(std::move(initial));projectActiveLayerGeometry();
 }
-Document Document::withBuiltinPalette(int width,int height,std::u32string name) {
+Document Document::withBuiltinPalette(int width,int height,std::u32string name,color_mode::Mode mode) {
   // Exact colors/order from legacy/palettes/pixel-core-32.palette.json.
   // User requests this preset for new native documents; no history transaction.
   static constexpr Pixel colors[]{0xffffffffu,0xffeae0d9u,0xffb8a79au,0xff75655bu,0xff40342du,0xff1c1511u,0xffb5ebffu,0xff5dc9f4u,0xff2b8ed9u,0xff244fa9u,0xff252a6eu,0xffb8b3ffu,0xff675be9u,0xff4a2db5u,0xff3c1e6eu,0xffffb4d8u,0xffd86195u,0xff9d3556u,0xff6b262eu,0xffffe3b7u,0xffe8b553u,0xffb77328u,0xff7a431eu,0xffc8f1b8u,0xff7ac755u,0xff578b2eu,0xff4b5b1fu,0xfff2f2f2u,0xffccc1b9u,0xff918074u,0xff5a4a3fu,0xff332620u};
@@ -120,16 +124,21 @@ Document Document::withBuiltinPalette(int width,int height,std::u32string name) 
     palette.entries.push_back({id,U"颜色 "+std::u32string(number.begin(),number.end()),color});
     palette.slots.push_back(id++);
   }
-  palette.nextId=id;
+  palette.nextId=id;result.colorMode_=mode;
+  if(mode==color_mode::Mode::Indexed){
+    palette.entries.insert(palette.entries.begin(),{0,U"透明",0});palette.slots.insert(palette.slots.begin(),0);palette.slots.resize(((palette.slots.size()+palette.columns-1)/palette.columns)*palette.columns,EmptyPaletteSlot);
+    // Blank creation changes format only; no conversion/history/operation event.
+    auto& state=result.timeline_.state_;for(auto& cel:state.cels)if(cel.surface)cel.surface->format=timeline::RasterFormat::Indexed;
+  }
   return result;
 }
-Document Document::fromSpriteSheetRaster(int width,int height,std::vector<Pixel> pixels,std::u32string name) {
+Document Document::fromSpriteSheetRaster(int width,int height,std::vector<Pixel> pixels,std::u32string name,std::u32string layerName) {
   // legacy sprite-sheet create/stack -> createDocument(..., 'rgba'), then dirty=true.
   // Validate editable dimensions before creating a session; never clamp sheet data.
   validateImportedImageDimensions(width,height);
   if(pixels.size()!=std::size_t(width)*height)throw std::invalid_argument("Invalid sprite sheet raster length");
   Document result(width,height);auto state=result.timeline_.state();
-  state.layers.front().name=U"精灵表";
+  state.layers.front().name=std::move(layerName);
   state.cels.front().surface->pixels=std::move(pixels);
   result.timeline_=timeline::Timeline(std::move(state));
   result.palette_.entries={{1,U"墨黑",0xff211b18},{2,U"月蓝",0xffff7929}};
@@ -142,7 +151,7 @@ Document Document::fromImported(int width,int height,timeline::State state,Palet
   if(projectId.empty() || !sourceArchive || state.layers.empty() || state.frames.empty() || state.cels.size()!=state.layers.size()*state.frames.size())
     throw std::invalid_argument("Unsupported imported document structure");
   if(palette.columns<1||palette.columns>256)throw std::invalid_argument("Invalid imported palette columns");
-  for(const auto& c:state.cels)if(c.surface&&c.surface->format!=timeline::RasterFormat::Rgba)throw std::invalid_argument("Indexed raster editing is not migrated yet");
+  for(const auto& c:state.cels)if(c.surface&&c.surface->format!=timeline::RasterFormat::Rgba&&c.surface->format!=timeline::RasterFormat::Indexed)throw std::invalid_argument("Unsupported imported raster format");
   normalizeHistoricalFreeSources(state);state.canvasWidth=width;state.canvasHeight=height;timeline::Timeline validated(std::move(state));
   if(!validated.diagnoseLinks().empty())throw std::invalid_argument("Invalid imported cel link");
 
@@ -172,7 +181,11 @@ std::size_t Document::activeLayerIndex() const {
  if(!timeline_.hasLayer(activeLayerId_))throw std::logic_error("Missing active layer");return timeline_.layerIndex(activeLayerId_);
 }
 void Document::selectLayer(const std::string& id) {
- commitFloatingPaste();cancelStroke();cancelGradient();cancelLayerOpacity();activeMaskId_.clear();maskIsolated_=false;if(!timeline_.hasLayer(id))return;activeLayerId_=id;
+ commitFloatingPaste();cancelStroke();cancelGradient();
+ // LayerPropertyEditor commits its frozen targets after selection changes.
+ // Keep that transaction alive; standalone opacity gestures still cancel.
+ if(layerNamesBefore_.empty()&&groupPropertiesBefore_.empty())cancelLayerOpacity();
+ activeMaskId_.clear();maskIsolated_=false;if(!timeline_.hasLayer(id))return;activeLayerId_=id;
  if(freeInstanceViewLayer_!=id){freeInstanceViewLayer_.clear();freeInstanceSelected_.clear();freeInstancePrimary_.clear();freeInstanceAnchor_.clear();}
 }
 std::size_t Document::activeFrameIndex() const {
@@ -498,7 +511,7 @@ bool Document::importGifAnimationLayer(const Document& source,int startFrameInde
  reserveHistoryEntries();
  if(maskSelection){maskSelectionHistory_.slots.clear();maskSelectionHistory_.anchor=edit.maskHistory.afterMaskSelectionAnchor;++maskSelectionHistory_.serial;}
  activeMaskId_.clear();maskIsolated_=false;applyGroupUi(edit,true);
- timeline_=std::move(validated);nextFrameId_=next;activeLayerId_=layer.id;activeFrameId_=edit.afterFrame;projectActiveCelOpacities();timelineSelection_=std::move(selected);selectedFrames_.clear();frameAnchor_.clear();change_={0,0,width_,height_};publishChange();pushEdit(std::move(edit),U"导入 GIF 动画");return true;
+ timeline_=std::move(validated);nextFrameId_=next;activeLayerId_=layer.id;activeFrameId_=edit.afterFrame;projectActiveCelOpacities();timelineSelection_=std::move(selected);selectedFrames_.clear();frameAnchor_.clear();change_={0,0,width_,height_};publishChange();pushEdit(std::move(edit),U"导入 GIF 到时间轴");return true;
 }
 bool Document::pasteCopiedFrames(bool duplicateSelection){
  if(hasTilemapContent()||hasFreeTileContent())return false;cancelStroke();cancelLayerOpacity();if(frameClipboard_.empty())return false;
@@ -740,7 +753,7 @@ void Document::mergeLayerDown(){
 void Document::moveLayer(std::size_t index) {
  commitFloatingPaste();
  cancelStroke();cancelLayerOpacity();auto& layers=timeline_.state_.layers;if(index>=layers.size() || index==activeLayerIndex() || layer().locked)return;
- Edit e{{},state_,nextState_};captureLayerOrder(e,false);const auto old=activeLayerIndex();auto value=std::move(layers[old]);layers.erase(layers.begin()+old);layers.insert(layers.begin()+index,std::move(value));timeline_.buildIndex();captureLayerOrder(e,true);change_={0,0,width_,height_};publishChange();pushEdit(std::move(e),U"移动图层");
+ Edit e{{},state_,nextState_};captureLayerOrder(e,false);const auto old=activeLayerIndex();auto value=std::move(layers[old]);layers.erase(layers.begin()+old);layers.insert(layers.begin()+index,std::move(value));timeline_.buildIndex();captureLayerOrder(e,true);change_={0,0,width_,height_};publishChange();pushEdit(std::move(e),U"拖动图层");
 }
 void Document::setLayerLocked(bool locked) {
  commitFloatingPaste();
@@ -782,7 +795,7 @@ void Document::beginLayerOpacity() {
  if(!opacityValuesBefore_.empty())opacityBefore_=layer().opacity;
 }
 void Document::beginLayerProperties(const std::vector<std::string>& targets){
- if(!targets.empty()){commitFloatingPaste();cancelStroke();cancelLayerOpacity();for(const auto& id:targets){auto it=std::find_if(timeline_.state().layers.begin(),timeline_.state().layers.end(),[&](const auto& l){return l.id==id;});if(it==timeline_.state().layers.end()){if(const auto* g=findGroup(id)){groupPropertiesBefore_.push_back(*g);if(!opacityBefore_)opacityBefore_=g->opacity;}continue;}layerNamesBefore_.emplace_back(it->id,it->name);if(!layerEffectivelyLocked(*it)){opacityValuesBefore_.emplace_back(it->id,it->opacity);layerBlendModesBefore_.emplace_back(it->id,it->blendMode);}if(!opacityBefore_)opacityBefore_=it->opacity;}captureLayerMetadataPreview();return;}
+ if(!targets.empty()){commitFloatingPaste();cancelStroke();cancelLayerOpacity();std::set<std::string> seen;for(const auto& id:targets){if(!seen.insert(id).second)continue;auto it=std::find_if(timeline_.state().layers.begin(),timeline_.state().layers.end(),[&](const auto& l){return l.id==id;});if(it==timeline_.state().layers.end()){if(const auto* g=findGroup(id)){groupPropertiesBefore_.push_back(*g);if(!opacityBefore_)opacityBefore_=g->opacity;}continue;}layerNamesBefore_.emplace_back(it->id,it->name);if(!layerEffectivelyLocked(*it)){opacityValuesBefore_.emplace_back(it->id,it->opacity);layerBlendModesBefore_.emplace_back(it->id,it->blendMode);}if(!opacityBefore_)opacityBefore_=it->opacity;}captureLayerMetadataPreview();return;}
  commitFloatingPaste();beginLayerOpacity();const auto& selected=timelineSelection_.layers;const bool includesActive=std::find(selected.begin(),selected.end(),layer().id)!=selected.end();
  for(const auto& l:timeline_.state().layers)if(includesActive?std::find(selected.begin(),selected.end(),l.id)!=selected.end():l.id==layer().id)layerNamesBefore_.emplace_back(l.id,l.name);
  if(!layerNamesBefore_.empty())opacityBefore_=layer().opacity;
@@ -790,28 +803,46 @@ void Document::beginLayerProperties(const std::vector<std::string>& targets){
 }
 void Document::previewLayerName(const std::u32string& name){
  layerNameChanged_=true;for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id)g.name=name;
- for(auto& l:timeline_.state_.layers)if(std::any_of(layerNamesBefore_.begin(),layerNamesBefore_.end(),[&](const auto& item){return item.first==l.id;}))l.name=name;
+ for(const auto& target:layerNamesBefore_)for(auto& layer:timeline_.state_.layers)if(layer.id==target.first){applyLayerPropertyName(timeline_.state_,layer,name);break;}
 }
 void Document::previewLayerOpacity(double opacity) {
  if(!opacityBefore_ || !std::isfinite(opacity))return;opacity=std::clamp(opacity,0.0,1.0);
- bool changed=false;for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id&&!timeline::isGroupEffectivelyLocked(timeline_.state(),g)&&g.opacity!=opacity){g.opacity=opacity;changed=true;}for(auto& l:timeline_.state_.layers)if(std::any_of(opacityValuesBefore_.begin(),opacityValuesBefore_.end(),[&](const auto& item){return item.first==l.id;}) && l.opacity!=opacity){l.opacity=opacity;syncActiveLayerCelOpacity(l.id);changed=true;}
+ syncLayerPropertyNames(timeline_.state_,layerNamesBefore_);bool changed=false;for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id&&!timeline::isGroupEffectivelyLocked(timeline_.state(),g)&&g.opacity!=opacity){g.opacity=opacity;changed=true;}for(auto& l:timeline_.state_.layers)if(std::any_of(opacityValuesBefore_.begin(),opacityValuesBefore_.end(),[&](const auto& item){return item.first==l.id;}) && l.opacity!=opacity){l.opacity=opacity;syncActiveLayerCelOpacity(l.id);changed=true;}
  if(changed){change_={0,0,width_,height_};publishChange();}
 }
+void Document::previewGroupCumulativeBlend(bool enabled){if(!opacityBefore_)return;syncLayerPropertyNames(timeline_.state_,layerNamesBefore_);bool changed=false;for(auto& group:timeline_.state_.groups)if(std::any_of(groupPropertiesBefore_.begin(),groupPropertiesBefore_.end(),[&](const auto& before){return before.id==group.id;})&&!timeline::isGroupEffectivelyLocked(timeline_.state(),group)&&group.cumulativeBlend!=enabled){group.cumulativeBlend=enabled;changed=true;}if(changed){change_={0,0,width_,height_};publishChange();}}
 void Document::cancelLayerOpacity() {
- if(!opacityBefore_)return;opacityBefore_.reset();bool changed=false;for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id){changed=changed||g.opacity!=b.opacity||g.blendMode!=b.blendMode;g=b;}groupPropertiesBefore_.clear();
+ if(!opacityBefore_)return;opacityBefore_.reset();bool changed=false;for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id){changed=changed||g.opacity!=b.opacity||g.blendMode!=b.blendMode||g.cumulativeBlend!=b.cumulativeBlend;g=b;}groupPropertiesBefore_.clear();
  for(auto& l:timeline_.state_.layers)for(const auto& [id,before]:opacityValuesBefore_)if(l.id==id && l.opacity!=before){l.opacity=before;syncActiveLayerCelOpacity(l.id);changed=true;}
- for(auto& l:timeline_.state_.layers)for(const auto& [id,before]:layerNamesBefore_)if(l.id==id)l.name=before;
+ for(const auto& [id,before]:layerNamesBefore_)for(auto& layer:timeline_.state_.layers)if(layer.id==id){applyLayerPropertyName(timeline_.state_,layer,before);break;}
  applyLayerMetadata(timeline_.state_,layerMetadataBefore_);for(const auto& p:linkedDisplayBefore_)timeline_.state_.layers[timeline_.layerIndex(p.first)].displayColor=p.second;linkedDisplayBefore_.clear();layerMetadataBefore_.clear();layerDescriptionChanged_=false;
  for(auto& l:timeline_.state_.layers)for(const auto& [id,before]:layerBlendModesBefore_)if(l.id==id&&l.blendMode!=before){l.blendMode=before;changed=true;}layerBlendModesBefore_.clear();layerNamesBefore_.clear();layerNameChanged_=false;opacityValuesBefore_.clear();if(changed){change_={0,0,width_,height_};publishChange();}
 }
 void Document::commitLayerOpacity() {
- if(!opacityBefore_)return;opacityBefore_.reset();Edit edit{{},state_,nextState_};
+ if(!opacityBefore_)return;opacityBefore_.reset();const auto propertyTargetCount=layerNamesBefore_.size()+groupPropertiesBefore_.size();Edit edit{{},state_,nextState_};
  for(const auto& [id,before]:opacityValuesBefore_){const auto it=std::find_if(timeline_.state().layers.begin(),timeline_.state().layers.end(),[&](const auto& l){return l.id==id;});if(it==timeline_.state().layers.end() || it->opacity==before)continue;Edit child{{},state_,nextState_};child.layerHistory.targetLayerId=id;child.layerHistory.beforeOpacity=before;child.layerHistory.afterOpacity=it->opacity;edit.children.push_back(std::move(child));}
  const auto whitespace=[](char32_t c){return c==U' ' || (c>=9 && c<=13) || c==0x00a0 || c==0x1680 || (c>=0x2000 && c<=0x200a) || c==0x2028 || c==0x2029 || c==0x202f || c==0x205f || c==0x3000 || c==0xfeff;};
- for(const auto& [id,before]:layerNamesBefore_){if(layerNamesBefore_.size()>1 && !layerNameChanged_)continue;auto it=std::find_if(timeline_.state_.layers.begin(),timeline_.state_.layers.end(),[&](const auto& l){return l.id==id;});if(it==timeline_.state_.layers.end())continue;const auto first=std::find_if_not(it->name.begin(),it->name.end(),whitespace),last=std::find_if_not(it->name.rbegin(),it->name.rend(),whitespace).base();it->name=first>=last?before:std::u32string(first,last);if(it->name==before)continue;Edit child{{},state_,nextState_};child.layerHistory.targetLayerId=id;child.layerHistory.beforeName=before;child.layerHistory.afterName=it->name;edit.children.push_back(std::move(child));}
+ for(const auto& [id,before]:layerNamesBefore_){auto it=std::find_if(timeline_.state_.layers.begin(),timeline_.state_.layers.end(),[&](const auto& l){return l.id==id;});if(it==timeline_.state_.layers.end())continue;if(propertyTargetCount>1 && !layerNameChanged_){applyLayerPropertyName(timeline_.state_,*it,it->name);continue;}const auto first=std::find_if_not(it->name.begin(),it->name.end(),whitespace),last=std::find_if_not(it->name.rbegin(),it->name.rend(),whitespace).base();applyLayerPropertyName(timeline_.state_,*it,first>=last?before:std::u32string(first,last));if(it->name==before)continue;Edit child{{},state_,nextState_};child.layerHistory.targetLayerId=id;child.layerHistory.beforeName=before;child.layerHistory.afterName=it->name;edit.children.push_back(std::move(child));}
  for(const auto& [id,before]:layerBlendModesBefore_){const auto& l=timeline_.state().layers[timeline_.layerIndex(id)];if(l.blendMode!=before){Edit child{{},state_,nextState_};child.layerHistory.targetLayerId=id;child.layerHistory.beforeBlendMode=before;child.layerHistory.afterBlendMode=l.blendMode;edit.children.push_back(std::move(child));}}layerBlendModesBefore_.clear();
- for(const auto& before:layerMetadataBefore_){auto& l=timeline_.state_.layers[timeline_.layerIndex(before.layerId)];if(layerMetadataBefore_.size()==1||layerDescriptionChanged_)l.description=trimLayerDescription(l.description);LayerMetadataSnapshot after{l.id,l.displayColor,l.description};if(before.displayColor==after.displayColor&&before.description==after.description)continue;Edit child{{},state_,nextState_};child.layerHistory.targetLayerId=l.id;child.layerHistory.beforeLayerMetadata=before;child.layerHistory.afterLayerMetadata=after;auto name=std::find_if(layerNamesBefore_.begin(),layerNamesBefore_.end(),[&](const auto& n){return n.first==l.id;});child.layerHistory.layerMetadataBytes=layerMetadataHistoryBytes(before,after,name==layerNamesBefore_.end()?l.name:name->second,l.name);edit.children.push_back(std::move(child));}for(const auto& p:linkedDisplayBefore_){const auto& live=timeline_.state().layers[timeline_.layerIndex(p.first)];if(live.displayColor==p.second)continue;Edit child{{},state_,nextState_};child.layerHistory.targetLayerId=live.id;child.layerHistory.beforeLayerMetadata=LayerMetadataSnapshot{live.id,p.second,live.description};child.layerHistory.afterLayerMetadata=LayerMetadataSnapshot{live.id,live.displayColor,live.description};child.layerHistory.layerMetadataBytes=64;edit.children.push_back(std::move(child));}linkedDisplayBefore_.clear();layerMetadataBefore_.clear();
- bool groupChanged=false;for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id){if(groupPropertiesBefore_.size()+layerNamesBefore_.size()==1||layerNameChanged_){auto n=trimLayerDescription(g.name);g.name=n.empty()?b.name:n;}if(groupPropertiesBefore_.size()+layerNamesBefore_.size()==1||layerDescriptionChanged_)g.description=trimLayerDescription(g.description);groupChanged=groupChanged||g.name!=b.name||g.opacity!=b.opacity||g.blendMode!=b.blendMode||g.displayColor!=b.displayColor||g.description!=b.description;}
+ for(const auto& before:layerMetadataBefore_){auto& l=timeline_.state_.layers[timeline_.layerIndex(before.layerId)];if(propertyTargetCount==1||layerDescriptionChanged_)l.description=trimLayerDescription(l.description);LayerMetadataSnapshot after{l.id,l.displayColor,l.description};if(before.displayColor==after.displayColor&&before.description==after.description)continue;Edit child{{},state_,nextState_};child.layerHistory.targetLayerId=l.id;child.layerHistory.beforeLayerMetadata=before;child.layerHistory.afterLayerMetadata=after;auto name=std::find_if(layerNamesBefore_.begin(),layerNamesBefore_.end(),[&](const auto& n){return n.first==l.id;});child.layerHistory.layerMetadataBytes=layerMetadataHistoryBytes(before,after,name==layerNamesBefore_.end()?l.name:name->second,l.name);edit.children.push_back(std::move(child));}for(const auto& p:linkedDisplayBefore_){const auto& live=timeline_.state().layers[timeline_.layerIndex(p.first)];if(live.displayColor==p.second)continue;Edit child{{},state_,nextState_};child.layerHistory.targetLayerId=live.id;child.layerHistory.beforeLayerMetadata=LayerMetadataSnapshot{live.id,p.second,live.description};child.layerHistory.afterLayerMetadata=LayerMetadataSnapshot{live.id,live.displayColor,live.description};child.layerHistory.layerMetadataBytes=64;edit.children.push_back(std::move(child));}linkedDisplayBefore_.clear();layerMetadataBefore_.clear();
+ // Keep each selected target's property replay together in legacy target
+ // order. A shared tileset must see that same order on Undo and Redo.
+ std::vector<Edit> propertyChildren;
+ for(const auto& [id,before]:layerNamesBefore_){
+  std::optional<Edit> combined;
+  for(auto& child:edit.children)if(child.layerHistory.targetLayerId==id){
+   if(!combined){combined=std::move(child);continue;}
+   auto& out=combined->layerHistory;auto& in=child.layerHistory;
+   if(in.beforeName){out.beforeName=std::move(in.beforeName);out.afterName=std::move(in.afterName);}
+   if(in.beforeOpacity){out.beforeOpacity=in.beforeOpacity;out.afterOpacity=in.afterOpacity;}
+   if(in.beforeBlendMode){out.beforeBlendMode=std::move(in.beforeBlendMode);out.afterBlendMode=std::move(in.afterBlendMode);}
+   if(in.beforeLayerMetadata){out.beforeLayerMetadata=std::move(in.beforeLayerMetadata);out.afterLayerMetadata=std::move(in.afterLayerMetadata);out.layerMetadataBytes=in.layerMetadataBytes;}
+  }
+  if(combined){const auto& layer=timeline_.state().layers[timeline_.layerIndex(id)];if(layer.kind=="tilemap"){combined->layerHistory.beforeName=before;combined->layerHistory.afterName=layer.name;}propertyChildren.push_back(std::move(*combined));}
+ }
+ for(auto& child:edit.children)if(!child.layerHistory.targetLayerId.empty()&&std::none_of(layerNamesBefore_.begin(),layerNamesBefore_.end(),[&](const auto& target){return target.first==child.layerHistory.targetLayerId;}))propertyChildren.push_back(std::move(child));
+ edit.children=std::move(propertyChildren);
+ bool groupChanged=false;for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id){if(groupPropertiesBefore_.size()+layerNamesBefore_.size()==1||layerNameChanged_){auto n=trimLayerDescription(g.name);g.name=n.empty()?b.name:n;}if(groupPropertiesBefore_.size()+layerNamesBefore_.size()==1||layerDescriptionChanged_)g.description=trimLayerDescription(g.description);groupChanged=groupChanged||g.name!=b.name||g.opacity!=b.opacity||g.blendMode!=b.blendMode||g.displayColor!=b.displayColor||g.description!=b.description||g.cumulativeBlend!=b.cumulativeBlend;}
  if(groupChanged){captureGroupEdit(edit,false);captureGroupEdit(edit,true);for(auto& g:edit.layerHistory.beforeLayerStructure->groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id)g=b;}
  groupPropertiesBefore_.clear();layerDescriptionChanged_=false;layerNamesBefore_.clear();layerNameChanged_=false;opacityValuesBefore_.clear();if(groupChanged||!edit.children.empty())pushEdit(std::move(edit),U"修改图层属性");
 }
@@ -972,9 +1003,9 @@ std::uint64_t filterStoredBytes(const timeline::State& s){std::uint64_t bytes=0;
 bool filterHasAlpha(FilterPreset p,int width,int height){switch(p){case FilterPreset::CrtSubtle:case FilterPreset::CrtStrong:return height>1;case FilterPreset::Vignette:return width>1||height>1;default:return true;}}
 std::uint64_t filterPaletteBytes(const PaletteState* palette){if(!palette)return 0;const auto bytes=indexed_adjustment::paletteBytes(*palette)+palette->entries.size()*128ull;if(bytes>filterWorkingLimit/4)throw std::length_error("Filter palette exceeds working budget");return bytes;}
 void checkFilterMemory(std::uint64_t stored,std::uint64_t one,std::uint64_t count,std::uint64_t extra){if(!one||count>filterWorkingLimit/one)throw std::length_error("Filter overlays exceed pixel budget");const auto added=one*count;if(extra>filterWorkingLimit/4||stored>(filterWorkingLimit-4*extra)/4||added>(filterWorkingLimit-4*extra-4*stored)/4)throw std::length_error("Filter preview/history exceeds working pixel budget");}
-void checkFilterBudget(const timeline::State& state,int width,int height,FilterPreset preset,const PaletteState* palette=nullptr,std::optional<bool> linked={}){(void)filterPresetDefinition(preset);if(width<1||height<1||width>1024||height>1024||state.frames.empty()||state.layers.size()>=256)throw std::length_error("Filter exceeds native canvas or layer limits");const auto count=linked.value_or(palette?true:filterHasAlpha(preset,width,height))?1ull:std::uint64_t(state.frames.size());checkFilterMemory(filterStoredBytes(state),std::uint64_t(width)*height*sizeof(Pixel),count,filterPaletteBytes(palette));}
+void checkFilterBudget(const timeline::State& state,int width,int height,FilterPreset preset,const PaletteState* palette=nullptr,std::optional<bool> linked={}){(void)filterPresetDefinition(preset);validateImportedImageDimensions(width,height);if(state.frames.empty()||state.layers.size()>=256)throw std::length_error("Filter exceeds native layer limits");const auto count=linked.value_or(palette?true:filterHasAlpha(preset,width,height))?1ull:std::uint64_t(state.frames.size());checkFilterMemory(filterStoredBytes(state),std::uint64_t(width)*height*sizeof(Pixel),count,filterPaletteBytes(palette));}
 bool appendFilterPreset(timeline::State& state,int width,int height,FilterPreset preset,double opacity,const std::string& layerId,const std::function<bool()>& cancelled,const PaletteState* palette,const std::optional<std::string>& parentGroup){
- checkFilterBudget(state,width,height,preset,palette);auto stop=[&]{return cancelled&&cancelled();};std::vector<Pixel> pixels;if(!renderFilterPreset(preset,width,height,pixels,cancelled))return false;const auto format=palette?timeline::RasterFormat::Indexed:timeline::RasterFormat::Rgba;std::optional<RasterColorContext> colors;if(palette){colors.emplace(palette->entries,palette->order(),color_mode::Mode::Indexed);for(std::size_t i=0;i<pixels.size();++i){if(i%std::size_t(width)==0&&stop())return false;pixels[i]=colors->colorId(pixels[i]);}}const bool linked=std::any_of(pixels.begin(),pixels.end(),[&](Pixel p){return colors?colors->visible(format,p):bool(p>>24);});checkFilterBudget(state,width,height,preset,palette,linked);const auto& def=filterPresetDefinition(preset);
+ checkFilterBudget(state,width,height,preset,palette);auto stop=[&]{return cancelled&&cancelled();};std::vector<Pixel> pixels;if(!renderFilterPreset(preset,width,height,pixels,cancelled,std::size_t(width)*height))return false;const auto format=palette?timeline::RasterFormat::Indexed:timeline::RasterFormat::Rgba;std::optional<RasterColorContext> colors;if(palette){colors.emplace(palette->entries,palette->order(),color_mode::Mode::Indexed);for(std::size_t i=0;i<pixels.size();++i){if(i%std::size_t(width)==0&&stop())return false;pixels[i]=colors->colorId(pixels[i]);}}const bool linked=std::any_of(pixels.begin(),pixels.end(),[&](Pixel p){return colors?colors->visible(format,p):bool(p>>24);});checkFilterBudget(state,width,height,preset,palette,linked);const auto& def=filterPresetDefinition(preset);
  std::unordered_set<std::string> used;for(const auto& l:state.layers)used.insert(l.id);for(const auto& f:state.frames)used.insert(f.id);for(const auto& c:state.cels)used.insert(c.id);for(const auto& l:state.loopSections)used.insert(l.id);if(!used.insert(layerId).second)throw std::invalid_argument("Duplicate filter layer id");
  timeline::Layer layer;layer.id=layerId;layer.groupId=parentGroup;layer.name=U"滤镜 · ";layer.name+=std::u32string(def.name);layer.description=std::u32string(def.description);layer.blendMode=std::string(def.blendMode);layer.opacity=opacity;std::vector<timeline::Cel> cels;cels.reserve(state.frames.size());std::string owner;
  for(std::size_t i=0;i<state.frames.size();++i){if(stop())return false;const auto& f=state.frames[i];timeline::Cel c;c.id="cel-"+layerId+"-"+f.id;while(!used.insert(c.id).second)c.id+="-";c.layerId=layerId;c.frameId=f.id;c.opacity=opacity;
@@ -1044,12 +1075,13 @@ bool Document::beginColorAdjustment(const std::vector<std::string>& layers){
  adjustment_=AdjustmentPreview{timeline_,timeline_,std::move(targets),selection_,layer().id,frame().id,contentRevision_};adjustment_->palettes=std::move(palettes);++gradientRevision_;return true;
 }
 bool Document::beginColorReplacement(const std::vector<std::string>& celIds,bool clipSelection){
+
  if(!activeMaskId_.empty()&&celIds==std::vector<std::string>{activeMaskId_}){
-  commitFloatingPaste();cancelStroke();if(clipSelection&&!selection_)return false;const auto* mask=adjustmentMask(timeline_,activeMaskId_);if(!mask||adjustmentMaskLocked(timeline_,*mask))return false;
-  adjustmentStorageBudget(timeline_,3);adjustment_=AdjustmentPreview{timeline_,timeline_,celIds,selection_,layer().id,frame().id,contentRevision_,clipSelection};adjustment_->maskContext=activeMaskId_;++gradientRevision_;return true;
+  cancelStroke();if(clipSelection&&!selection_)return false;const auto* mask=adjustmentMask(timeline_,activeMaskId_);if(!mask||adjustmentMaskLocked(timeline_,*mask))return false;
+  adjustmentStorageBudget(timeline_,3);adjustment_=AdjustmentPreview{timeline_,timeline_,celIds,selection_,layer().id,frame().id,contentRevision_,clipSelection};adjustment_->maskContext=activeMaskId_;adjustment_->colorReplacement=true;++gradientRevision_;return true;
  }
- commitFloatingPaste();cancelStroke();if(clipSelection && !selection_)return false;std::vector<std::string> targets;
- for(const auto& id:celIds){const auto* c=timeline_.findCelById(id);if(!c)continue;const auto l=std::find_if(timeline_.state().layers.begin(),timeline_.state().layers.end(),[&](const auto& l){return l.id==c->layerId;});if(l==timeline_.state().layers.end() || l->kind=="adjustment" || layerEffectivelyLocked(*l))continue;if(!l->kind.empty()&&l->kind!="tilemap"&&l->kind!="free-tile")return false;const auto r=timeline_.resolveSurface(id);if(r.source && r.surface && std::find(targets.begin(),targets.end(),r.source->id)==targets.end())targets.push_back(r.source->id);}
+ cancelStroke();if(clipSelection && !selection_)return false;std::vector<std::string> targets;
+ for(const auto& id:celIds){const auto* c=timeline_.findCelById(id);if(!c)continue;const auto l=std::find_if(timeline_.state().layers.begin(),timeline_.state().layers.end(),[&](const auto& l){return l.id==c->layerId;});if(l==timeline_.state().layers.end() || l->kind=="adjustment" || layerEffectivelyLocked(*l))continue;if(!l->kind.empty()&&l->kind!="tilemap"&&l->kind!="free-tile"&&l->kind!="text")return false;const auto r=timeline_.resolveSurface(id);if(r.source && r.surface && std::find(targets.begin(),targets.end(),r.source->id)==targets.end())targets.push_back(r.source->id);}
  if(targets.empty())return false;const auto bytes=adjustmentStorageBudget(timeline_,3);std::shared_ptr<const AdjustmentPalettes> palettes;
  if(std::any_of(targets.begin(),targets.end(),[&](const auto& id){return timeline_.resolveSurface(id).surface->format==timeline::RasterFormat::Indexed;})){AdjustmentPalettes p{palette_,palette_};adjustmentPaletteBudget(p,bytes*3);palettes=std::make_shared<const AdjustmentPalettes>(std::move(p));}
  adjustment_=AdjustmentPreview{timeline_,timeline_,std::move(targets),selection_,layer().id,frame().id,contentRevision_,clipSelection};adjustment_->maskContext=activeMaskId_;adjustment_->palettes=std::move(palettes);adjustment_->colorReplacement=true;++gradientRevision_;return true;
@@ -1348,6 +1380,11 @@ bool Document::commitColorAdjustment(){
   const auto* live=adjustmentMask(timeline_,p.maskContext);const auto* before=adjustmentMask(p.baseline,p.maskContext);const auto* after=adjustmentMask(p.preview,p.maskContext);if(!live||!before||!after||adjustmentMaskLocked(timeline_,*live))return false;
   if(before->mask.surface.pixels==after->mask.surface.pixels){cancelColorAdjustment();return false;}
   if(!adjustmentSameGeometry(live->mask.surface,before->mask.surface)||live->mask.surface.pixels!=before->mask.surface.pixels){cancelColorAdjustment();return false;}
+  if(p.colorReplacement){
+   const auto& source=before->mask.surface;const auto& result=after->mask.surface;auto history=std::make_shared<MaskRasterHistory>(MaskRasterHistory{p.maskContext,MaskRasterGeometry::capture(source),MaskRasterGeometry::capture(result),width_,{}});
+   for(std::size_t i=0;i<source.pixels.size();++i)if(source.pixels[i]!=result.pixels[i]){const auto x=source.offsetX+int(i%source.width),y=source.offsetY+int(i/source.width);if(x>=0&&x<width_&&y>=0&&y<height_)history->pixels.push_back({std::size_t(y)*width_+x,source.pixels[i],result.pixels[i]});}
+   Edit edit{{},state_,nextState_};edit.terminalHistory=MaskRasterReplay{history};reserveHistoryEntries();applyMaskRasterHistory(*history,true);cancelColorAdjustment();publishChange();pushEdit(std::move(edit),U"替换颜色");return true;
+  }
   Edit edit{{},state_,nextState_};edit.maskHistory.beforeMasks=timeline_.state().masks;edit.maskHistory.afterMasks=*edit.maskHistory.beforeMasks;
   for(auto& slot:*edit.maskHistory.afterMasks)if(slot.mask.id==p.maskContext)slot.mask.surface=after->mask.surface;
   edit.maskHistory.maskContext=std::make_shared<MaskHistory::MaskContextHistory>(MaskHistory::MaskContextHistory{activeMaskId_,activeMaskId_,maskIsolated_,maskIsolated_});reserveHistoryEntries();timeline_.state_.masks=*edit.maskHistory.afterMasks;cancelColorAdjustment();change_={0,0,width_,height_};publishChange();pushEdit(std::move(edit),U"替换颜色");return true;
@@ -1419,7 +1456,7 @@ bool Document::commitColorAdjustment(){
 void Document::beginStroke(Point p,Pixel color,BrushOptions brush,const PatternBrush* image,double angle,const std::unordered_map<std::size_t,Pixel>* baseline,bool stampInitial,bool tileSecondary,bool tileErase,repeat::Mode repeatMode){try{
  if(activeMaskId_.empty()&&layer().kind=="free-tile"&&!freeTilePaintMode()){beginFreeTileSourceStroke(p,color,brush,image,angle,baseline,stampInitial,tileSecondary&&tileErase,repeatMode);return;}
  strokeColorReplacement_.reset();projectStrokeStarted_=std::chrono::steady_clock::now();
- commitFloatingPaste();cancelStroke();strokeRepeat_=repeatMode;imagePattern_.reset();if(image&&brush.imagePaintMode!=PatternPaintMode::Paint)imagePattern_.emplace(*image,brush.imagePaintMode,p.x,p.y,std::clamp(brush.size,1,64));strokeImageAngle_=angle;change_={};if(!activeMaskId_.empty()){if(!maskBrushAvailable())return;auto* mask=mutableActiveMask();prepareMaskStroke(true);auto& source=mask->surface;strokePixels_=&static_cast<std::vector<Pixel>&>(source.pixels);strokeCanvasStorage_=raster::fullCanvas(source,width_,height_);strokeStride_=source.width;strokeOffsetX_=source.offsetX;strokeOffsetY_=source.offsetY;strokeAddress_={width_,height_,raster::coordinate(std::int64_t(source.storageOriginX.value_or(0))-source.offsetX),raster::coordinate(std::int64_t(source.storageOriginY.value_or(0))-source.offsetY)};brush.size=std::clamp(brush.size,1,64);brush.opacity=std::clamp(brush.opacity,0,100);stampSpans_=brushSpans(brush);pendingLookup_.reset(width_,height_);inheritedStrokeBaseline_=baseline?*baseline:std::unordered_map<std::size_t,Pixel>{};imageStamp_=image?std::optional<ImageBrushStamp>{prepareImageBrushStamp(*image,brush.size,angle)}:std::nullopt;imageEraseCoverage_.clear();inkStampCoverage_.clear();active_=true;projectStrokeStarted_=std::chrono::steady_clock::now();last_=p;color_=color;brush_=brush;hasPreviousStamp_=false;if(brush_.perfectPixels){perfectPath_.push_back({p.x,p.y,brush.size,brush.opacity});perfectPendingStart_=pending_.size();capturingPerfectTail_=true;}if(stampInitial)stamp(p.x,p.y);publishChange();return;}if(layer().kind=="tilemap"){if(layerEffectivelyLocked(layer())||!layerEffectivelyVisible(layer())||hasSelectedGroups()||!timeline_.resolveSurface(cel().id).source||!timeline_.resolveSurface(cel().id).source->tilemap)return;if(!cel().tilemap&&!((tileSelection_.mode==tiles::Mode::Paint&&tilemapCellOwnerSupported(cel().id,true,true))||linkedCreateSelectionAvailable(false)||linkedEditSelectionAvailable(false)||linkedHybridSelectionAvailable(false)))return;startTilemapStroke(p,tileSecondary);if(tileErase)tilePaintValue_.reset();if(tileSelection_.mode==tiles::Mode::Paint){active_=true;last_=p;paintTilemapLine(p);return;}}else if(!rasterToolsAvailable())return;
+ commitFloatingPaste();cancelStroke();strokeRepeat_=repeatMode;imagePattern_.reset();if(image&&brush.imagePaintMode!=PatternPaintMode::Paint)imagePattern_.emplace(*image,brush.imagePaintMode,p.x,p.y,std::clamp(brush.size,1,64));strokeImageAngle_=angle;change_={};if(!activeMaskId_.empty()){if(!maskBrushAvailable())return;auto* mask=mutableActiveMask();prepareMaskStroke(true);auto& source=mask->surface;strokePixels_=&static_cast<std::vector<Pixel>&>(source.pixels);strokeCanvasStorage_=raster::fullCanvas(source,width_,height_);strokeStride_=source.width;strokeOffsetX_=source.offsetX;strokeOffsetY_=source.offsetY;strokeAddress_={width_,height_,raster::coordinate(std::int64_t(source.storageOriginX.value_or(0))-source.offsetX),raster::coordinate(std::int64_t(source.storageOriginY.value_or(0))-source.offsetY)};brush.size=std::clamp(brush.size,1,64);brush.opacity=std::clamp(brush.opacity,0,100);stampSpans_=basicBrushSpans(brush,angle);pendingLookup_.reset(width_,height_);inheritedStrokeBaseline_=baseline?*baseline:std::unordered_map<std::size_t,Pixel>{};imageStamp_=image?std::optional<ImageBrushStamp>{prepareImageBrushStamp(*image,brush.size,angle)}:std::nullopt;imageEraseCoverage_.clear();inkStampCoverage_.clear();active_=true;projectStrokeStarted_=std::chrono::steady_clock::now();last_=p;color_=color;brush_=brush;hasPreviousStamp_=false;if(brush_.perfectPixels){perfectPath_.push_back({p.x,p.y,brush.size,brush.opacity});perfectPendingStart_=pending_.size();capturingPerfectTail_=true;}if(stampInitial)stamp(p.x,p.y);publishChange();return;}if(layer().kind=="tilemap"){if(layerEffectivelyLocked(layer())||!layerEffectivelyVisible(layer())||hasSelectedGroups()||!timeline_.resolveSurface(cel().id).source||!timeline_.resolveSurface(cel().id).source->tilemap)return;if(!cel().tilemap&&!((tileSelection_.mode==tiles::Mode::Paint&&tilemapCellOwnerSupported(cel().id,true,true))||linkedCreateSelectionAvailable(false)||linkedEditSelectionAvailable(false)||linkedHybridSelectionAvailable(false)))return;startTilemapStroke(p,tileSecondary);if(tileErase)tilePaintValue_.reset();if(tileSelection_.mode==tiles::Mode::Paint){active_=true;last_=p;paintTilemapLine(p);return;}}else if(!rasterToolsAvailable())return;
  const auto* slot=timeline_.findCel(layer().id,frame().id);
  // Legacy recordPixel edits display storage; syncActiveAnimationLayer creates
  // the missing Cel only after a nonempty pixel history entry is committed.
@@ -1439,7 +1476,7 @@ void Document::beginStroke(Point p,Pixel color,BrushOptions brush,const PatternB
  // Allocate preparation before installing geometry; retain old storage for failure rollback.
  auto inherited=baseline?*baseline:std::unordered_map<std::size_t,Pixel>{};
  auto imageStamp=image?std::optional<ImageBrushStamp>{prepareImageBrushStamp(*image,brush.size,angle)}:std::nullopt;
- brush.size=std::clamp(brush.size,1,64);brush.opacity=std::clamp(brush.opacity,0,100);auto spans=brushSpans(brush);
+ brush.size=std::clamp(brush.size,1,64);brush.opacity=std::clamp(brush.opacity,0,100);auto spans=basicBrushSpans(brush,angle);
  pendingLookup_.reset(width_,height_);
  if(absent)absentStrokeSurface_=std::move(absent);
  auto* owner=absentStrokeSurface_?&*absentStrokeSurface_:timeline_.mutableOwnedSurface(resolved.source->id);if(!owner)throw std::logic_error("Missing writable brush owner");
@@ -1536,6 +1573,7 @@ void Document::stamp(int x,int y) {
   const auto anchor=brush_.size/2;
   const bool symmetric=symmetryMatrices(symmetryAxes).size()>1;
   for(const auto& span:stampSpans_) {
+    if(span.right<span.left)continue;
     // Legacy transforms the whole source stamp before clipping each orbit.
     const auto py=std::int64_t(y)-anchor+span.y;
     if(!symmetric&&!repeat::includesY(strokeRepeat_)&&(py<0 || py>=height_)) continue;
@@ -1544,11 +1582,11 @@ void Document::stamp(int x,int y) {
     // legacy solidBrushPreviewRowSpans: subtract the preceding stamp's row.
     // The incremental edit remains the coverage record for all earlier stamps.
     std::int64_t previousLeft=right+1,previousRight=right;
-    if(hasPreviousStamp_) {
+    if(hasPreviousStamp_&&!rotatedLineNeedsBridge(brush_,strokeImageAngle_)) {
       const auto row=py-previousStamp_.y+anchor;
       const BrushSpan* previous=nullptr;
-      if(brush_.shape==BrushShape::Line) {if(row==anchor) previous=&stampSpans_.front();}
-      else if(row>=0 && row<std::int64_t(stampSpans_.size())) previous=&stampSpans_[std::size_t(row)];
+      const auto index=stampSpans_.empty()?-1:row-stampSpans_.front().y;
+      if(index>=0&&index<std::int64_t(stampSpans_.size())&&stampSpans_[std::size_t(index)].y==row&&stampSpans_[std::size_t(index)].right>=stampSpans_[std::size_t(index)].left)previous=&stampSpans_[std::size_t(index)];
       if(previous) {previousLeft=std::int64_t(previousStamp_.x)-anchor+previous->left;previousRight=std::int64_t(previousStamp_.x)-anchor+previous->right;}
     }
     for(auto px=left;px<=std::min(right,previousLeft-1);++px){if(!brushDitherContains(brush_,int(px),int(py)))continue;for(auto q:strokeSymmetryPoints({int(px),int(py)}))plot(q.x,q.y);}
@@ -1557,13 +1595,13 @@ void Document::stamp(int x,int y) {
   previousStamp_={x,y};hasPreviousStamp_=true;
 }
 void Document::line(Point a, Point b) {
-  const int reach=imageStamp_?std::max(imageStamp_->width,imageStamp_->height):brush_.size;
-  visitBrushLine(a.x,a.y,b.x,b.y,reach,bool(imageStamp_),brush_.shape==BrushShape::Line,width_,height_,[&](int x,int y){stamp(x,y);},strokeRepeat_!=repeat::Mode::Off,brushSymmetryLineBounds(a,b,reach,width_,height_,symmetryAxes,symmetryCenter()));
+  const int reach=imageStamp_?std::max(imageStamp_->width,imageStamp_->height):basicBrushExtent(brush_,strokeImageAngle_);
+  visitRotatedBrushLine(a.x,a.y,b.x,b.y,reach,bool(imageStamp_),brush_,strokeImageAngle_,width_,height_,[&](int x,int y){stamp(x,y);},strokeRepeat_!=repeat::Mode::Off,brushSymmetryLineBounds(a,b,reach,width_,height_,symmetryAxes,symmetryCenter()));
 }
 std::unordered_map<std::size_t,Pixel> Document::brushPreview(Point from,Point to,Pixel color,BrushOptions brush,const PatternBrush* image,double angle,const std::unordered_map<std::size_t,Pixel>* baseline,bool clipSelection,repeat::Mode repeatMode,bool balanced) const {
   std::unordered_map<std::size_t,Pixel> result;std::unordered_map<std::uint64_t,int> inkCoverage;
   brush.size=std::clamp(brush.size,1,64);brush.opacity=std::clamp(brush.opacity,0,100);
-  const auto spans=brushSpans(brush);const auto imageStamp=image?std::optional<ImageBrushStamp>{prepareImageBrushStamp(*image,brush.size,angle)}:std::nullopt;
+  const auto spans=basicBrushSpans(brush,angle);const auto imageStamp=image?std::optional<ImageBrushStamp>{prepareImageBrushStamp(*image,brush.size,angle)}:std::nullopt;
   std::optional<ImageBrushPatternSampler> imagePattern;if(image&&brush.imagePaintMode!=PatternPaintMode::Paint)imagePattern.emplace(*image,brush.imagePaintMode,from.x,from.y,brush.size);
   const auto* mask=activeMask();const auto* previewSurface=mask?&mask->surface:activeSurfaceIfPresent();const bool direct=previewSurface&&raster::fullCanvas(*previewSurface,width_,height_);
   const auto colors=!mask&&(previewSurface?previewSurface->format==timeline::RasterFormat::Indexed:colorMode_==color_mode::Mode::Indexed)?std::optional<RasterColorContext>{std::in_place,palette_.entries,palette_.order(),colorMode_,pixelFormat_}:std::nullopt;
@@ -1591,24 +1629,67 @@ std::unordered_map<std::size_t,Pixel> Document::brushPreview(Point from,Point to
     if(imageStamp){const auto& active=imagePattern?imagePattern->at(x,y,brush.size,angle):*imageStamp;for(const auto& sample:active.samples)for(auto p:symmetryPoints({x-active.width/2+sample.x,y-active.height/2+sample.y},width_,height_,symmetryAxes,symmetryCenter(),repeatMode==repeat::Mode::Off))plot(p.x,p.y,sample.coverage,sample.color);}
     else for(auto row:spans){const int sy=y-brush.size/2+row.y;if(symmetryMatrices(symmetryAxes).size()==1&&!repeat::includesY(repeatMode)&&(sy<0||sy>=height_))continue;for(int sx=x-brush.size/2+row.left;sx<=x-brush.size/2+row.right;++sx){if((symmetryMatrices(symmetryAxes).size()==1&&!repeat::includesX(repeatMode)&&(sx<0||sx>=width_))||!brushDitherContains(brush,int(repeat::wrap({double(sx),double(sy)},width_,height_,repeatMode).x),int(repeat::wrap({double(sx),double(sy)},width_,height_,repeatMode).y)))continue;for(auto q:symmetryPoints({sx,sy},width_,height_,symmetryAxes,symmetryCenter(),repeatMode==repeat::Mode::Off))plot(q.x,q.y,255,{});}}
   };
-  if(balanced){const auto points=selectionLine({from.x,from.y},{to.x,to.y},true);const int reach=imageStamp?std::max(imageStamp->width,imageStamp->height):brush.size,spacing=brush.shape==BrushShape::Line?1:std::max(1,reach/16);for(std::size_t i=0;i<points.size();++i)if(!i||i+1==points.size()||i%spacing==0)stamp(points[i].x,points[i].y);}
-  else {const int reach=imageStamp?std::max(imageStamp->width,imageStamp->height):brush.size;visitBrushLine(from.x,from.y,to.x,to.y,reach,bool(imageStamp),brush.shape==BrushShape::Line,width_,height_,stamp,repeatMode!=repeat::Mode::Off,brushSymmetryLineBounds(from,to,reach,width_,height_,symmetryAxes,symmetryCenter()));}
+  if(balanced&&!rotatedLineNeedsBridge(brush,angle)){const auto points=selectionLine({from.x,from.y},{to.x,to.y},true);const int reach=imageStamp?std::max(imageStamp->width,imageStamp->height):basicBrushExtent(brush,angle),spacing=brush.shape==BrushShape::Line?1:std::max(1,reach/16);for(std::size_t i=0;i<points.size();++i)if(!i||i+1==points.size()||i%spacing==0)stamp(points[i].x,points[i].y);}
+  else {const int reach=imageStamp?std::max(imageStamp->width,imageStamp->height):basicBrushExtent(brush,angle);visitRotatedBrushLine(from.x,from.y,to.x,to.y,reach,bool(imageStamp),brush,angle,width_,height_,stamp,repeatMode!=repeat::Mode::Off,brushSymmetryLineBounds(from,to,reach,width_,height_,symmetryAxes,symmetryCenter()));}
   return result;
 }
+const timeline::Timeline& Document::displayTimeline()const{
+ const bool overlay=gradient_&&gradient_->indexedDisplay&&layer().kind=="free-tile";
+ const auto& value=filterPreview_&&filterPreview_->timeline?*filterPreview_->timeline:adjustment_?adjustment_->preview:(floating_&&floating_->tilemapPreview?*floating_->tilemapPreview->tilemapDisplay:(gradient_&&gradient_->tilemapDisplay&&!overlay?*gradient_->tilemapDisplay:timeline_));value.state_.canvasWidth=width_;value.state_.canvasHeight=height_;return value;
+}
+const std::vector<Pixel>& Document::displayPixels()const{if(floating_&&floating_->tilemapPreview)return floating_->tilemapPreview->tilemapDisplay->resolveSurface(cel().id).surface->pixels;if(adjustment_)return adjustment_->preview.resolveSurface(cel().id).surface->pixels;if(gradient_){if(gradient_->indexedDisplay)return *gradient_->indexedDisplay;if(gradient_->tilemapDisplay)return gradient_->tilemapDisplay->resolveSurface(cel().id).surface->pixels;return gradient_->preview;}return pixels();}
+const std::vector<PixelRegion>* Document::tilemapPreviewRegions()const{return floating_&&floating_->tilemapPreview?&floating_->tilemapPreview->tilemapRegions:gradient_&&gradient_->tilemapDisplay&&!gradient_->indexedDisplay?&gradient_->tilemapRegions:nullptr;}
+PixelRegion Document::gradientBounds()const{if(floating_&&floating_->tilemapPreview){PixelRegion bounds;for(const auto& r:floating_->tilemapPreview->tilemapRegions){bounds.include(r.x,r.y);bounds.include(r.x+r.w-1,r.y+r.h-1);}return bounds;}if(gradient_&&gradient_->tilemapDisplay){if(gradient_->indexedDisplay)return gradient_->tilemapRawRegion;PixelRegion bounds;for(const auto& r:gradient_->tilemapRegions){bounds.include(r.x,r.y);bounds.include(r.x+r.w-1,r.y+r.h-1);}return bounds;}if(adjustment_)return {0,0,width_,height_};if(!gradient_||!gradient_->region)return {};const auto& r=*gradient_->region;return {r.x,r.y,r.width,r.height};}
+const std::vector<Pixel>* Document::gradientPreviewPixels()const{if(active_&&tileStrokeIncremental_&&absentStrokeSurface_)return &static_cast<const std::vector<Pixel>&>(absentStrokeSurface_->pixels);return gradient_&&!gradient_->mask?(gradient_->indexedDisplay?&*gradient_->indexedDisplay:!gradient_->tilemapDisplay?&gradient_->preview:nullptr):nullptr;}
 bool Document::updateGeometricBrushPreview(const std::vector<SelectionPoint>& points,Pixel color,BrushOptions brush,const PatternBrush* image,double angle,bool curve,repeat::Mode repeatMode){
  if(!shapeActive())return false;const auto& initial=*gradient_;
- if(initial.contentRevision!=contentRevision_||initial.layerId!=layer().id||initial.frameId!=frame().id||!selectionEqual(initial.selection,selection_)){cancelGradient();return false;}
- if(initial.indexedDisplay)return updateIndexedBrushPath(points,color,brush,image,angle,curve,repeatMode);
- // Reuse native isolated timeline previews and the actual brush stamp/authority
- // transaction. Never run a pending stroke against the live document.
+ if(initial.contentRevision!=contentRevision_||initial.layerId!=layer().id||initial.frameId!=frame().id||!selectionEqual(initial.selection,selection_)||(initial.tilemap&&!tilemapPreviewValid())){cancelGradient();return false;}
+ if(initial.mask||(!initial.tilemap&&layer().kind.empty()))return updateIndexedBrushPath(points,color,brush,image,angle,curve,repeatMode);
+ if(!std::isfinite(angle))throw std::invalid_argument("Invalid geometric brush angle");
  std::size_t bytes=0;for(const auto& cel:timeline_.state().cels)if(cel.surface)bytes+=cel.surface->pixels.size()*sizeof(Pixel);for(const auto& mask:timeline_.state().masks)bytes+=mask.mask.surface.pixels.size()*sizeof(Pixel);for(const auto& set:timeline_.state().tilesets)bytes+=set.pixels.size()*sizeof(Pixel);
  if(bytes>64*1024*1024||std::uint64_t(width_)*height_*24>256*1024*1024-bytes*2)throw std::length_error("Curve preview exceeds document pixel budget");
- auto draft=std::make_unique<Document>(width_,height_);draft->palette_=palette_;draft->pixelFormat_=pixelFormat_;draft->colorMode_=colorMode_;draft->timeline_=timeline_;draft->activeLayerId_=activeLayerId_;draft->activeFrameId_=activeFrameId_;draft->setSelectionValue(selection_);draft->activeMaskId_=activeMaskId_;draft->symmetryAxes=symmetryAxes;draft->symmetryCenter_=symmetryCenter_;draft->tileSelection_=tileSelection_;draft->freeInstanceSelected_=freeInstanceSelected_;draft->freeInstancePrimary_=freeInstancePrimary_;draft->freeInstanceSelectionFrame_=freeInstanceSelectionFrame_;
- const bool changed=draft->paintGeometricBrushPath(points,color,brush,image,angle,initial.sourceShapeSeed);
- auto& g=*gradient_;g.preview=draft->canvasPixels();g.region=layer().kind=="free-tile"&&!changed?std::optional<SelectionMask>{}:std::optional<SelectionMask>{SelectionMask{0,0,width_,height_,{}}};
- if(g.mask){const auto* mask=draft->mutableActiveMask();if(!mask)throw std::logic_error("Missing curve mask preview");g.mask->display=*mask;}
- else {g.tilemapDisplay=std::move(draft->timeline_);g.tilemapRegions={{0,0,width_,height_}};}
- ++gradientRevision_;return true;
+ // Prepare the exact existing authoritative transaction separately. Its pixels
+ // retain fixed commit strength and source-local edits, never preview opacity.
+ auto draft=std::make_unique<Document>(width_,height_);draft->palette_=palette_;draft->pixelFormat_=pixelFormat_;draft->colorMode_=colorMode_;draft->timeline_=timeline_;draft->activeLayerId_=activeLayerId_;draft->activeFrameId_=activeFrameId_;draft->setSelectionValue(selection_);draft->symmetryAxes=symmetryAxes;draft->symmetryCenter_=symmetryCenter_;draft->symmetryPreviewCenter_=symmetryPreviewCenter_;draft->tileSelection_=tileSelection_;draft->freeInstanceSelected_=freeInstanceSelected_;draft->freeInstancePrimary_=freeInstancePrimary_;draft->freeInstanceSelectionFrame_=freeInstanceSelectionFrame_;
+ const bool changed=draft->paintGeometricBrushPath(points,color,brush,image,angle,initial.sourceShapeSeed,repeatMode);
+ const auto* source=activeSurfaceIfPresent();const auto format=source?source->format:timeline::RasterFormat::Rgba;const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);
+ auto baseAt=[&](int x,int y){if(source)if(auto at=raster::worldIndex(*source,x,y))return colors.toolColor(format,source->pixels[*at]);return Pixel(0);};
+ auto normalized=[&](Pixel value){return format==timeline::RasterFormat::Indexed?colors.toolColor(format,colors.colorId(value)):normalizeCanvasPacked(value);};
+ auto baselineCanvas=[&](const timeline::Surface* surface){std::vector<Pixel> values(std::size_t(width_)*height_);if(surface)for(int y=0;y<height_;++y)for(int x=0;x<width_;++x)if(auto at=raster::worldIndex(*surface,x,y))values[std::size_t(y)*width_+x]=colors.rgba(surface->format,surface->pixels[*at]);return values;};
+ const auto originalSet=initial.tilemap?std::find_if(timeline_.state().tilesets.begin(),timeline_.state().tilesets.end(),[&](const auto& set){return set.id==layer().tilemapTilesetId;}):timeline_.state().tilesets.end();
+ const bool shared=initial.tilemap&&originalSet!=timeline_.state().tilesets.end()&&(initial.tilemapMode==tiles::Mode::Edit||initial.tilemapMode==tiles::Mode::Hybrid)&&!(initial.tilemapMode==tiles::Mode::Edit&&tiles::transparentPlaceholder(*originalSet));
+ PixelRegion visible;
+ auto includeVisible=[&](const timeline::Surface& s,int left,int top,int w,int h){const auto x=std::max<std::int64_t>(0,std::int64_t(s.offsetX)+left),y=std::max<std::int64_t>(0,std::int64_t(s.offsetY)+top),right=std::min<std::int64_t>(width_,std::int64_t(s.offsetX)+left+w),bottom=std::min<std::int64_t>(height_,std::int64_t(s.offsetY)+top+h);if(x<right&&y<bottom){visible.include(int(x),int(y));visible.include(int(right-1),int(bottom-1));}};
+ if(!shared){
+  // Legacy free-source and create-mode shape previews are screen overlays.
+  // Other instances and their authoritative source remain unchanged until up.
+  auto display=baselineCanvas(source);
+  visitGeometricBrushPreview(points,brush,image,angle,width_,height_,symmetryAxes,symmetryCenter(),selection_,[&](int x,int y,int coverage,std::optional<Pixel> sample,bool overwrite){display[std::size_t(y)*width_+x]=normalized(geometricPreviewColor(baseAt(x,y),sample.value_or(color),coverage,brush,overwrite));visible.include(x,y);},repeatMode==repeat::Mode::Off);
+  auto& g=*gradient_;g.preview=draft->canvasPixels();g.indexedDisplay=std::move(display);g.region=layer().kind=="free-tile"&&!changed?std::optional<SelectionMask>{}:std::optional<SelectionMask>{SelectionMask{0,0,width_,height_,{}}};g.tilemapRawRegion=visible;
+  if(layer().kind=="free-tile")g.tilemapDisplay=std::move(draft->timeline_);else{g.tilemapDisplay.reset();g.region=visible.empty()?std::optional<SelectionMask>{}:std::optional<SelectionMask>{SelectionMask{visible.x,visible.y,visible.w,visible.h,{}}};}g.tilemapRegions.clear();++gradientRevision_;return true;
+ }
+ // Legacy edit/hybrid previews write temporary source tiles in path order.
+ // Capture original tiles once; the per-document-pixel drawn set is distinct
+ // from the shared resource coordinate, so the last visited instance wins.
+ // canvas-render-tile-preview draws only the active Cel; resource previews are
+ // published separately to the tileset panel. Other Cel caches stay unchanged.
+ auto display=timeline_;auto& state=display.state_;auto& target=*std::find_if(state.tilesets.begin(),state.tilesets.end(),[&](const auto& set){return set.id==originalSet->id;});
+ const auto resolved=timeline_.resolveSurface(initial.celId);const auto& grid=*resolved.source->tilemap;const int originX=resolved.surface->offsetX,originY=resolved.surface->offsetY;const tiles::Index index(*originalSet);
+ std::map<std::string,std::vector<Pixel>> originals,modified;std::vector<std::pair<std::size_t,Pixel>> raw;
+ visitGeometricBrushPreview(points,brush,image,angle,width_,height_,symmetryAxes,symmetryCenter(),selection_,[&](int x,int y,int coverage,std::optional<Pixel> sample,bool overwrite){
+  const auto lx=std::int64_t(x)-originX,ly=std::int64_t(y)-originY;const bool in=lx>=0&&ly>=0&&lx<std::int64_t(grid.columns)*grid.tileWidth&&ly<std::int64_t(grid.rows)*grid.tileHeight;
+  const auto* cell=in?&grid.cells[std::size_t(ly/grid.tileHeight)*grid.columns+std::size_t(lx/grid.tileWidth)]:nullptr;
+  if(!cell||!*cell||(*cell)->tilesetId!=originalSet->id){if(initial.tilemapMode==tiles::Mode::Hybrid){raw.push_back({std::size_t(y)*width_+x,normalized(geometricPreviewColor(baseAt(x,y),sample.value_or(color),coverage,brush,overwrite))});visible.include(x,y);}return;}
+  const auto tile=index.find((*cell)->tileId);if(!tile)return;auto old=originals.find((*cell)->tileId);if(old==originals.end())old=originals.emplace((*cell)->tileId,tiles::readTile(*originalSet,*tile)).first;auto next=modified.find((*cell)->tileId);if(next==modified.end())next=modified.emplace((*cell)->tileId,old->second).first;
+  const auto p=tiles::sourcePoint(int(lx%grid.tileWidth),int(ly%grid.tileHeight),grid.tileWidth,grid.tileHeight,**cell);const auto at=std::size_t(p.second)*grid.tileWidth+p.first;
+  next->second[at]=normalized(geometricPreviewColor(old->second[at],sample.value_or(color),coverage,brush,overwrite));
+ },false);
+ for(const auto& [id,pixels]:modified)tiles::writeTile(target,id,pixels);
+ tiles::Catalog catalog(state.tilesets);std::set<std::size_t> changedCels;
+ for(const auto& [id,pixels]:modified){const auto references=initial.tilemapReferences.find(id);if(references==initial.tilemapReferences.end())continue;for(const auto& ref:references->second){auto& c=state.cels[ref.first];if(c.id!=initial.celId||!c.surface||!c.tilemap)continue;const auto& map=*c.tilemap;const auto cell=map.cells[ref.second];const auto projected=tiles::cellPixels(cell,map.tileWidth,map.tileHeight,catalog,colorMode_==color_mode::Mode::Grayscale);const int left=int(ref.second%map.columns)*map.tileWidth,top=int(ref.second/map.columns)*map.tileHeight;for(int y=0;y<map.tileHeight;++y)for(int x=0;x<map.tileWidth;++x)c.surface->pixels[std::size_t(top+y)*c.surface->width+left+x]=colors.colorValue(c.surface->format,projected[std::size_t(y)*map.tileWidth+x]);changedCels.insert(ref.first);includeVisible(*c.surface,left,top,map.tileWidth,map.tileHeight);}}
+ for(auto ci:changedCels){const auto& id=state.cels[ci].id;display.selectionContent_.erase(id);display.visibleContent_.erase(id);++display.thumbnailStorage_[id].revision;}display.invalidateCompositeOrder();
+ const auto active=display.resolveSurface(initial.celId);auto pixels=baselineCanvas(active.surface);for(auto [i,value]:raw)pixels[i]=value;
+ auto& g=*gradient_;g.preview=draft->canvasPixels();g.indexedDisplay=std::move(pixels);g.tilemapDisplay=std::move(display);g.region=visible.empty()?std::optional<SelectionMask>{}:std::optional<SelectionMask>{SelectionMask{visible.x,visible.y,visible.w,visible.h,{}}};g.tilemapRawRegion=visible;g.tilemapRegions.clear();++gradientRevision_;return true;
 }
 void Document::sprayStroke(const std::vector<SelectionPoint>& particles,BrushOptions brush,int angle){
  if(auto edit=freeTileSourceStrokeDocument()){
@@ -1740,7 +1821,7 @@ Document Document::fromClipboardRaster(const SelectionClipboard& source) {
   result.name_=U"粘贴的图像";result.modified_=true;
   return result;
 }
-Document Document::fromImage(int width,int height,std::vector<Pixel> pixels,std::u32string name){if(width<1||height<1||width>32768||height>32768||std::uint64_t(width)*height>64ull*1024*1024||pixels.size()!=std::size_t(width)*height)throw std::invalid_argument("Image exceeds native coordinate or 256 MiB pixel budget");Document d(width,height);d.timeline_.mutableOwnedSurface(d.cel().id)->pixels=std::move(pixels);// legacy imported-palette.ts: sparse rare colors must survive large low-color images.
+Document Document::fromImage(int width,int height,std::vector<Pixel> pixels,std::u32string name){if(!editableImageDimensions(width,height)||pixels.size()!=std::size_t(width)*height)throw std::invalid_argument("Image exceeds native coordinate or 256 MiB pixel budget");Document d(width,height);d.timeline_.mutableOwnedSurface(d.cel().id)->pixels=std::move(pixels);// legacy imported-palette.ts: sparse rare colors must survive large low-color images.
 std::unordered_set<Pixel> exact;for(const auto color:d.pixels())if(color>>24){exact.insert(color);if(exact.size()>4096)break;}
 auto colors=extractImportedPalette({d.pixels()},256,exact.size()<=4096?d.pixels().size():262144);d.palette_.entries.clear();d.palette_.slots.clear();int id=1;for(auto c:colors){{auto text=std::to_string(id);d.palette_.entries.push_back({id,std::u32string(text.begin(),text.end()),c});}d.palette_.slots.push_back(id++);}d.palette_.slots.resize((d.palette_.slots.size()+7)/8*8,EmptyPaletteSlot);d.palette_.nextId=id;d.name_=std::move(name);d.markSaved();return d;}
 bool Document::importSpriteSheet(const SheetImportOptions& options,std::optional<TransformPoint> pivot){
@@ -1795,7 +1876,7 @@ bool Document::cropCanvas(std::optional<TransformPoint> pivot){
 bool Document::resizeCanvas(int width,int height,CanvasAnchor anchor,std::optional<int> offsetX,std::optional<int> offsetY,bool trimOutside,std::optional<TransformPoint> pivot){auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_);
  validateImportedImageDimensions(width,height);
  const auto shift=canvasResizeOffset(width_,height_,width,height,anchor,offsetX,offsetY);if(pivot&&(!std::isfinite(pivot->x)||!std::isfinite(pivot->y)))throw std::invalid_argument("Invalid canvas selection pivot");
- commitFloatingPaste();cancelStroke();cancelLayerOpacity();if(active())throw std::runtime_error("Finish the active edit before resizing the canvas");
+ cancelStroke();cancelLayerOpacity();if(active(false))throw std::runtime_error("Finish the active edit before resizing the canvas");
  if(hasTilemapContent()||hasFreeTileContent()||std::any_of(timeline_.state().layers.begin(),timeline_.state().layers.end(),[](const auto& l){return l.background.has_value();}))return resizeBackgroundCanvas(width,height,shift.x,shift.y,trimOutside,pivot);
  struct Plan{std::string owner;const timeline::Surface* source;CanvasResizeSurfacePlan geometry;};std::vector<Plan> plans;plans.reserve(timeline_.state().cels.size());
  std::size_t used=adjustmentStorageBudget(timeline_,1);auto reserveBytes=[&](std::uint64_t bytes){if(bytes>adjustmentByteLimit-used)throw std::length_error("Canvas resize exceeds working pixel budget");used+=std::size_t(bytes);};
@@ -1829,7 +1910,7 @@ bool Document::resizeCanvas(int width,int height,CanvasAnchor anchor,std::option
  if(edit.maskHistory.afterMasks)timeline_.state_.masks=*edit.maskHistory.afterMasks;
  width_=width;height_=height;setSelectionValue(std::move(selectionAfter));selectionPivotHistory_.pivot=pivot;++selectionPivotHistory_.serial;change_={0,0,width_,height_};publishChange();pushEdit(std::move(edit),U"画布大小");return true;
 }
-bool Document::cropCanvasRegion(PixelRegion region,std::optional<TransformPoint> pivot){return resizeCanvas(region.w,region.h,CanvasAnchor::NorthWest,-region.x,-region.y,true,pivot);}
+bool Document::cropCanvasRegion(PixelRegion region,std::optional<TransformPoint> pivot){commitFloatingPaste();return resizeCanvas(region.w,region.h,CanvasAnchor::NorthWest,-region.x,-region.y,true,pivot);}
 HistoryPanelTimeline Document::historyTimeline()const{HistoryPanelTimeline out;out.position=history_.position();out.revision=historyRevision_;out.entries.reserve(history_.size());for(std::size_t i=0;i<history_.size();++i)out.entries.push_back({i+1,history_.at(i).label});return out;}
 bool Document::setHistoryPosition(std::size_t target){auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_);if(active_)return false;target=std::min(target,history_.size());const auto steps=(history_.position()>target?history_.position()-target:target-history_.position())+16;for(std::size_t i=0;i<steps&&history_.position()!=target;++i){const auto before=history_.position();if(history_.position()>target)undo();else redo();if(history_.position()==before&&((history_.position()>target&&!canUndo())||(history_.position()<target&&!canRedo())))break;}return history_.position()==target;}
 void Document::undo() {auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_);
@@ -1871,8 +1952,36 @@ void Document::setHistoryEntryLimit(std::size_t limit) {
 }
 void Document::reserveHistoryEntries(std::size_t additional){history_.reserve(additional);}
 void Document::pushEdit(Edit edit,std::u32string label) {
+ // Legacy committed document commands synchronize the active text Cel from
+ // its layer preview. Retain that source independently of future preview edits.
+ if(floating_&&layer().kind=="text")for(auto& target:floating_->targets)if(target.resizedTextSource){const auto r=timeline_.resolveSurface(target.celId);if(r.source&&r.source->text&&r.surface){checkFloatingBudget(*floating_,convolutionSurfaceBytes(*r.surface));target.resizedTextSource=*r.surface;}}
+ // User-approved tile history rule (2026-11-23): resource snapshots must not
+ // retain an uncommitted cache preview after that floating edit is canceled.
+ if(floating_&&floating_->tilemap&&!floating_->deferred&&!floating_->tilemapPreview&&!floating_->restoredFromDeselect&&edit.snapshotHistory.beforeTimeline){
+  auto& before=*edit.snapshotHistory.beforeTimeline;
+  for(const auto& target:floating_->targets)if(!target.preview.empty()){
+   const auto owner=target.ownerId.empty()?target.celId:target.ownerId;auto cel=std::find_if(before.cels.begin(),before.cels.end(),[&](const auto& value){return value.id==owner;});if(cel==before.cels.end()||!cel->tilemap||!cel->surface)throw std::logic_error("Missing tile resource history owner");
+   checkFloatingBudget(*floating_,convolutionSurfaceBytes(*cel->surface));cel->surface->pixels=tiles::render(*cel->tilemap,before.tilesets,colorMode_==color_mode::Mode::Grayscale);
+  }
+ }
+ // Legacy after-snapshots retain the live pixel arrays. A cached floating
+ // edit can restore these arrays without another history entry before redo.
+ if(floating_&&!floating_->deferred&&!floating_->restoredFromDeselect){
+  auto shareAfter=[&](const std::string& id,timeline::Surface& surface){const auto live=timeline_.resolveSurface(id);if(live.surface&&live.source&&live.source->id==id&&live.surface->format==surface.format&&live.surface->width==surface.width&&live.surface->height==surface.height&&live.surface->offsetX==surface.offsetX&&live.surface->offsetY==surface.offsetY)surface.pixels.share(live.surface->pixels);};
+  if(edit.snapshotHistory.afterTimeline)for(auto& cel:edit.snapshotHistory.afterTimeline->cels)if(cel.surface)shareAfter(cel.id,*cel.surface);
+  for(auto& cel:edit.contentHistory.afterCels)if(cel.surface)shareAfter(cel.id,*cel.surface);
+  for(auto& surface:edit.contentHistory.surfaceChanges)shareAfter(surface.ownerId,surface.after);
+ }
  if(edit.maskHistory.beforeMasks){auto& masks=timeline_.state_.masks;std::set<std::string> wanted;for(const auto& m:masks){bool owner=m.group?std::any_of(timeline_.state().groups.begin(),timeline_.state().groups.end(),[&](const auto& g){return g.id==m.ownerId;}):timeline_.hasLayer(m.ownerId);if(owner&&timeline_.hasFrame(m.frameId))wanted.insert(m.mask.id);}for(auto& m:masks)if(wanted.count(m.mask.id)&&!m.mask.linkedMaskId.empty()&&!wanted.count(m.mask.linkedMaskId)){const auto* root=timeline::resolvedMask(timeline_.state(),m.ownerId,m.frameId);m.mask.surface=root->surface;m.mask.linkedMaskId.clear();}masks.erase(std::remove_if(masks.begin(),masks.end(),[&](const auto& m){return !wanted.count(m.mask.id);}),masks.end());edit.maskHistory.afterMasks=masks;}
 
+ if(floating_&&!floating_->maskId.empty()&&!floating_->deferred&&!floating_->restoredFromDeselect){
+  auto shareMasks=[&](auto& masks){for(auto& slot:masks)for(const auto& live:timeline_.state().masks)if(slot.mask.id==live.mask.id&&MaskRasterGeometry::capture(live.mask.surface).matches(slot.mask.surface))slot.mask.surface.pixels.share(live.mask.surface.pixels);};
+  if(edit.snapshotHistory.afterTimeline)shareMasks(edit.snapshotHistory.afterTimeline->masks);
+  if(edit.maskHistory.afterMasks){
+   if(edit.maskHistory.beforeMasks)for(auto& before:*edit.maskHistory.beforeMasks)for(auto& after:*edit.maskHistory.afterMasks)if(before.mask.id==after.mask.id&&before.mask.surface.width==after.mask.surface.width&&before.mask.surface.height==after.mask.surface.height&&before.mask.surface.pixels==after.mask.surface.pixels)for(const auto& live:timeline_.state().masks)if(live.mask.id==before.mask.id)before.mask.surface.pixels.share(live.mask.surface.pixels);
+   shareMasks(*edit.maskHistory.afterMasks);
+  }
+ }
  if(edit.beforeAnimationSelection){
   auto sameIds=[](const auto& ids,const auto& records){if(ids.size()!=records.size())return false;for(const auto& id:ids)if(std::none_of(records.begin(),records.end(),[&](const auto& record){return record.id==id;}))return false;return true;};
   if(!edit.frameHistory.beforeFrames.empty()&&!sameIds(edit.frameHistory.beforeFrames,timeline_.state().frames))edit.normalizeAnimationSelection=true;
@@ -1882,7 +1991,7 @@ void Document::pushEdit(Edit edit,std::u32string label) {
   edit.afterAnimationSelection=captureAnimationSelection();
  }
 
-  edit.label=historyLabelOverride_.empty()?std::move(label):historyLabelOverride_;if(edit.label.empty())edit.label=U"修改图层属性";++historyRevision_;
+  edit.label=translateHistoryLabel(historyLabelOverride_.empty()?label:historyLabelOverride_);if(edit.label.empty())edit.label=translateHistoryLabel(U"修改图层属性");++historyRevision_;
   capturePixelAddresses(edit);
   history_.push(std::move(edit),false);++historyPushRevision_;if(history_.latest().documentChanged){if(groupingHistory_)pendingGroupedProjectOperation_=true;else projectInformation_.operation();}if(history_.latest().documentChanged){state_=nextState_++;modified_=true;}++revision_;
   const auto discardedUndo=groupingHistory_?0:history_.enforceLimits();
@@ -2172,7 +2281,8 @@ void Document::annotatePaletteView(PaletteViewSelection before,PaletteViewSelect
 }
 const PaletteEntry* Document::displayPaletteEntry(int id) const {for(const auto& entry:displayPalette().entries)if(entry.id==id)return &entry;return nullptr;}
 bool Document::beginPaletteReplacement(std::optional<Pixel> restorePrimary){
- commitFloatingPaste();cancelStroke();if(std::none_of(palette_.entries.begin(),palette_.entries.end(),[](const auto& entry){return entry.id!=0;}))return false;
+
+ cancelStroke();if(std::none_of(palette_.entries.begin(),palette_.entries.end(),[](const auto& entry){return entry.id!=0;}))return false;
  paletteReplacement_=PaletteReplacementPreview{palette_,palette_,contentRevision_,restorePrimary};return true;
 }
 bool Document::updatePaletteReplacement(Pixel source,Pixel replacement,bool enabled){
@@ -2189,12 +2299,12 @@ bool Document::commitPaletteReplacement(){
  auto before=p.baseline;if(p.restorePrimary)before.primary=*p.restorePrimary;auto after=p.preview;paletteReplacement_.reset();++gradientRevision_;
  if(!changed){palette_=std::move(after);return false;}Edit edit{{},state_,nextState_};edit.paletteHistory.paletteKind=6;edit.paletteHistory.beforePalette=std::move(before);edit.paletteHistory.afterPalette=after;reserveHistoryEntries();palette_=std::move(after);change_={0,0,width_,height_};publishChange();pushEdit(std::move(edit),U"替换颜色板颜色");return true;
 }
-void Document::acceptSaved(std::string projectId,std::shared_ptr<const std::vector<std::uint8_t>> sourceArchive,bool exact) {
+void Document::acceptSaved(std::string projectId,std::shared_ptr<const std::vector<std::uint8_t>> sourceArchive,bool exact,bool installBaseline) {
   if(exact&&active()) throw std::logic_error("Cannot accept a saved uncommitted preview");
   if(projectId.empty() || !sourceArchive || sourceArchive->empty()) throw std::invalid_argument("Missing saved project identity or archive");
   // A successful older write still owns the disk baseline and target identity.
   // Only an exact generation may clear dirty; never replace live edits/history.
-  projectId_=std::move(projectId);sourceArchive_=std::move(sourceArchive);
+  if(installBaseline){projectId_=std::move(projectId);sourceArchive_=std::move(sourceArchive);}
   if(exact)markSaved();else modified_=true;
 }
 void Document::markSaved() {
@@ -2451,7 +2561,7 @@ bool Document::centerActiveContent(bool horizontal,bool vertical){auto selection
 }
 bool Document::fillSelectionOrCanvas(Pixel color){if(!activeMaskId_.empty()){commitFloatingPaste();return fillAttachedMaskSelection(color);}
  if(layer().kind=="free-tile"){commitFloatingPaste();return fillFreeTileSourceSelection(color);}
- const bool indexed=colorMode_==color_mode::Mode::Indexed;const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);color=indexed?colors.packedValue(timeline::RasterFormat::Indexed,colors.colorId(color)):normalizeCanvasPacked(color);const auto commandLayers=selectedLayerIdsWithGroups();
+ const bool indexed=colorMode_==color_mode::Mode::Indexed;const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);const Pixel inputColor=color;auto fillValue=[&](timeline::RasterFormat format){return format==timeline::RasterFormat::Indexed?colors.packedValue(format,colors.colorId(inputColor)):normalizeCanvasPacked(inputColor);};color=fillValue(indexed?timeline::RasterFormat::Indexed:timeline::RasterFormat::Rgba);const auto commandLayers=selectedLayerIdsWithGroups();
  commitFloatingPaste();cancelStroke();
  // Legacy single-target fillForeground edits the active display raster, then
  // syncActiveAnimationLayer creates its missing Cel. Frame proxies skip absences.
@@ -2494,6 +2604,7 @@ bool Document::fillSelectionOrCanvas(Pixel color){if(!activeMaskId_.empty()){com
  std::vector<std::pair<std::string,timeline::Surface>> indexedFillExpansions;
  for(const auto* target:targets){
   const auto resolved=timeline_.resolveSurface(target->id);if(!resolved.source || !resolved.surface || !sources.insert(timeline_.linkedStorageKey(resolved.source->id)).second)continue;
+  const bool indexed=resolved.surface->format==timeline::RasterFormat::Indexed;const Pixel color=fillValue(resolved.surface->format);
   if(!raster::fullCanvas(*resolved.surface,width_,height_)){
    const auto& source=*resolved.surface;raster::validate(source);if(!sparseStaging)sparseStaging=adjustmentStorageBudget(timeline_,1);floatingAddBytes(*sparseStaging,convolutionSurfaceBytes(source));
    const bool covered=bounds->x>=source.offsetX&&bounds->y>=source.offsetY&&std::int64_t(bounds->x)+bounds->width<=std::int64_t(source.offsetX)+source.width&&std::int64_t(bounds->y)+bounds->height<=std::int64_t(source.offsetY)+source.height;
@@ -2668,14 +2779,19 @@ template<class Floating> std::size_t floatingStorageBudget(const timeline::Timel
  auto clipboard=[&](const SelectionClipboard& c){const auto count=floatingArea(c.width,c.height);if(c.pixels.size()!=count||c.mask.size()!=count)throw std::invalid_argument("Invalid floating payload");floatingAddBytes(used,std::uint64_t(count)*5);};
  if(f.source.width>0&&f.source.height>0&&!f.source.pixels.empty())clipboard(f.source);
  if(f.beforeSelection)floatingAddBytes(used,f.beforeSelection->mask.size());if(selection)floatingAddBytes(used,selection->mask.size());
- for(const auto& target:f.targets){clipboard(target.source);if(target.originalSource)clipboard(*target.originalSource);if(target.baseline){raster::validate(*target.baseline);floatingAddBytes(used,convolutionSurfaceBytes(*target.baseline));}floatingAddBytes(used,std::uint64_t(target.preview.size())*128);if(target.symmetryRotation)floatingAddBytes(used,target.symmetryRotation->bytes());if(target.rotSprite)floatingAddBytes(used,std::uint64_t(target.source.pixels.size())*5+12*1024*1024);}
+ for(const auto& target:f.targets){clipboard(target.source);if(target.originalSource)clipboard(*target.originalSource);if(target.baseline){raster::validate(*target.baseline);floatingAddBytes(used,convolutionSurfaceBytes(*target.baseline));}if(target.resizedTextSource){raster::validate(*target.resizedTextSource);floatingAddBytes(used,convolutionSurfaceBytes(*target.resizedTextSource));}floatingAddBytes(used,std::uint64_t(target.preview.size())*128);if(target.symmetryRotation)floatingAddBytes(used,target.symmetryRotation->bytes());if(target.rotSprite)floatingAddBytes(used,std::uint64_t(target.source.pixels.size())*5+12*1024*1024);}
  if(f.beforeCelTimeline)for(const auto& cel:f.beforeCelTimeline->cels)if(cel.surface){raster::validate(*cel.surface);floatingAddBytes(used,convolutionSurfaceBytes(*cel.surface));}
  if(f.beforeMasks)for(const auto& m:*f.beforeMasks)floatingAddBytes(used,convolutionSurfaceBytes(m.mask.surface));
  floatingAddBytes(used,f.transientBytes);return used;
 }
 }
 std::vector<Pixel> Document::floatingOverlayRegion(PixelRegion region,bool rawHybrid)const{
- if(!floatingDeferred())return {};const auto& f=*floating_;const auto& target=f.targets.front();const auto r=timeline_.resolveSurface(target.celId);if(!target.celId.empty()&&(!r.surface||!r.source||(!target.ownerId.empty()&&r.source->id!=target.ownerId)))throw std::logic_error("Floating overlay owner changed");
+ if(!floatingDeferred())return {};const auto& f=*floating_;
+ // Legacy's deferred selection compositor resolves document layers only; a
+ // mask paste retains the source display. The legacy commit lookup also
+ // excludes mask IDs, so a deferred mask without a preview edit is selection-only.
+ if(!f.maskId.empty()){std::vector<Pixel> result(floatingArea(region.w,region.h));const auto* surface=activeSurfaceIfPresent();const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);if(surface)for(int y=0;y<region.h;++y)for(int x=0;x<region.w;++x)result[std::size_t(y)*region.w+x]=colors.rgba(surface->format,raster::readWorld(*surface,region.x+x,region.y+y));return result;}
+ const auto& target=f.targets.front();const auto r=timeline_.resolveSurface(target.celId);if(!target.celId.empty()&&(!r.surface||!r.source||(!target.ownerId.empty()&&r.source->id!=target.ownerId)))throw std::logic_error("Floating overlay owner changed");
  const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);
  const auto format=target.baseline?target.baseline->format:r.surface->format;
  auto normalize=[&](Pixel value){return colors.packedValue(format,value);};
@@ -2755,7 +2871,7 @@ std::optional<SelectionMask> Document::floatingSelectionMask(const FloatingPaste
 }
 void Document::transformSparseFloatingPaste(const SelectionTransform& transform,bool rotSprite){
  auto& f=*floating_;const auto bounds=checkedFloatingBounds(transform);const bool translation=floatingTranslation(transform,f.source);
- struct Stage{std::size_t index;std::string owner;const timeline::Surface* before;timeline::Surface* live=nullptr;ConvolutionSurfacePlan plan;std::optional<timeline::Surface> baseline;timeline::Surface candidate;std::unordered_map<std::size_t,Delta> changes;std::shared_ptr<SelectionRotSpriteSource> sampler;};
+ struct Stage{std::size_t index;std::string owner;const timeline::Surface* before;timeline::Surface* live=nullptr;ConvolutionSurfacePlan plan;std::optional<timeline::Surface> baseline,textSource;timeline::Surface candidate;std::unordered_map<std::size_t,Delta> changes;std::shared_ptr<SelectionRotSpriteSource> sampler;};
  std::vector<Stage> stages;stages.reserve(f.targets.size());std::size_t extra=0,workspace=0;
  const auto destination=(floatingSymmetryTranslation(f,transform)||floatingSymmetryScale(f,transform)||floatingSymmetryRotation(f,transform))?std::size_t(width_)*height_:floatingDestinationArea(bounds,width_,height_);
  if(!translation){floatingAddBytes(extra,std::uint64_t(floatingArea(bounds.width,bounds.height))*192);floatingAddBytes(extra,std::uint64_t(f.source.pixels.size())*5);}
@@ -2770,7 +2886,7 @@ void Document::transformSparseFloatingPaste(const SelectionTransform& transform,
   stages.push_back({i,r.source->id,before,nullptr,std::move(plan)});
  }
  if(floatingSymmetryRotation(f,transform))floatingAddBytes(extra,std::uint64_t(std::min(floatingArea(bounds.width,bounds.height),floatingArea(width_,height_)))*(192+symmetryMatrices(f.symmetryAxes).size()*sizeof(SymmetryRotationWrite)*2));floatingAddBytes(extra,workspace);checkFloatingBudget(f,extra);auto selection=floatingSelectionMask(f,transform);
- for(auto& stage:stages){auto& target=f.targets[stage.index];if(!target.baseline)stage.baseline=*stage.before;auto expanded=raster::expanded(*stage.before,{0,0,width_,height_});stage.candidate=expanded?std::move(*expanded):*stage.before;auto& storage=stage.candidate;
+ for(auto& stage:stages){auto& target=f.targets[stage.index];if(!target.baseline){stage.baseline=*stage.before;const auto* owner=timeline_.findCelById(stage.owner);if(owner&&owner->text){checkFloatingBudget(f,convolutionSurfaceBytes(*stage.before));stage.textSource=*stage.before;}}auto expanded=raster::expanded(*stage.before,{0,0,width_,height_});stage.candidate=expanded?std::move(*expanded):*stage.before;auto& storage=stage.candidate;
   const auto applyTarget=[&](FloatingTarget& target,bool primary){const auto primarySampler=stage.sampler;
   const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);const auto format=storage.format;
   auto over=[&](Pixel destination,Pixel value){return raster::selectionOver(format,destination,value,colors);};
@@ -2792,19 +2908,25 @@ void Document::transformSparseFloatingPaste(const SelectionTransform& transform,
   for(auto it=stage.changes.begin();it!=stage.changes.end();)if(it->second.before==it->second.after)it=stage.changes.erase(it);else ++it;
  }
  for(auto& stage:stages){stage.live=timeline_.mutableOwnedSurface(stage.owner);if(!stage.live)throw std::logic_error("Missing floating install owner");}
- for(auto& stage:stages){auto& target=f.targets[stage.index];std::swap(*stage.live,stage.candidate);target.ownerId.swap(stage.owner);if(stage.baseline)target.baseline=std::move(stage.baseline);target.preview.swap(stage.changes);if(!translation)target.rotSprite=std::move(stage.sampler);}
+ for(auto& stage:stages){auto& target=f.targets[stage.index];std::swap(*stage.live,stage.candidate);target.ownerId.swap(stage.owner);if(stage.baseline)target.baseline=std::move(stage.baseline);if(stage.textSource)target.resizedTextSource=std::move(stage.textSource);target.preview.swap(stage.changes);target.previewWidth=stage.live->width;if(!translation)target.rotSprite=std::move(stage.sampler);}
  f.restoredFromDeselect=false;f.sparse=true;f.rotSprite=rotSprite;f.transform=transform;f.x=int(std::floor(transform.x));f.y=int(std::floor(transform.y));setSelectionValue(std::move(selection));change_={0,0,width_,height_};publishChange();
 }
 
 // Legacy workspace-commands-clipboard.ts / selection-move.ts: mask is an
 // independent raster target. No synthetic Cel is used to write mask pixels.
+namespace {
+template<class Floating> bool wholeMaskFloating(const Floating& f,repeat::Mode mode){
+ if(f.targets.empty()||!f.targets.front().baseline)return false;const auto& b=*f.targets.front().baseline;
+ return mode==repeat::Mode::Off&&floatingTranslation(f.transform,f.source)&&!f.clipboard&&!f.copy&&f.beforeSelection&&f.beforeSelection->mask.empty()&&f.sourceX<=b.offsetX&&f.sourceY<=b.offsetY&&std::int64_t(f.sourceX)+f.source.width>=std::int64_t(b.offsetX)+b.width&&std::int64_t(f.sourceY)+f.source.height>=std::int64_t(b.offsetY)+b.height;
+}
+}
 bool Document::beginMaskFloating(const SelectionClipboard& input,int x,int y,bool clipboard,bool copy){
  commitFloatingPaste();cancelStroke();cancelGradient();
  if(!maskBrushAvailable()||input.width<1||input.height<1||std::uint64_t(input.width)*input.height!=input.pixels.size()||(!input.mask.empty()&&input.mask.size()!=input.pixels.size()))return false;
  FloatingPaste f;f.maskId=activeMaskId_;f.beforeMasks=timeline_.state().masks;f.beforeSelection=selection_;f.layerId=activeLayerId_;f.frameId=activeFrameId_;f.clipboard=clipboard;f.copy=copy;
  f.source=input;if(f.source.mask.empty())f.source.mask.assign(f.source.pixels.size(),1);if(std::none_of(f.source.mask.begin(),f.source.mask.end(),[](auto n){return n==1;}))return false;
  if(clipboard)for(auto& pixel:f.source.pixels)pixel=relativeLuminancePixel(pixel);
- f.x=f.sourceX=x;f.y=f.sourceY=y;f.transform={double(x),double(y),double(input.width),double(input.height)};
+ f.x=f.sourceX=x;f.y=f.sourceY=y;f.transform={double(x),double(y),double(input.width),double(input.height)};f.deferred=clipboard&&std::uint64_t(input.width)*input.height>256*256;
  FloatingTarget target;target.source=f.source;target.ownerId=f.maskId;target.baseline=mutableActiveMask()->surface;f.targets.push_back(std::move(target));checkFloatingBudget(f,0);
  floating_=std::move(f);try{moveFloatingPaste(x,y);}catch(...){cancelMaskFloating();throw;}return true;
 }
@@ -2820,6 +2942,7 @@ bool Document::beginMaskSelectionMove(bool copy,bool allFrameLayers,int dx,int d
 }
 void Document::transformMaskFloating(const SelectionTransform& transform,bool rotSprite){
  auto& f=*floating_;if(f.maskId!=activeMaskId_||!maskBrushAvailable()||!f.beforeMasks||f.targets.size()!=1)throw std::logic_error("Mask floating target changed");auto& target=f.targets.front();if(!target.baseline)throw std::logic_error("Missing mask floating baseline");
+ if(f.deferred){(void)checkedFloatingBounds(transform);auto selected=floatingSelectionMask(f,transform);target.preview.clear();f.transform=transform;f.rotSprite=rotSprite;f.x=int(std::floor(transform.x));f.y=int(std::floor(transform.y));setSelectionValue(std::move(selected));noteFloatingOverlayChange(f,transform,transform);change_={0,0,width_,height_};publishChange();return;}
  const auto bounds=checkedFloatingBounds(transform);const bool translation=floatingTranslation(transform,target.source);std::size_t extra=std::uint64_t(width_)*height_*32;
  if(!translation)floatingAddBytes(extra,std::uint64_t(floatingArea(bounds.width,bounds.height))*192);if(rotSprite&&!target.rotSprite)floatingAddBytes(extra,std::uint64_t(target.source.pixels.size())*5+12*1024*1024);checkFloatingBudget(f,extra);
  const auto& baseline=*target.baseline;const auto& original=target.originalSource?*target.originalSource:target.source;auto next=baseline;auto sampler=target.rotSprite;
@@ -2833,16 +2956,18 @@ void Document::transformMaskFloating(const SelectionTransform& transform,bool ro
   else{if(rotSprite&&!sampler)sampler=std::make_shared<SelectionRotSpriteSource>(target.source);const auto cells=rotSprite?rotSpriteSelectionCells(target.source,transform,width_,height_,*sampler):fastSelectionTransformCells(target.source,transform,width_,height_);for(const auto cell:cells)if(cell.value>>24)write(cell.x,cell.y,cell.value);}
  }
  const bool changed=next.offsetX!=baseline.offsetX||next.offsetY!=baseline.offsetY||next.width!=baseline.width||next.height!=baseline.height||next.pixels!=baseline.pixels;
- std::unordered_map<std::size_t,Delta> deltas;if(changed)deltas.emplace(0,Delta{0,0,1});auto selected=floatingSelectionMask(f,transform);if(!changed)next=baseline;
+ std::unordered_map<std::size_t,Delta> deltas;if(!whole)for(std::size_t i=0;i<next.pixels.size();++i){const auto before=raster::readWorld(baseline,next.offsetX+int(i%next.width),next.offsetY+int(i/next.width));if(before!=next.pixels[i])deltas.emplace(i,Delta{i,before,next.pixels[i]});}auto selected=floatingSelectionMask(f,transform);if(!changed)next=baseline;
  mutableActiveMask()->surface=std::move(next);target.preview=std::move(deltas);target.rotSprite=std::move(sampler);f.transform=transform;f.rotSprite=rotSprite;f.x=int(std::floor(transform.x));f.y=int(std::floor(transform.y));f.restoredFromDeselect=false;setSelectionValue(std::move(selected));change_={0,0,width_,height_};publishChange();
 }
 bool Document::commitMaskFloating(){
  auto& f=*floating_;if(f.maskId!=activeMaskId_||!f.beforeMasks)throw std::logic_error("Mask floating target changed before commit");
- const bool changed=!f.targets.front().preview.empty(),selected=!selectionEqual(f.beforeSelection,selection_);Edit edit{{},state_,changed?nextState_:state_};edit.documentChanged=changed;edit.pixelSelectionHistory.pixelSelectionEdit=true;edit.pixelSelectionHistory.beforePixelsSelection=f.beforeSelection;edit.pixelSelectionHistory.afterPixelsSelection=selection_;
- if(changed){edit.maskHistory.beforeMasks=*f.beforeMasks;edit.maskHistory.afterMasks=timeline_.state().masks;}checkFloatingBudget(f,0);reserveHistoryEntries();floating_.reset();if(changed||selected)pushEdit(std::move(edit),U"变换选区内容");return changed;
+ const bool whole=wholeMaskFloating(f,floatingRepeat_);const auto& baseline=*f.targets.front().baseline;
+ const bool changed=!f.targets.front().preview.empty()||(whole&&(f.x!=f.sourceX||f.y!=f.sourceY)),selected=!selectionEqual(f.beforeSelection,selection_);Edit edit{{},state_,changed?nextState_:state_};edit.documentChanged=changed;edit.pixelSelectionHistory.pixelSelectionEdit=true;edit.pixelSelectionHistory.beforePixelsSelection=f.beforeSelection;edit.pixelSelectionHistory.afterPixelsSelection=selection_;
+ if(changed&&whole){edit.maskHistory.beforeMasks=timeline_.state().masks;for(auto& slot:*edit.maskHistory.beforeMasks)if(slot.mask.id==f.maskId){slot.mask.surface.offsetX=baseline.offsetX;slot.mask.surface.offsetY=baseline.offsetY;}edit.maskHistory.afterMasks=timeline_.state().masks;checkFloatingBudget(f,0);reserveHistoryEntries();floating_.reset();pushEdit(std::move(edit),U"变换选区内容");return true;}
+ if(changed){const auto& surface=mutableActiveMask()->surface;const auto geometry=MaskRasterGeometry::capture(surface);auto history=std::make_shared<MaskRasterHistory>(MaskRasterHistory{f.maskId,geometry,geometry,width_,{}});for(const auto& entry:f.targets.front().preview){auto delta=entry.second;const auto x=surface.offsetX+int(delta.index%surface.width),y=surface.offsetY+int(delta.index/surface.width);if(x>=0&&x<width_&&y>=0&&y<height_){delta.index=std::size_t(y)*width_+x;history->pixels.push_back(delta);}}Edit pixels{{},state_,nextState_};pixels.terminalHistory=MaskRasterReplay{std::move(history)};edit.children.push_back(std::move(pixels));}checkFloatingBudget(f,0);reserveHistoryEntries();floating_.reset();if(changed||selected)pushEdit(std::move(edit),U"变换选区内容");return changed;
 }
 void Document::cancelMaskFloating(){
- if(!floating_)return;auto& f=*floating_;if(f.beforeMasks)timeline_.state_.masks=std::move(*f.beforeMasks);setSelectionValue(std::move(f.beforeSelection));floating_.reset();change_={0,0,width_,height_};publishChange();
+ if(!floating_)return;auto& f=*floating_;if(auto* mask=mutableActiveMask()){if(!f.deferred&&wholeMaskFloating(f,floatingRepeat_)){mask->surface.offsetX=f.targets.front().baseline->offsetX;mask->surface.offsetY=f.targets.front().baseline->offsetY;}for(const auto& entry:f.targets.front().preview){const auto& delta=entry.second;if(delta.index<mask->surface.pixels.size())mask->surface.pixels[delta.index]=delta.before;}}setSelectionValue(std::move(f.beforeSelection));floating_.reset();change_={0,0,width_,height_};publishChange();
 }
 bool Document::transformMaskImmediate(bool flip,bool horizontal,int angle){
  if(!flip&&angle!=90&&angle!=-90&&angle!=180)return false;commitFloatingPaste();cancelStroke();cancelGradient();if(!maskBrushAvailable())return false;
@@ -2860,6 +2985,8 @@ bool Document::beginFloatingPaste(const SelectionClipboard& clipboard,int x,int 
  // legacy clipboard permits ordinary raster targets in a mixed document.
  if((hasTilemapContent()||hasFreeTileContent())&&(!layer().kind.empty()||hasSelectedGroups()||layerEffectivelyLocked(layer())))return false;
  commitFloatingPaste();cancelStroke();
+ // workspace-commands-clipboard rejects selection pixels on editable text.
+ if(layer().kind=="text")return false;
  if(layerEffectivelyLocked(layer()) || clipboard.width<1 || clipboard.height<1 || std::uint64_t(clipboard.width)*clipboard.height!=clipboard.pixels.size() || (!clipboard.mask.empty() && clipboard.mask.size()!=clipboard.pixels.size()))return false;
  if(!clipboard.mask.empty() && std::none_of(clipboard.mask.begin(),clipboard.mask.end(),[](auto value){return value!=0;}))return false;
  FloatingPaste f;f.source=clipboard;if(f.source.mask.empty())f.source.mask.assign(f.source.pixels.size(),1);
@@ -2910,7 +3037,10 @@ bool Document::linkedCreateFloatingSupported(const FloatingPaste& f)const{
 bool Document::linkedEditFloatingSupported(const FloatingPaste& f)const{
  // The gesture freezes its canonical owner and anchor; all resource references must remain admissible.
  if(!f.linkedEdit||!f.tilemap||f.tilemapMode!=tiles::Mode::Edit||tileSelection_.mode!=tiles::Mode::Edit||f.clipboard||f.layerId!=layer().id||f.frameId!=frame().id||f.targets.size()!=1||f.targets.front().celId!=cel().id||!f.tilemapEditCell||!tilemapCellOwnerSupported(cel().id,true,true)||!tilemapPixelReferenceOwnersSupported(layer().tilemapTilesetId))return false;
- const auto r=timeline_.resolveSurface(cel().id);return !f.targets.front().ownerId.empty()&&r.source&&r.source->id==f.targets.front().ownerId&&*f.tilemapEditCell<r.source->tilemap->cells.size()&&bool(r.source->tilemap->cells[*f.tilemapEditCell]);
+ // The cell was occupied when this gesture captured its Edit anchor. A canvas
+ // resize may replace that slot with a blank cell; settlement must still reach
+ // the existing conversion/no-op and selection-history path for this owner.
+ const auto r=timeline_.resolveSurface(cel().id);return !f.targets.front().ownerId.empty()&&r.source&&r.source->id==f.targets.front().ownerId&&*f.tilemapEditCell<r.source->tilemap->cells.size();
 }
 bool Document::linkedHybridFloatingSupported(const FloatingPaste& f)const{
  if(!f.linkedHybrid||!f.tilemap||f.tilemapMode!=tiles::Mode::Hybrid||tileSelection_.mode!=tiles::Mode::Hybrid||f.clipboard||f.layerId!=layer().id||f.frameId!=frame().id||f.targets.size()!=1||f.targets.front().celId!=cel().id||!tilemapCellOwnerSupported(cel().id,true,true)||!tilemapPixelReferenceOwnersSupported(layer().tilemapTilesetId))return false;
@@ -3100,7 +3230,7 @@ void Document::transformFloatingPaste(const SelectionTransform& transform,bool r
    if(f.tilemapMode==tiles::Mode::Hybrid&&f.beforeSelection&&f.beforeSelection->mask.empty()&&translation&&!f.targets.front().originalSource){const auto r=timeline_.resolveSurface(g.celId);const auto& map=*r.source->tilemap;const auto& sel=*f.beforeSelection;const auto ox=r.surface->offsetX,oy=r.surface->offsetY;if((std::int64_t(sel.x)-ox)%map.tileWidth==0&&(std::int64_t(sel.y)-oy)%map.tileHeight==0&&sel.width%map.tileWidth==0&&sel.height%map.tileHeight==0&&(std::int64_t(transform.x)-ox)%map.tileWidth==0&&(std::int64_t(transform.y)-oy)%map.tileHeight==0){auto state=timeline_.state();auto& owner=state.cels[timeline_.cels_.at(r.source->id)];auto moved=map;const auto dc=(std::int64_t(transform.x)-sel.x)/map.tileWidth,dr=(std::int64_t(transform.y)-sel.y)/map.tileHeight;auto inside=[&](std::size_t i){const auto x=std::int64_t(ox)+int(i%map.columns)*map.tileWidth,y=std::int64_t(oy)+int(i/map.columns)*map.tileHeight;return x>=sel.x&&y>=sel.y&&x<std::int64_t(sel.x)+sel.width&&y<std::int64_t(sel.y)+sel.height;};if(!f.copy)for(std::size_t i=0;i<map.cells.size();++i)if(inside(i))moved.cells[i].reset();for(std::size_t i=0;i<map.cells.size();++i)if(inside(i)){const auto x=std::int64_t(i%map.columns)+dc,y=std::int64_t(i/map.columns)+dr;if(x>=0&&y>=0&&x<map.columns&&y<map.rows)moved.cells[std::size_t(y)*map.columns+std::size_t(x)]=map.cells[i];}owner.tilemap=std::move(moved);owner.surface->pixels=tiles::render(*owner.tilemap,state.tilesets,colorMode_==color_mode::Mode::Grayscale);g.tilemapDisplay=timeline::Timeline(std::move(state));}}
   }catch(...){g.preview.swap(next);throw;}
  }
- change_={};for(auto& stage:stages){auto& target=f.targets[stage.target];if(!f.tilemapPreview){auto& storage=stage.live->pixels;for(const auto& item:target.preview){const auto& d=item.second;if(storage[d.index]!=d.before){storage[d.index]=d.before;change_.include(int(d.index%width_),int(d.index/width_));}}for(const auto& item:stage.preview){const auto& d=item.second;storage[d.index]=d.after;change_.include(int(d.index%width_),int(d.index/width_));}}target.preview.swap(stage.preview);target.ownerId.swap(stage.owner);if(!translation)target.rotSprite=std::move(stage.sampler);}
+ change_={};for(auto& stage:stages){auto& target=f.targets[stage.target];if(!f.tilemapPreview){auto& storage=stage.live->pixels;for(const auto& item:target.preview){const auto& d=item.second;if(storage[d.index]!=d.before){storage[d.index]=d.before;change_.include(int(d.index%width_),int(d.index/width_));}}for(const auto& item:stage.preview){const auto& d=item.second;storage[d.index]=d.after;change_.include(int(d.index%width_),int(d.index/width_));}}target.preview.swap(stage.preview);target.previewWidth=stage.live?stage.live->width:0;target.ownerId.swap(stage.owner);if(!translation)target.rotSprite=std::move(stage.sampler);}
  f.restoredFromDeselect=false;f.rotSprite=rotSprite;f.transform=transform;f.x=int(std::floor(transform.x));f.y=int(std::floor(transform.y));setSelectionValue(std::move(selection));if(f.tilemapPreview){change_={0,0,width_,height_};++gradientRevision_;}publishChange();
 }
 bool Document::commitDeferredFloatingPaste(){
@@ -3219,12 +3349,18 @@ bool Document::commitTilemapFloating(){
  if(sharedPreview){change_={0,0,width_,height_};publishChange();}return changed;
 }
 bool Document::commitFloatingPaste(){auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_,bool(floating_));
- const bool hadFloating=bool(floating_);const bool changed=commitFloatingPasteImpl();
+ // Legacy commitFloatingPaste returns before constructing an edit when no
+ // pending paste exists. Keep that guard outside the heavy native edit frame.
+ const bool hadFloating=bool(floating_);if(!hadFloating)return false;const bool changed=commitFloatingPasteImpl();
  if(hadFloating&&!floating_)animationChangeBinding_.publish(*this,{AnimationChange::Kind::FloatingSettled});
  return changed;
 }
 bool Document::commitFloatingPasteImpl(){
- if(!floating_)return false;if(!floating_->freeTile&&!floating_->tilemap&&floatingRepeat_!=repeat::Mode::Off&&floatingTranslation(floating_->transform,floating_->source))setSelectionValue(repeat::wrapSelection(selection_,width_,height_,floatingRepeat_));if(floating_->freeTile)return commitFreeTileSelectionMove();if(floating_->tilemap)return commitTilemapFloating();if(floating_->restoredFromDeselect){floating_.reset();return false;}if(!floating_->maskId.empty())return commitMaskFloating();if(floating_->deferred)return commitDeferredFloatingPaste();if(floating_->sparse&&!floating_->beforeCelTimeline)return commitSparseFloatingPaste();auto& f=*floating_;
+ if(!floating_)return false;
+ // Legacy commits pending.target, independently of document commands that
+ // changed the current pixel selection while this floating edit stayed open.
+ if(!floating_->restoredFromDeselect&&!floating_->freeTile)setSelectionValue(floatingSelectionMask(*floating_,floating_->transform));
+if(!floating_->freeTile&&!floating_->tilemap&&floatingRepeat_!=repeat::Mode::Off&&floatingTranslation(floating_->transform,floating_->source))setSelectionValue(repeat::wrapSelection(selection_,width_,height_,floatingRepeat_));if(floating_->freeTile)return commitFreeTileSelectionMove();if(floating_->tilemap)return commitTilemapFloating();if(floating_->restoredFromDeselect){floating_.reset();return false;}if(!floating_->maskId.empty())return commitMaskFloating();if(layer().kind=="text"&&floating_->targets.size()==1){const auto text=timeline_.resolveSurface(floating_->targets.front().celId);if(text.source&&text.source->text)return commitTextFloating();}if(floating_->deferred)return commitDeferredFloatingPaste();if(floating_->sparse&&!floating_->beforeCelTimeline)return commitSparseFloatingPaste();auto& f=*floating_;
  for(const auto& target:f.targets)if(!target.ownerId.empty()){const auto r=timeline_.resolveSurface(target.celId);if(r.issue!=timeline::LinkIssue::None||!r.source||r.source->id!=target.ownerId)throw std::logic_error("Floating commit owner changed");}
  std::size_t extra=0;if(f.beforeSelection)floatingAddBytes(extra,f.beforeSelection->mask.size());if(selection_)floatingAddBytes(extra,selection_->mask.size());
  if(f.beforeCelTimeline)floatingAddBytes(extra,adjustmentStorageBudget(timeline_,1));else for(const auto& target:f.targets)floatingAddBytes(extra,std::uint64_t(target.preview.size())*sizeof(Delta));checkFloatingBudget(f,extra);
@@ -3235,10 +3371,17 @@ bool Document::commitFloatingPasteImpl(){
   const bool pixelsChanged=std::any_of(f.targets.begin(),f.targets.end(),[](const auto& target){return std::any_of(target.preview.begin(),target.preview.end(),[](const auto& entry){return entry.second.before!=entry.second.after;});});
   if(!pixelsChanged){const bool selectionChanged=!selectionEqual(f.beforeSelection,selection_);e.documentChanged=false;e.afterState=state_;floating_.reset();if(selectionChanged)pushEdit(std::move(e),U"变换选区内容");return false;}
  }
- if(f.beforeCelTimeline){e.snapshotHistory.afterTimeline=timeline_.state();e.beforeTimelineSelection=e.afterTimelineSelection=f.beforeTimelineSelection;e.beforeSelection=e.afterSelection=f.beforeSelectedFrames;reserveHistoryEntries();e.snapshotHistory.beforeTimeline=std::move(f.beforeCelTimeline);floating_.reset();pushEdit(std::move(e),U"变换选区内容");return true;}
+ if(f.beforeCelTimeline){
+  Edit structure{{},state_,nextState_};structure.beforeActive=structure.afterActive=f.layerId;structure.beforeFrame=structure.afterFrame=f.frameId;
+  std::set<std::string> previous;for(const auto& frame:f.beforeCelTimeline->frames){previous.insert(frame.id);structure.frameHistory.beforeFrames.push_back(frame.id);}for(const auto& frame:timeline_.state().frames){structure.frameHistory.afterFrames.push_back(frame.id);if(!previous.count(frame.id))structure.frameHistory.detachedFrames.push_back(frame);}
+  if(!structure.frameHistory.detachedFrames.empty()){
+   for(const auto& cel:timeline_.state().cels)if(!previous.count(cel.frameId)){auto blank=cel;blank.linkedCelId.reset();blank.runtimeSharedCelId.reset();if(blank.surface){auto& surface=*blank.surface;const auto& layer=timeline_.state().layers[timeline_.layerIndex(cel.layerId)];if(layer.kind.empty()){surface.width=surface.height=1;surface.offsetX=surface.offsetY=0;surface.storageOriginX.reset();surface.storageOriginY.reset();}surface.pixels.assign(std::size_t(surface.width)*surface.height,0);}if(blank.tilemap)std::fill(blank.tilemap->cells.begin(),blank.tilemap->cells.end(),std::nullopt);if(blank.freeTiles)blank.freeTiles=free_tiles::CelData{};structure.contentHistory.detachedCels.push_back(std::move(blank));}
+   e.children.push_back(std::move(structure));
+  }
+ }
  for(const auto& target:f.targets){Edit child{{},state_,nextState_};child.contentHistory.targetCelId=target.celId;for(const auto& item:target.preview){const auto& delta=item.second;if(delta.before!=delta.after)child.pixels.push_back(delta);}if(!child.pixels.empty()){const auto* after=timeline_.resolveSurface(target.celId).surface;if(after&&after->format==timeline::RasterFormat::Indexed)indexedSelectionDenseHistory(child,*after);e.children.push_back(std::move(child));}}
  const bool pixelsChanged=!e.children.empty(),selectionChanged=!selectionEqual(f.beforeSelection,selection_);if(!pixelsChanged){e.documentChanged=false;e.afterState=state_;}
- if(e.children.size()==1){e.contentHistory=std::move(e.children.front().contentHistory);e.pixels=std::move(e.children.front().pixels);e.children.clear();}
+ if(e.children.size()==1&&e.children.front().frameHistory.detachedFrames.empty()){e.contentHistory=std::move(e.children.front().contentHistory);e.pixels=std::move(e.children.front().pixels);e.children.clear();}
  capturePixelAddresses(e);reserveHistoryEntries();floating_.reset();if(pixelsChanged||selectionChanged)pushEdit(std::move(e),U"变换选区内容");return pixelsChanged;
 }
 void Document::cancelFloatingPaste(){auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_,bool(floating_));
@@ -3246,9 +3389,27 @@ void Document::cancelFloatingPaste(){auto selectionOperation=animationChangeBind
  if(hadFloating&&!floating_)animationChangeBinding_.publish(*this,{AnimationChange::Kind::FloatingSettled});
 }
 void Document::cancelFloatingPasteImpl(){
- if(!floating_)return;if(floating_->restoredFromDeselect){floating_.reset();return;}auto& f=*floating_;if(!f.maskId.empty()){cancelMaskFloating();return;}if(f.deferred){noteFloatingOverlayChange(f,f.transform,f.transform);setSelectionValue(std::move(f.beforeSelection));floating_.reset();return;}
- if(f.beforeCelTimeline){std::size_t extra=0;for(const auto& cel:f.beforeCelTimeline->cels)if(cel.surface)floatingAddBytes(extra,convolutionSurfaceBytes(*cel.surface));checkFloatingBudget(f,extra);timeline::Timeline restored(*f.beforeCelTimeline);timeline_=std::move(restored);timelineSelection_=std::move(f.beforeTimelineSelection);selectedFrames_=std::move(f.beforeSelectedFrames);activeLayerId_=std::move(f.layerId);activeFrameId_=std::move(f.frameId);setSelectionValue(std::move(f.beforeSelection));floating_.reset();change_={0,0,width_,height_};publishChange();return;}
+ if(!floating_)return;if(floating_->restoredFromDeselect){floating_.reset();return;}auto& f=*floating_;if(!f.maskId.empty()){cancelMaskFloating();return;}if(layer().kind=="text"&&f.targets.size()==1){const auto text=timeline_.resolveSurface(f.targets.front().celId);if(text.source&&text.source->text){cancelTextFloating();return;}}if(f.deferred){noteFloatingOverlayChange(f,f.transform,f.transform);setSelectionValue(std::move(f.beforeSelection));floating_.reset();return;}
+ if(f.beforeCelTimeline){
+  if(f.freeTile){cancelFreeTileSelectionMove();return;}
+  std::set<std::string> previous;for(const auto& frame:f.beforeCelTimeline->frames)previous.insert(frame.id);
+  for(const auto& target:f.targets){const auto r=timeline_.resolveSurface(target.celId);if(!r.source||!r.surface||(!target.ownerId.empty()&&r.source->id!=target.ownerId))throw std::logic_error("Cel floating cancel owner changed");}
+  for(const auto& target:f.targets){const auto r=timeline_.resolveSurface(target.celId);auto* live=timeline_.mutableOwnedSurface(r.source->id);for(const auto& entry:target.preview){const auto& delta=entry.second;if(delta.index<live->pixels.size())live->pixels[delta.index]=delta.before;}}
+  auto& state=timeline_.state_;state.frames.erase(std::remove_if(state.frames.begin(),state.frames.end(),[&](const auto& frame){return !previous.count(frame.id);}),state.frames.end());state.cels.erase(std::remove_if(state.cels.begin(),state.cels.end(),[&](const auto& cel){return !previous.count(cel.frameId);}),state.cels.end());timeline_.buildIndex();timelineSelection_=std::move(f.beforeTimelineSelection);selectedFrames_=std::move(f.beforeSelectedFrames);activeLayerId_=std::move(f.layerId);activeFrameId_=std::move(f.frameId);setSelectionValue(std::move(f.beforeSelection));floating_.reset();change_={0,0,width_,height_};publishChange();return;
+ }
  if(f.tilemapPreview){for(const auto& target:f.targets){const auto r=timeline_.resolveSurface(target.celId);if(r.issue!=timeline::LinkIssue::None||!r.source||!r.surface||(!target.ownerId.empty()&&r.source->id!=target.ownerId))throw std::logic_error("Floating cancel owner changed");}setSelectionValue(std::move(f.beforeSelection));floating_.reset();++gradientRevision_;change_={0,0,width_,height_};publishChange();return;}
+ if(f.tilemap){
+  const auto& target=f.targets.front();const auto resolved=timeline_.resolveSurface(target.celId);if(!resolved.source||!resolved.surface||!resolved.source->tilemap||(!target.ownerId.empty()&&target.ownerId!=resolved.source->id))throw std::logic_error("Tile floating cancel owner changed");
+  const auto& grid=*resolved.source->tilemap;const auto& surface=*resolved.surface;std::set<std::size_t> indexes;
+  for(const auto& entry:target.preview)if(entry.first<surface.pixels.size()){const auto x=entry.first%surface.width,y=entry.first/surface.width;indexes.insert(y/grid.tileHeight*grid.columns+x/grid.tileWidth);}
+  checkFloatingBudget(f,std::uint64_t(indexes.size())*(std::uint64_t(grid.tileWidth)*grid.tileHeight*sizeof(Pixel)+128));const tiles::Catalog catalog(timeline_.state().tilesets);std::vector<std::pair<std::size_t,std::vector<Pixel>>> cells;cells.reserve(indexes.size());
+  for(auto index:indexes)if(index<grid.cells.size())cells.emplace_back(index,tiles::cellPixels(grid.cells[index],grid.tileWidth,grid.tileHeight,catalog,colorMode_==color_mode::Mode::Grayscale));
+  // Size/resource commands can replace the grid while a cached preview stays
+  // pending. Restore only affected derived cells from the current authority;
+  // old raw indices no longer describe the pixels that were previewed.
+  auto* live=timeline_.mutableOwnedSurface(resolved.source->id);change_={};for(const auto& cell:cells){const int x=int(cell.first%grid.columns)*grid.tileWidth,y=int(cell.first/grid.columns)*grid.tileHeight;for(int row=0;row<grid.tileHeight;++row)std::copy_n(cell.second.begin()+std::size_t(row)*grid.tileWidth,grid.tileWidth,live->pixels.begin()+std::size_t(y+row)*live->width+x);change_.include(live->offsetX+x,live->offsetY+y);change_.include(live->offsetX+x+grid.tileWidth-1,live->offsetY+y+grid.tileHeight-1);}
+  setSelectionValue(std::move(f.beforeSelection));floating_.reset();publishChange();return;
+ }
  struct Restore{FloatingTarget* target;timeline::Surface* live;};std::vector<Restore> restore;restore.reserve(f.targets.size());
  for(auto& target:f.targets){if(f.sparse&&!target.baseline)continue;const auto r=timeline_.resolveSurface(target.celId);if(r.issue!=timeline::LinkIssue::None||!r.source||!r.surface||(!target.ownerId.empty()&&r.source->id!=target.ownerId))throw std::logic_error("Floating cancel owner changed");auto* live=timeline_.mutableOwnedSurface(r.source->id);if(!live)throw std::logic_error("Missing floating cancel owner");restore.push_back({&target,live});}
  change_={};for(auto& item:restore){auto& target=*item.target;if(f.sparse){std::swap(*item.live,*target.baseline);change_={0,0,width_,height_};}else for(const auto& entry:target.preview){const auto& delta=entry.second;if(item.live->pixels[delta.index]!=delta.before){item.live->pixels[delta.index]=delta.before;change_.include(int(delta.index%width_),int(delta.index/width_));}}}
@@ -3284,12 +3445,12 @@ void Document::syncActiveLayerCelOpacity(const std::string& id){auto li=timeline
 }
 
 namespace moon {
-void Document::previewLayerBlendMode(const std::string& mode){if(!opacityBefore_||!parseLayerBlendMode(mode))return;bool changed=false;for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id&&!timeline::isGroupEffectivelyLocked(timeline_.state(),g)&&g.blendMode!=mode){g.blendMode=mode;changed=true;}for(auto& l:timeline_.state_.layers)if(!layerEffectivelyLocked(l)&&std::any_of(layerBlendModesBefore_.begin(),layerBlendModesBefore_.end(),[&](const auto& b){return b.first==l.id;})&&l.blendMode!=mode){l.blendMode=mode;changed=true;}if(changed){change_={0,0,width_,height_};publishChange();}}
+void Document::previewLayerBlendMode(const std::string& mode){if(!opacityBefore_||!parseLayerBlendMode(mode))return;syncLayerPropertyNames(timeline_.state_,layerNamesBefore_);bool changed=false;for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id&&!timeline::isGroupEffectivelyLocked(timeline_.state(),g)&&g.blendMode!=mode){g.blendMode=mode;changed=true;}for(auto& l:timeline_.state_.layers)if(!layerEffectivelyLocked(l)&&std::any_of(layerBlendModesBefore_.begin(),layerBlendModesBefore_.end(),[&](const auto& b){return b.first==l.id;})&&l.blendMode!=mode){l.blendMode=mode;changed=true;}if(changed){change_={0,0,width_,height_};publishChange();}}
 }
 
 void moon::Document::captureLayerMetadataPreview(){std::vector<std::string> ids;for(const auto& v:layerNamesBefore_)ids.push_back(v.first);layerMetadataBefore_=captureLayerMetadata(timeline_.state(),ids);layerDescriptionChanged_=false;linkedDisplayBefore_.clear();std::set<std::string> peers;for(const auto& selected:layerMetadataBefore_){const auto& layer=timeline_.state().layers[timeline_.layerIndex(selected.layerId)];if(layer.linkedContentId.empty())continue;for(const auto& peer:timeline_.state().layers)if(peer.linkedContentId==layer.linkedContentId&&std::none_of(layerMetadataBefore_.begin(),layerMetadataBefore_.end(),[&](const auto& v){return v.layerId==peer.id;})&&peers.insert(peer.id).second)linkedDisplayBefore_.push_back({peer.id,peer.displayColor});}}
-void moon::Document::previewLayerDisplayColor(std::optional<Pixel> c){if(!opacityBefore_)return;for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id)g.displayColor=c;for(const auto& b:layerMetadataBefore_)timeline_.state_.layers[timeline_.layerIndex(b.layerId)].displayColor=c;for(const auto& p:linkedDisplayBefore_)timeline_.state_.layers[timeline_.layerIndex(p.first)].displayColor=c;}
-void moon::Document::previewLayerDescription(const std::u32string& text){if(!opacityBefore_)return;layerDescriptionChanged_=true;for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id)g.description=text;for(const auto& b:layerMetadataBefore_)timeline_.state_.layers[timeline_.layerIndex(b.layerId)].description=text;}
+void moon::Document::previewLayerDisplayColor(std::optional<Pixel> c){if(!opacityBefore_)return;syncLayerPropertyNames(timeline_.state_,layerNamesBefore_);for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id)g.displayColor=c;for(const auto& b:layerMetadataBefore_)timeline_.state_.layers[timeline_.layerIndex(b.layerId)].displayColor=c;for(const auto& p:linkedDisplayBefore_)timeline_.state_.layers[timeline_.layerIndex(p.first)].displayColor=c;}
+void moon::Document::previewLayerDescription(const std::u32string& text){if(!opacityBefore_)return;syncLayerPropertyNames(timeline_.state_,layerNamesBefore_);layerDescriptionChanged_=true;for(auto& g:timeline_.state_.groups)for(const auto& b:groupPropertiesBefore_)if(g.id==b.id)g.description=text;for(const auto& b:layerMetadataBefore_)timeline_.state_.layers[timeline_.layerIndex(b.layerId)].description=text;}
 
 void moon::Document::setImportedReferenceImages(ReferenceLibrary images){validateReferenceLibrary(images);referenceImages_=std::move(images);}
 bool moon::Document::addReferenceImage(ReferenceImage image){validateReferenceImage(image);if(std::any_of(referenceImages_.begin(),referenceImages_.end(),[&](const auto& i){return i.id==image.id;}))throw std::invalid_argument("Duplicate reference image");referenceImages_.push_back(std::move(image));modified_=true;state_=nextState_++;++revision_;return true;}

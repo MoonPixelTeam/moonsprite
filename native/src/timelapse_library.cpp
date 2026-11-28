@@ -44,9 +44,15 @@ Reference appendLibraryFrame(const std::filesystem::path& root,const std::string
  if(!FlushFileBuffers(out.value))ioError("Cannot flush recording frame");
  Reference r{store,path.stem().string(),static_cast<std::uint64_t>(size.QuadPart),static_cast<std::uint64_t>(png.size()),checksum(png)};if(!validReference(r))throw std::runtime_error("Invalid durable recording range");return r;
 }
-Bytes readRecordingFrame(const std::filesystem::path& root,const std::filesystem::path& legacy,const Frame& frame){
+Bytes readRecordingFrame(const std::filesystem::path& root,const std::filesystem::path& legacy,const Frame& frame,const std::filesystem::path& oldExecutable){
  if(!frame.data.empty())return frame.data;
  if(!frame.local||!validReference(*frame.local))throw std::runtime_error(u8"缩时录像不在本机。请从原电脑打包携带录像的工程后重新打开。");
+ if(!oldExecutable.empty()){
+  const auto& r=*frame.local;const auto path=root/r.store/(r.chunk+".bin");std::error_code error;const auto status=std::filesystem::symlink_status(path,error);
+  if(error&&error!=std::errc::no_such_file_or_directory)pathError("Local recording unavailable",path,error);
+  if(!error&&status.type()!=std::filesystem::file_type::not_found)return readLibraryFrame(root,r);
+  return legacy.empty()?readLibraryFrame(oldExecutable,r):readLibraryFrameWithLegacy(oldExecutable,legacy,r);
+ }
  return legacy.empty()?readLibraryFrame(root,*frame.local):readLibraryFrameWithLegacy(root,legacy,*frame.local);
 }
 Bytes readLibraryFrame(const std::filesystem::path& root,const Reference& r){

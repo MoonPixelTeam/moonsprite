@@ -11,7 +11,7 @@ public:
  ReferenceImagePanel& panel(){return *panel_;}const std::string& id()const{return id_;}bool closed()const{return closed_;}
  gfx::Size minimumDialogSize(int)const override{return {150*uiScale,120*uiScale};}
  void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());layoutHeaderButton(close_);const auto r=bounds();const int top=FloatingColumnChrome::headerHeight+UiSpacing::related;panel_->setBounds({r.x+UiSpacing::related*uiScale,r.y+top*uiScale,std::max(0,r.w-2*UiSpacing::related*uiScale),std::max(0,r.h-(top+UiSpacing::related)*uiScale)});}
- void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();UiPaintScale paint(g);drawDialogTitle(font_,g,uiLogical(clientBounds()),U"参考图");}
+ void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();UiPaintScale paint(g);drawDialogTitle(font_,g,uiLogical(clientBounds()),panel_->referenceTitle());}
 
 };
 }

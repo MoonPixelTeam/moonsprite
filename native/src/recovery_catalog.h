@@ -1,6 +1,7 @@
 #pragma once
 #include "recovery_codec.h"
 #include <string>
+#include <functional>
 #include <vector>
 namespace moon::recovery {
 enum class CatalogStatus { Unloaded, Loading, Ready, Failed };
@@ -9,6 +10,8 @@ enum class CatalogStatus { Unloaded, Loading, Ready, Failed };
 class RecoveryCatalog {
 public:
  bool beginLoad(bool startupOnly=false);
+ // Dispatch owns asynchronous work; rejection before startup must exit the Loading state.
+ bool dispatchLoad(bool startupOnly,const std::function<void()>& dispatch);
  bool loaded(std::vector<project::RecoveryRecord> records);
  bool loadFailed(std::string error);
  bool markDiscarded(const std::string& id);

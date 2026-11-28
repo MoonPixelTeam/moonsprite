@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdint>
 #include <iomanip>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -17,7 +18,17 @@ inline bool record(std::vector<Project>& values,const std::string& path,std::int
 inline void togglePin(std::vector<Project>& values,const std::string& path){for(auto& value:values)if(value.path==path)value.pinned=!value.pinned;normalize(values);}
 inline void remove(std::vector<Project>& values,const std::string& path){values.erase(std::remove_if(values.begin(),values.end(),[&](const auto& value){return value.path==path;}),values.end());normalize(values);}
 inline void clear(std::vector<Project>& values){values.erase(std::remove_if(values.begin(),values.end(),[](const auto& value){return !value.pinned;}),values.end());normalize(values);}
-inline void reorder(std::vector<Project>& values,const std::vector<std::string>& paths){std::vector<Project> next;std::set<std::string> seen;for(const auto& path:paths)for(const auto& item:values)if(item.path==path&&seen.insert(path).second){next.push_back(item);break;}for(const auto& item:values)if(seen.insert(item.path).second)next.push_back(item);normalize(next);values=std::move(next);}
+inline void reorder(std::vector<Project>& values,const std::vector<std::string>& paths){
+ // home-history.ts builds a Map from the current (pinned-first) list: the
+ // last occurrence wins for explicit paths. Unrequested duplicate records
+ // remain until an operation that explicitly removes that path.
+ std::map<std::string,const Project*> byPath;
+ for(const auto& item:values)byPath[item.path]=&item;
+ std::vector<Project> next;std::set<std::string> seen;
+ for(const auto& path:paths){const auto found=byPath.find(path);if(found!=byPath.end()&&seen.insert(path).second)next.push_back(*found->second);}
+ for(const auto& item:values)if(!seen.count(item.path))next.push_back(item);
+ normalize(next);values=std::move(next);
+}
 inline std::string encode(const std::vector<Project>& values){std::ostringstream out;out<<"moonsprite-recent-v2\n";for(const auto& value:values)out<<std::quoted(value.path)<<' '<<value.lastOpened<<' '<<value.pinned<<'\n';return out.str();}
 inline std::vector<Project> decode(const std::string& text,bool legacy=false){std::vector<Project> out;std::istringstream in(text);if(!legacy){std::string tag;std::getline(in,tag);if(tag!="moonsprite-recent-v2")return out;}std::string row;while(std::getline(in,row)){std::istringstream line(row);Project value;if(!(line>>std::quoted(value.path))||value.path.empty()||value.path.size()>32768)continue;if(!legacy&&!(line>>value.lastOpened>>value.pinned))continue;out.push_back(std::move(value));}normalize(out,false);return out;}
 inline std::int64_t now(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();}

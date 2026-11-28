@@ -8,9 +8,24 @@
 #include "animation_layer_export.h"
 #include <chrono>
 #include <iostream>
+#include <fstream>
+#include <codecvt>
+#include <locale>
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
 using namespace moon;
 static void check(bool value,const char* why){if(!value)throw std::runtime_error(why);}
-int main(){try{
+static void readerOracleChecks(const std::filesystem::path& root){
+ using namespace winrt::Windows::Data::Json;
+ struct Apartment{Apartment(){winrt::init_apartment();}~Apartment(){winrt::clear_factory_cache();winrt::uninit_apartment();}} apartment;
+ std::ifstream input(root/"cases.json",std::ios::binary);check(bool(input),"Missing actual legacy slice oracle");const std::string json((std::istreambuf_iterator<char>(input)),{});const auto cases=JsonArray::Parse(winrt::to_hstring(json));check(cases.Size()>100,"Incomplete slice conversion oracle matrix");
+ auto load=[](const std::filesystem::path& path){std::ifstream file(path,std::ios::binary);check(bool(file),"Missing slice project fixture");return std::make_shared<const project::Bytes>((std::istreambuf_iterator<char>(file)),std::istreambuf_iterator<char>());};
+ for(const auto& item:cases){const auto row=item.GetObject();std::vector<DocumentSlice> expected;for(const auto& value:row.GetNamedArray(L"expected")){auto q=value.GetObject();expected.push_back({winrt::to_string(q.GetNamedString(L"id")),std::wstring_convert<std::codecvt_utf8<char32_t>,char32_t>{}.from_bytes(winrt::to_string(q.GetNamedString(L"name"))),{int(q.GetNamedNumber(L"x")),int(q.GetNamedNumber(L"y")),int(q.GetNamedNumber(L"width")),int(q.GetNamedNumber(L"height"))}});}
+  const auto manifest=project::readProjectManifest(load(root/std::filesystem::path(std::wstring(row.GetNamedString(L"file")))));check(manifest.slices==expected,"Project slice normalization differs from actual legacy Number/trim/skip");auto document=std::make_unique<Document>(project::createEditableDocument(project::prepareEditableImport(manifest)));check(document->slices()==expected&&document->historySize()==0,"Editable slice import lost normalized state or created history");for(bool recovery:{false,true}){const auto saved=recovery?project::encodeRecoveryProject(*document):project::encodeEditableProject(*document);check(project::readProjectManifest(saved.bytes).slices==expected,"Normalized slice native/recovery roundtrip changed metadata");}
+ }
+ std::cout<<cases.Size()<<" actual legacy slice JSON normalization/import/native-recovery cases passed\n";
+}
+int main(int argc,char** argv){try{if(argc>1)readerOracleChecks(std::filesystem::path(argv[1]));
  check(sliceRound(-1.5)==-1&&sliceRound(1.5)==2,"JS Math.round negative tie");
  check(sanitizeSliceName(U"  a/b:*?  ")==U"ab","Slice filename sanitization");
  auto normalized=normalizeDocumentSlices({{" a ",U"",{-1,20,99,99}},{"a",U"duplicate",{0,0,1,1}},{"bad",U"bad",{0,0,0,2}}},10,8);check(normalized.size()==1&&normalized[0].id=="a"&&normalized[0].name==U"Slice 1"&&normalized[0].rect==SliceRect{0,7,10,1},"Normalize rejects duplicate/invalid and clamps");

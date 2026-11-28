@@ -12,7 +12,7 @@ bool has(const std::vector<std::string>& issues,const char* key){return std::fin
 int main(){try{
  // The saved identity wins even when it is not a writable direct target.
  check(!documentSaveTarget({},{}),"Empty save target");
- for(const auto* name:{L"x.moonsprite",L"x.MOONSPRITE",L"x.png",L"x.PNG",L"x.jpg",L"x.JPEG",L"x.webp",L"x.svg",L"x.ico",L"x.bmp",L"x.gif",L"x.psd",L"x.ase",L"x.ASEPRITE"}){
+ for(const auto* name:{L"x.moonsprite",L"x.MOONSPRITE",L"x.png",L"x.PNG",L"x.jpg",L"x.JPEG",L"x.webp",L"x.svg",L"x.ico",L"x.bmp",L"x.gif",L"x.psd",L"x.ase",L"x.ASEPRITE",L".moonsprite",L".PNG",L".jpg",L".jpeg",L".WEBP",L".SVG",L".ico",L".bmp",L".gif",L".psd",L".ase",L".ASEPRITE"}){
   const std::filesystem::path path=name;auto saved=documentSaveTarget(path,L"source.png"),source=documentSaveTarget({},path);
   check(saved&&source&&saved->path==path&&source->path==path&&saved->format==saveImageFormat(path)&&source->format==saved->format,"Supported direct target or saved priority");
  }
@@ -37,6 +37,8 @@ int main(){try{
  check(normalizedImageSavePath("x.JPEG",SaveImageFormat::Jpeg)==std::filesystem::path("x.JPEG"),"Preserve jpeg extension");
  check(normalizedImageSavePath("x.ase",SaveImageFormat::Aseprite)==std::filesystem::path("x.ase")&&normalizedImageSavePath("x.aseprite",SaveImageFormat::Ase)==std::filesystem::path("x.aseprite"),"ASE family extensions stay interchangeable");
  check(normalizedImageSavePath("x.psd",SaveImageFormat::Png)==std::filesystem::path("x.png")&&normalizedImageSavePath("x.custom",SaveImageFormat::Png)==std::filesystem::path("x.custom.png"),"Legacy recognized suffix replacement / unknown append");
+ check(normalizedImageSavePath(L".PNG",SaveImageFormat::Jpeg)==std::filesystem::path(L".jpg")&&normalizedImageSavePath(L".moonsprite",SaveImageFormat::Native)==std::filesystem::path(L".moonsprite"),"Leading-dot recognized suffix replaces instead of double appending");
+ check(normalizedImageSavePath(L".unknown",SaveImageFormat::Png)==std::filesystem::path(L".unknown.png")&&normalizedImageSavePath(L".ASE",SaveImageFormat::Aseprite)==std::filesystem::path(L".ASE")&&normalizedAsepriteSavePath(L".PNG")==std::filesystem::path(L".aseprite"),"Leading-dot unknown suffix and ASE alias policy");
  check(preferredSaveImageFormat(1)==SaveImageFormat::Png&&preferredSaveImageFormat(2)==SaveImageFormat::Jpeg&&preferredSaveImageFormat(3)==SaveImageFormat::Webp&&preferredSaveImageFormat(4)==SaveImageFormat::Svg&&preferredSaveImageFormat(5)==SaveImageFormat::Ico,"Legacy default save preferences");
  Document masked=Document::fromImage(2,1,{0xff2040c0,0xff2040c0},U"Mask");check(masked.createAttachedMask(masked.layer().id,masked.frame().id),"Single-layer mask admission");check(masked.fillPixels({0,0},0xff000000),"Mask black fill");const auto maskPath=root/"mask.png";writeExportBytesAtomic(maskPath,encodeSaveImage(masked,SaveImageFormat::Png));check(openRasterImage(maskPath).pixels()==std::vector<Pixel>(2,0),"Single-layer raw optimization bypassed mask");
  Document d(2,2);check(has(imageSaveIssues(d,SaveImageFormat::Jpeg),"transparency"),"JPEG alpha warning");check(!has(imageSaveIssues(d,SaveImageFormat::Gif),"gifColors"),"Fully transparent GIF is supported");

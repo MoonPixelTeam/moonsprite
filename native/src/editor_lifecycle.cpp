@@ -1,4 +1,17 @@
 #include "editor.h"
+#include "document_slice_names.h"
+#include "brush_dynamics_range.h"
+#include "history_label_language.h"
+#include "layer_property_preview.h"
+#include "native_menu_language.h"
+#include "native_preferences_language.h"
+#include "palette_extraction_language.h"
+#include "native_control_motion.h"
+#include "component_library_dialog.h"
+#include "editor_theme.h"
+#include "ui_frame_capture.h"
+#include "editor_touch.h"
+#include "extension_package.h"
 #include "editor_canvas_references.h"
 #include "native_global_color_drag.h"
 #include "native_canvas_color_sampling.h"
@@ -10,6 +23,7 @@
 #include "project_import.h"
 #include "project_file.h"
 #include "image_sequence_dialog.h"
+#include "new_document_dialog.h"
 #include "aseprite_io.h"
 #include "psd_import.h"
 #include "image_resize_task.h"
@@ -26,6 +40,7 @@
 #include "extension_menu_adapter.h"
 #include "extension_js_host.h"
 #include "native_extension_js_form.h"
+#include "native_extension_sprite.h"
 #include "native_extension_bridge.h"
 #include "extension_native_services.h"
 
@@ -40,13 +55,16 @@ public:
 };
 }
 
-Editor::~Editor() {refreshCursor_={};CanvasReferenceController::dispose(*this);endNativeCanvasColorSampling(*this);unregisterNativeCanvasColorSurface(*this);clearGlobalColorDragEnvironment(this);ColorEditorPopup::clearPaletteProvider(this);panelStateTimer_.stop();flushColorRoles();colorRolesTimer_.stop();stopScripts();imageResizeTimer_.stop();imageResizeTask_.reset();importSheetTimer_.stop();importSheetTask_.reset();saveLayerPanelState(true);closeParameterRange();if(dynamicsPopup_){dynamicsPopup_->closeWindow(nullptr);dynamicsPopup_.reset();}workspacePresetTimer_.stop();flushWorkspacePresetSave();diagnosticTimer_.stop();if(diagnostics_){diagnostics_->record("session","native.stopped");diagnostics_->flush();diagnostics_.reset();}saveDocumentView();usageStatistics_.flush();persistUsageStatistics();advancedNoticeTimer_.stop();thumbnailQueue_.reset();thumbnailTimer_.stop();if(colorEditorPopup_){colorEditorPopup_->closeWindow(nullptr);colorEditorPopup_.reset();}flushBrushSizePreferences();if(framePngProgress_)framePngProgress_.cancel();floatingViewportSaveTimer_.stop();cancelGradientMapJob();stopAntiAlias();stopConvolution();if(propertyRangePopup_){propertyRangePopup_->closeWindow(nullptr);propertyRangePopup_.reset();}celNavigationTimer_.stop();if(toolFlyout_){toolFlyout_->closeWindow(nullptr);toolFlyout_.reset();}antsTimer_.stop();sizeTimer_.stop();if(recoveryTimer_){recoveryTimer_->stop();delete recoveryTimer_;}if(currentRecovery().worker.valid())currentRecovery().worker.wait();}
+Editor::~Editor() {clearSliceNameFormatter(this);clearHistoryLabelTranslator(this);if(pending_==Pending::LayerOpacity)resolve(false);refreshCursor_={};disposeRuntimeTheme(*this);disposeTouchInput(*this);CanvasReferenceController::dispose(*this);endNativeCanvasColorSampling(*this);unregisterNativeCanvasColorSurface(*this);clearGlobalColorDragEnvironment(this);ColorEditorPopup::clearPaletteProvider(this);ColorEditorPopup::clearLanguageProvider(this);panelStateTimer_.stop();flushColorRoles();colorRolesTimer_.stop();stopScripts();imageResizeTimer_.stop();imageResizeTask_.reset();importSheetTimer_.stop();importSheetTask_.reset();saveLayerPanelState(true);closeParameterRange();if(dynamicsPopup_){dynamicsPopup_->closeWindow(nullptr);dynamicsPopup_.reset();}if(auto telemetry=std::dynamic_pointer_cast<BrushDynamicsTelemetry>(getProperty("moonsprite.dynamics-telemetry")))telemetry->dispose();workspacePresetTimer_.stop();flushWorkspacePresetSave();diagnosticTimer_.stop();if(diagnostics_){diagnostics_->record("session","native.stopped");diagnostics_->flush();diagnostics_.reset();}saveDocumentView();usageStatistics_.flush();persistUsageStatistics();advancedNoticeTimer_.stop();thumbnailQueue_.reset();thumbnailTimer_.stop();if(colorEditorPopup_){colorEditorPopup_->closeWindow(nullptr);colorEditorPopup_.reset();}flushBrushSizePreferences();if(framePngProgress_)framePngProgress_.cancel();floatingViewportSaveTimer_.stop();cancelGradientMapJob();stopAntiAlias();stopConvolution();if(propertyRangePopup_){propertyRangePopup_->closeWindow(nullptr);propertyRangePopup_.reset();}celNavigationTimer_.stop();if(toolFlyout_){toolFlyout_->closeWindow(nullptr);toolFlyout_.reset();}antsTimer_.stop();sizeTimer_.stop();if(recoveryTimer_){recoveryTimer_->stop();delete recoveryTimer_;}if(currentRecovery().worker.valid())currentRecovery().worker.wait();}
 
 Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std::function<void()> refreshCursor,std::filesystem::path recoveryRoot,bool skipWorkspaceRestore)
 
     : ui::Widget(ui::kGenericWidget),font_(font),skin_(skin),assets_(std::move(assets)),refreshCursor_(std::move(refreshCursor)),skipWorkspaceRestore_(skipWorkspaceRestore) {
 
     bindProjectDocument(activeDocument_);
+    setHistoryLabelTranslator(this,[this](const std::u32string& label){if(smoke_)return label;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));const auto key=historyLabelTranslationKey(label);if(key.empty())return label;const auto translated=preferenceMessage(*this,key);return translated==key?label:translated;});
+    setSliceNameFormatter(this,[this](std::size_t index){if(smoke_)return std::u32string{};configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));const std::u32string key=U"workspace.slice.defaultName";auto value=preferenceMessage(*this,key);if(value==key)return std::u32string{};const auto number=std::to_string(index);const std::u32string digits(number.begin(),number.end()),token=U"{index}";std::size_t at=0;while((at=value.find(token,at))!=std::u32string::npos){value.replace(at,token.size(),digits);at+=digits.size();}return value;});
+    ColorEditorPopup::setLanguageProvider(this,[this](const std::u32string& key){configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));return preferenceMessage(*this,key);});
     ColorEditorPopup::setPaletteProvider(this,[this]{const auto& palette=currentDocument().displayPalette();return documentOpen_?colorEditorPalette(palette.entries,palette.order()):std::vector<ColorEditorPaletteEntry>{};});
 
     openSheetOutput_=[this](const auto& path){openPath(path);for(std::size_t i=0;i<projects_.size();++i)if(sameProjectPath(path,projectDocument(i).sourceFilePath())||sameProjectPath(path,i==activeProject_?currentPath():projects_[i]->path))return;throw std::runtime_error(utf8Text(status_));};
@@ -94,9 +112,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
       const auto& s=*currentDocument().selection();const double scale=canvasScale();
 
-      auto dirty=gfx::Rect(int(std::floor(currentView().canvas.x+s.x*scale))-2,int(std::floor(currentView().canvas.y+s.y*scale))-2,
-
-        int(std::ceil(s.width*scale))+5,int(std::ceil(s.height*scale))+5);
+      auto dirty=projectCanvasDrawingBounds(gfx::RectT<double>(std::floor(currentView().canvas.x+s.x*scale)-2,std::floor(currentView().canvas.y+s.y*scale)-2,std::ceil(s.width*scale)+5,std::ceil(s.height*scale)+5));
 
       dirty&=canvasViewport();invalidateRect(dirty);
 
@@ -122,9 +138,9 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     errorScrollBar_->changed=[this](int value){errorScrollPixels_=value;modalErrorScroll_=value/(12*uiScale);layoutModal();invalidateRect(dialogDisplayBounds());};
 
-    canvasHorizontal_->changed=[this](int value){const auto v=canvasViewport(),b=canvasDisplayBounds();const int upper=clampCanvasAxis(INT_MAX,v.x,v.w,b.w);panCanvasDisplay(upper-value-b.x,0);constrainCanvas();saveDocumentView();invalidateRect(canvasViewport());};
+    canvasHorizontal_->changed=[this](int value){const auto v=canvasViewport();const auto b=canvasDisplayBounds();const double start=v.x,page=v.w,size=b.w;const double upper=clampVirtualCanvasAxis(INFINITY,start,page,size),lower=clampVirtualCanvasAxis(-INFINITY,start,page,size),unit=std::max(1.,(upper-lower+page)/(INT_MAX-1.));panCanvasDisplay(upper-value*unit-b.x,0);constrainCanvas();saveDocumentView();invalidateRect(canvasViewport());};
 
-    canvasVertical_->changed=[this](int value){const auto v=canvasViewport(),b=canvasDisplayBounds();const int upper=clampCanvasAxis(INT_MAX,v.y,v.h,b.h);panCanvasDisplay(0,upper-value-b.y);constrainCanvas();saveDocumentView();invalidateRect(canvasViewport());};
+    canvasVertical_->changed=[this](int value){const auto v=canvasViewport();const auto b=canvasDisplayBounds();const double start=v.y,page=v.h,size=b.h;const double upper=clampVirtualCanvasAxis(INFINITY,start,page,size),lower=clampVirtualCanvasAxis(-INFINITY,start,page,size),unit=std::max(1.,(upper-lower+page)/(INT_MAX-1.));panCanvasDisplay(0,upper-value*unit-b.y);constrainCanvas();saveDocumentView();invalidateRect(canvasViewport());};
 
     paletteGrowthHandle_=button(U"Ⅱ",[]{});paletteGrowthHandle_->centerCaption=true;paletteGrowthHandle_->skinStyle="button";paletteGrowthHandle_->pointerPress=[this](const ui::MouseMessage& mouse){beginPaletteGrowth(mouse);};paletteGrowthHandle_->paletteViewport=[this]{return paletteViewportBounds();};
 
@@ -183,15 +199,15 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     documentTabClose_=button(U"",[this]{activateProject(0);ask(Pending::CloseDocument);});documentTabClose_->iconSkin=&toolIcons_;documentTabClose_->icon="close";documentTabClose_->bareTabIcon=true;
 
-    commands_.push_back(button(U"画笔",[this]{if(shapeDragging_ || gradientPending_ || gradientDragging_)return;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;liquifyResetPosition_.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().selectionTool=false;currentTools().shapeTool=false;currentTools().eyedropperTool=false;currentTools().zoomTool=false;currentTools().gradientTool=false;currentTools().fillTool=false;currentTools().handTool=false;currentTools().eraser=false;updateNavigationCursor();refresh();}));
+    commands_.push_back(button(U"画笔",[this]{if(shapeDragging_ || gradientPending_ || gradientDragging_)return;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;currentTools().liquifyReset.position.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().selectionTool=false;currentTools().shapeTool=false;currentTools().eyedropperTool=false;currentTools().zoomTool=false;currentTools().gradientTool=false;currentTools().fillTool=false;currentTools().handTool=false;currentTools().eraser=false;updateNavigationCursor();refresh();}));
 
-    commands_.push_back(button(U"橡皮",[this]{if(shapeDragging_ || gradientPending_ || gradientDragging_)return;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;liquifyResetPosition_.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().selectionTool=false;currentTools().shapeTool=false;currentTools().eyedropperTool=false;currentTools().zoomTool=false;currentTools().gradientTool=false;currentTools().fillTool=false;currentTools().handTool=false;currentTools().eraser=true;updateNavigationCursor();refresh();}));
+    commands_.push_back(button(U"橡皮",[this]{if(shapeDragging_ || gradientPending_ || gradientDragging_)return;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;currentTools().liquifyReset.position.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().selectionTool=false;currentTools().shapeTool=false;currentTools().eyedropperTool=false;currentTools().zoomTool=false;currentTools().gradientTool=false;currentTools().fillTool=false;currentTools().handTool=false;currentTools().eraser=true;updateNavigationCursor();refresh();}));
 
     commands_.push_back(button(U"撤销",[this]{requestHistoryAction(workspace::HistoryAction::Undo);}));
 
     commands_.push_back(button(U"重做",[this]{requestHistoryAction(workspace::HistoryAction::Redo);}));
 
-    commands_.push_back(button(U"手",[this]{if(shapeDragging_ || gradientPending_ || gradientDragging_)return;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;liquifyResetPosition_.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().shapeTool=false;currentTools().eyedropperTool=false;currentTools().zoomTool=false;currentTools().gradientTool=false;currentTools().fillTool=false;currentTools().handTool=true;updateNavigationCursor();refresh();}));
+    commands_.push_back(button(U"手",[this]{if(shapeDragging_ || gradientPending_ || gradientDragging_)return;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;currentTools().liquifyReset.position.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().shapeTool=false;currentTools().eyedropperTool=false;currentTools().zoomTool=false;currentTools().gradientTool=false;currentTools().fillTool=false;currentTools().handTool=true;updateNavigationCursor();refresh();}));
 
     createToolRail();
 
@@ -207,7 +223,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     // Recent colors belong to this project session; do not import prior runs.
 
-    for(const auto icon:{"up","down","restore","paletteCenter","moreLines","paletteLocal","extractColors","autoSlice","rotateClockwise90","selectionFlipHorizontal","selectionFlipVertical","properties","workspace","aspectLink","selectionOutline","lock","unlock","undo","redo","dither","image","checkboxUnchecked","checkboxChecked","more","brush-round","brush-square","brush-line","liquify-mode-push","liquify-mode-inflate","liquify-mode-deflate","liquify-mode-twist-clockwise","liquify-mode-twist-counter-clockwise","ink-simple","ink-copy-alpha-color","ink-lock-alpha","pressure-dynamics","symmetry-horizontal","symmetry-vertical","symmetry-diagonal-up","symmetry-diagonal-down","symmetry-rotational","close","plus","minus","follow","canvasTopLeft","canvasTop","canvasTopRight","canvasLeft","canvasAnchorCenter","canvasRight","canvasBottomLeft","canvasBottom","canvasBottomRight","eye","eyeOff","delete","playback-first","playback-previous","playback-play","playback-pause","playback-next","playback-last","left","right","check","copy","link","onion","animation-auto-link-off","animation-auto-link-on","newFolder","ungroupFolder","gradientMap","tileModeEdit","tileModeCreate","tileModeHybrid","tilemap","freeTile","linkedLayer","convertTo","mergeDown","mergeVisible","clippingMask","layerMask","layerStyle","paste","clearRecords","info","swap","move","home","folder","folderOpen","save","import","refresh","selection-pivot","draw-with-anchor","anchor-preset-nw","anchor-preset-n","anchor-preset-ne","anchor-preset-w","anchor-preset-center","anchor-preset-e","anchor-preset-sw","anchor-preset-s","anchor-preset-se","gradient-linear","gradient-radial","gradient-stop","about-git-fork","about-external-link","pin","project-pencil","project-drawing-time","project-layer-count"}) for(const auto suffix:{"","-disabled"}) {
+    for(const auto icon:{"up","down","restore","paletteCenter","moreLines","paletteLocal","extractColors","autoSlice","rotateClockwise90","selectionFlipHorizontal","selectionFlipVertical","properties","workspace","aspectLink","selectionOutline","lock","unlock","undo","redo","dither","image","checkboxUnchecked","checkboxChecked","more","brush-round","brush-square","brush-line","liquify-mode-push","liquify-mode-inflate","liquify-mode-deflate","liquify-mode-twist-clockwise","liquify-mode-twist-counter-clockwise","ink-simple","ink-copy-alpha-color","ink-lock-alpha","pressure-dynamics","symmetry-horizontal","symmetry-vertical","symmetry-diagonal-up","symmetry-diagonal-down","symmetry-rotational","close","plus","minus","follow","canvasTopLeft","canvasTop","canvasTopRight","canvasLeft","canvasAnchorCenter","canvasRight","canvasBottomLeft","canvasBottom","canvasBottomRight","eye","eyeOff","delete","playback-first","playback-previous","playback-play","playback-pause","playback-next","playback-last","left","right","check","copy","link","onion","animation-auto-link-off","animation-auto-link-on","newFolder","ungroupFolder","gradientMap","tileModeEdit","tileModeCreate","tileModeHybrid","tilemap","freeTile","linkedLayer","convertTo","mergeDown","mergeVisible","clippingMask","layerMask","layerStyle","paste","clearRecords","info","swap","move","home","folder","folderOpen","save","import","export","refresh","selection-pivot","draw-with-anchor","anchor-preset-nw","anchor-preset-n","anchor-preset-ne","anchor-preset-w","anchor-preset-center","anchor-preset-e","anchor-preset-sw","anchor-preset-s","anchor-preset-se","gradient-linear","gradient-radial","gradient-stop","about-git-fork","about-external-link","pin","project-pencil","project-drawing-time","project-layer-count"}) for(const auto suffix:{"","-disabled"}) {
 
       const auto name=std::string(icon)+suffix;const auto atlas=skin_.assets.patches.find("icon."+name);toolIcons_.assets.patches[name]=atlas==skin_.assets.patches.end()?importSkinPng(assets_/"utility-icons"/(name+".png"),32):atlas->second;
 
@@ -280,7 +296,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     extractNameInput_=new PixelEntry(font_,skin_);addChild(extractNameInput_);extractNameInput_->setVisible(false);extractNameInput_->accept=[this]{resolve(true);};extractNameInput_->cancel=[this]{resolve(false);};
 
-    extractModeButton_=button(U"新建",[this]{PixelMenu menu(skin_);const char32_t* labels[]{U"新建",U"替换",U"追加"};for(int i=0;i<3;++i){auto item=new PixelMenuItem(font_,skin_,labels[i]);item->checked=[this,i]{return extractMode_==i;};item->Click.connect([this,i]{extractMode_=i;layoutModal();invalidate();});menu.addChild(item);}const auto at=extractModeButton_->bounds();menu.showPopup({at.x,at.y2()},display());});extractModeButton_->setVisible(false);
+    extractModeButton_=button(U"新建",[this]{PixelMenu menu(skin_);const char32_t* labels[]{U"新建",U"替换",U"追加"};for(int i=0;i<3;++i){std::u32string activeName;for(const auto& palette:storedPalettes_)if(palette.id==activeStoredPalette_)activeName=unicodeText(palette.name);auto item=new PixelMenuItem(font_,skin_,extractionModeText(*this,i,activeName));item->checked=[this,i]{return extractMode_==i;};item->Click.connect([this,i]{extractMode_=i;layoutModal();invalidate();});menu.addChild(item);}const auto at=extractModeButton_->bounds();menu.showPopup({at.x,at.y2()},display());});extractModeButton_->setVisible(false);
 
     createAdjustmentControls();
 
@@ -288,7 +304,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     paletteInput_=new FrameDurationPaletteEntry(font_,skin_);static_cast<FrameDurationPaletteEntry*>(paletteInput_)->durationCommit=[this]{commitFrameDurationDraft();};static_cast<FrameDurationPaletteEntry*>(paletteInput_)->durationWheel=[this](int delta){if(pending_!=Pending::FrameDuration)return;const int duration=std::clamp(currentDocument().frame().duration+delta*10,1,60000);currentDocument().previewFrameDuration(duration);paletteInput_->setText(std::to_string(duration));refresh();};addChild(paletteInput_);paletteInput_->setVisible(false);
 
-    for(int i=0;i<4;++i){auto& input=loopInputs_[i];input=i==0?new PixelEntry(font_,skin_):new LoopNumberEntry(font_,skin_);input->numeric=i!=0;addChild(input);input->setVisible(false);input->accept=[this]{resolve(true);};input->cancel=[this]{resolve(false);};if(i){auto number=static_cast<LoopNumberEntry*>(input);number->committed=[this]{invalidate();};input->Change.connect([number]{number->updateLiveValue();});}else input->Change.connect([this]{invalidate();});}
+    for(int i=0;i<4;++i){auto& input=loopInputs_[i];input=i==0?new PixelEntry(font_,skin_):new LoopNumberEntry(font_,skin_);input->numeric=i!=0;addChild(input);input->setVisible(false);input->accept=[this]{resolve(true);};input->cancel=[this]{resolve(false);};if(i){auto number=static_cast<LoopNumberEntry*>(input);number->scrubLabel();number->committed=[this]{invalidate();};input->Change.connect([number]{number->updateLiveValue();});}else input->Change.connect([this]{invalidate();});}
 
     loopRepeat_=button(U"重复次数",[this]{toggleLoopRepeat();});loopRepeat_->iconSkin=&toolIcons_;loopRepeat_->bareIconWithCaption=true;loopRepeat_->setVisible(false);
 
@@ -304,7 +320,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     paletteInput_->accept=[this]{resolve(pending_==Pending::PaletteSave || pending_==Pending::BrushFolderName || pending_==Pending::PaletteName || pending_==Pending::PaletteExtract || pending_==Pending::LayerOpacity);};
 
-    paletteInput_->Change.connect([this]{if(pending_==Pending::PaletteSave)paletteSaveName_=unicodeText(paletteInput_->text());if(pending_==Pending::LayerOpacity){currentDocument().previewLayerName(unicodeText(paletteInput_->text()));refresh();}if(pending_==Pending::OnionValue)previewOnionValue();});
+    paletteInput_->Change.connect([this]{if(pending_==Pending::BrushFolderName&&!status_.empty()){status_.clear();refresh();}if(pending_==Pending::PaletteSave)paletteSaveName_=unicodeText(paletteInput_->text());if(pending_==Pending::LayerOpacity){const auto name=unicodeText(paletteInput_->text());previewLayerProperty(*this,LayerPropertyField::Name,[this,name]{currentDocument().previewLayerName(name);});refresh();}if(pending_==Pending::OnionValue)previewOnionValue();});
 
     paletteInput_->cancel=[this]{resolve(false);};
 
@@ -330,7 +346,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     modalSurface_->paint=[this](ui::Graphics& child){const auto clip=child.getClipBounds().offset(modalSurface_->bounds().origin()-bounds().origin());ui::Graphics g(child.display(),base::AddRef(child.getInternalSurface()),bounds().x,bounds().y);g.saveClip();g.clipRect(clip);paintDialog(g);g.restoreClip();};
 
-    modalSurface_->pointer=[this](ui::Message* msg){return processSizeDrag(msg);};
+    modalSurface_->pointer=[this](ui::Message* msg){return pending_!=Pending::None&&processSizeDrag(msg);};
 
     dockFeedback_=new DockFeedback;dockFeedback_->paint=[this](ui::Graphics& g){paintDockFeedback(g);};addChild(dockFeedback_);
 
@@ -358,7 +374,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     if(!smoke_)try{colorPicker_->setQuantization(loadColorPickerQuantization(palettePreferencePath().parent_path()/"color-picker-quantization-v1.txt"));}catch(const std::exception& e){pickerQuantizationReadable_=false;status_=unicodeText(e.what());}
 
-    pickerScheme_=button(U"",[this]{colorPicker_->finishInteraction();auto at=pickerScheme_->bounds();showColorPickerSchemeMenu(font_,skin_,toolIcons_,colorPicker_->scheme(),{at.x,at.y2()},display(),[this](ColorPickerScheme scheme){colorPicker_->setScheme(scheme);if(!smoke_&&pickerSchemeReadable_)try{saveColorPickerScheme(palettePreferencePath().parent_path()/"color-picker-scheme-v1.txt",scheme);}catch(const std::exception& e){status_=U"调色盘方案保存失败："+unicodeText(e.what());}refresh();},colorPicker_->moonField(),[this](PickerMoonField field){colorPicker_->setMoonField(field);if(!smoke_&&pickerMoonFieldReadable_)try{saveColorPickerMoonField(palettePreferencePath().parent_path()/"color-picker-moon-field-v1.txt",field);}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();},colorPicker_->quantization(),[this](PickerQuantization config){colorPicker_->setQuantization(config);if(!smoke_&&pickerQuantizationReadable_)try{saveColorPickerQuantization(palettePreferencePath().parent_path()/"color-picker-quantization-v1.txt",config);}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();},false);requestFocus();});pickerScheme_->iconSkin=&toolIcons_;pickerScheme_->icon="moreLines";
+    pickerScheme_=button(U"",[this]{colorPicker_->finishInteraction();auto at=pickerScheme_->bounds();configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));showColorPickerSchemeMenu(*this,font_,skin_,toolIcons_,colorPicker_->scheme(),{at.x,at.y2()},display(),[this](ColorPickerScheme scheme){colorPicker_->setScheme(scheme);if(!smoke_&&pickerSchemeReadable_)try{saveColorPickerScheme(palettePreferencePath().parent_path()/"color-picker-scheme-v1.txt",scheme);}catch(const std::exception& e){status_=U"调色盘方案保存失败："+unicodeText(e.what());}refresh();},colorPicker_->moonField(),[this](PickerMoonField field){colorPicker_->setMoonField(field);if(!smoke_&&pickerMoonFieldReadable_)try{saveColorPickerMoonField(palettePreferencePath().parent_path()/"color-picker-moon-field-v1.txt",field);}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();},colorPicker_->quantization(),[this](PickerQuantization config){colorPicker_->setQuantization(config);if(!smoke_&&pickerQuantizationReadable_)try{saveColorPickerQuantization(palettePreferencePath().parent_path()/"color-picker-quantization-v1.txt",config);}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();},false);requestFocus();});pickerScheme_->iconSkin=&toolIcons_;pickerScheme_->icon="moreLines";
 
     colorPicker_->changed=[this](Pixel color,bool secondary){setSharedColor(color,secondary);refresh();};
 
@@ -386,7 +402,13 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     discard_=button(U"丢弃",[this]{resolve(true);}); keep_=button(U"取消",[this]{closePaletteModal();});
 
-    saveBeforeClose_=button(U"保存",[this]{if(saveProject(false))resolve(true);});
+    saveBeforeClose_=button(U"保存",[this]{
+      const bool applicationClose=pending_==Pending::Close;const auto identity=currentDocument().identity();
+      if(saveProject(false)){resolve(true);return;}
+      // Legacy resolveDocumentClose treats a cancelled save as exit cancellation.
+      // A dispatched/queued save owns its continuation and is not a cancellation.
+      if(applicationClose&&pending_==Pending::Close&&currentDocument().identity()==identity&&!backgroundSaveBusy(identity)&&std::none_of(queuedSaves_.begin(),queuedSaves_.end(),[&](const auto& save){return save.identity==identity;}))resolve(false);
+    });for(auto control:{discard_,keep_,saveBeforeClose_})ui_motion::markActionContent(*control);
 
     dialogClose_->setVisible(false);saveBeforeClose_->setVisible(false);
 
@@ -394,18 +416,21 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     layerTooltips_=new ui::TooltipManager;addChild(layerTooltips_);
 
-    layerDescription_=new PixelTextArea(font_,skin_);addChild(layerDescription_);layerDescription_->setVisible(false);layerDescription_->changed=[this](const std::u32string& text){currentDocument().previewLayerDescription(text);refresh();};layerDescription_->cancel=[this]{resolve(false);};
+    layerDescription_=new PixelTextArea(font_,skin_);addChild(layerDescription_);layerDescription_->setVisible(false);layerDescription_->changed=[this](const std::u32string& text){previewLayerProperty(*this,LayerPropertyField::Description,[this,text]{currentDocument().previewLayerDescription(text);});refresh();};layerDescription_->cancel=[this]{resolve(false);};
 
-    layerDisplayColor_=button(U"",[this]{if(pending_!=Pending::LayerOpacity)return;if(!colorEditorPopup_)colorEditorPopup_=std::make_unique<ColorEditorPopup>(font_,skin_,toolIcons_,smoke_?assets_.parent_path()/"color-editor-smoke-size.txt":palettePreferencePath().parent_path()/"color-editor-role-size.txt");std::vector<Pixel> colors;for(const auto& c:currentDocument().palette().entries)if(c.id)colors.push_back(c.color);colorEditorPopup_->open(layerDisplayColor_->bounds(),bounds(),layerDisplayColor_->swatch,U"图层显示颜色",colors,[this](Pixel color){if(pending_==Pending::LayerOpacity){currentDocument().previewLayerDisplayColor(color);layerDisplayColor_->swatch=color;refresh();}},{});});layerDisplayColor_->colorRole=true;layerDisplayColor_->setVisible(false);
-    bindGlobalColorDrag(*layerDisplayColor_,[this](Pixel c){if(pending_==Pending::LayerOpacity){currentDocument().previewLayerDisplayColor(c);layerDisplayColor_->swatch=c;refresh();}});
+    layerDisplayColor_=button(U"",[this]{if(pending_!=Pending::LayerOpacity)return;if(!colorEditorPopup_)colorEditorPopup_=std::make_unique<ColorEditorPopup>(font_,skin_,toolIcons_,smoke_?assets_.parent_path()/"color-editor-smoke-size.txt":palettePreferencePath().parent_path()/"color-editor-role-size.txt");std::vector<Pixel> colors;for(const auto& c:currentDocument().palette().entries)if(c.id)colors.push_back(c.color);colorEditorPopup_->open(layerDisplayColor_->bounds(),bounds(),layerDisplayColor_->swatch,preferenceMessage(*this,U"layers.colorControl"),colors,[this](Pixel color){if(pending_==Pending::LayerOpacity){previewLayerProperty(*this,LayerPropertyField::Color,[this,color]{currentDocument().previewLayerDisplayColor(color);});layerDisplayColor_->swatch=color;layerNoColor_->active=false;refresh();}},{});});layerDisplayColor_->colorRole=true;layerDisplayColor_->setVisible(false);
+    bindGlobalColorDrag(*layerDisplayColor_,[this](Pixel c){if(pending_==Pending::LayerOpacity){previewLayerProperty(*this,LayerPropertyField::Color,[this,c]{currentDocument().previewLayerDisplayColor(c);});layerDisplayColor_->swatch=c;layerNoColor_->active=false;refresh();}});
 
-    layerNoColor_=button(U"无色",[this]{currentDocument().previewLayerDisplayColor({});layerDisplayColor_->swatch=0;refresh();});layerNoColor_->setVisible(false);
+    layerNoColor_=button(U"无色",[this]{previewLayerProperty(*this,LayerPropertyField::Color,[this]{currentDocument().previewLayerDisplayColor({});});layerDisplayColor_->swatch=0xffff7929u;layerNoColor_->active=true;refresh();});layerNoColor_->setVisible(false);
 
-    layerBlendMode_=new PixelDropdown(font_,skin_);addChild(layerBlendMode_);layerBlendMode_->setOptions({U"正常",U"变暗",U"正片叠底",U"颜色加深",U"线性加深",U"变亮",U"滤色",U"颜色减淡",U"线性减淡（添加）",U"叠加",U"柔光",U"强光",U"亮光",U"线性光",U"点光",U"实色混合",U"差值",U"排除",U"减去",U"划分",U"色相",U"饱和度",U"颜色",U"明度"});layerBlendMode_->setVisible(false);layerBlendMode_->changed=[this](int index){currentDocument().previewLayerBlendMode(std::string(layerBlendModeName(LayerBlendMode(index))));refresh();};
+    layerBlendMode_=new PixelDropdown(font_,skin_);addChild(layerBlendMode_);layerBlendMode_->setOptions({U"正常",U"变暗",U"正片叠底",U"颜色加深",U"线性加深",U"变亮",U"滤色",U"颜色减淡",U"线性减淡（添加）",U"叠加",U"柔光",U"强光",U"亮光",U"线性光",U"点光",U"实色混合",U"差值",U"排除",U"减去",U"划分",U"色相",U"饱和度",U"颜色",U"明度"});layerBlendMode_->setVisible(false);layerBlendMode_->changed=[this](int index){previewLayerProperty(*this,LayerPropertyField::Blend,[this,index]{currentDocument().previewLayerBlendMode(std::string(layerBlendModeName(LayerBlendMode(index))));});refresh();};
 
     layerOpacityRange_=new PixelSlider(font_,skin_);addChild(layerOpacityRange_);layerOpacityRange_->setVisible(false);
 
-    layerOpacityRange_->changed=[this](int value){currentDocument().previewLayerOpacity(value/100.0);invalidate();};
+    layerOpacityRange_->changed=[this](int value){previewLayerProperty(*this,LayerPropertyField::Opacity,[this,value]{currentDocument().previewLayerOpacity(value/100.0);});invalidate();};
+    layerOpacityRange_->interactionBegin=[this]{if(auto state=layerPropertyPreview(*this))state->dragging=true;};
+    layerOpacityRange_->interactionCommit=[this]{if(auto state=layerPropertyPreview(*this))state->finish();};
+    layerOpacityRange_->interactionCancel=layerOpacityRange_->interactionCommit;
 
     brushRange_=new PixelSlider(font_,skin_);addChild(brushRange_);brushRange_->setVisible(false);
 
@@ -426,6 +451,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
     menuBar_->setMenu(root);addChild(menuBar_);
 
     homeButton_=new PixelMenuItem(font_,skin_,U"首页");
+    registerMenuLanguage(*this,*homeButton_,"home",U"首页");
 
     homeButton_->available=[this]{return pending_==Pending::None && !currentDocument().active();};
 
@@ -443,15 +469,16 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
                   std::function<void()> action,std::function<bool()> enabled={},std::function<bool()> checked={}) {
 
-      auto entry=new PixelMenuItem(font_,skin_,std::move(title),std::move(shortcut));
+      auto entry=new PixelMenuItem(font_,skin_,title,std::move(shortcut));
+      registerMenuLanguage(*this,*entry,id,title);
 
       entry->menuMarks=&toolIcons_;
 
-      entry->available=[this,enabled,id]{return pending_==Pending::None && (documentOpen_ && !homeOpen_ || id=="openScriptFolder" || id=="diagnostics" || id=="userGuide" || id=="tips" || id=="usageStatistics" || id=="openShortcutSettings" || id=="newDocument" || id=="openDocument" || id=="pasteAsNewDocument" || id=="openAbout" || id=="openLatestRelease" || id=="closeWindow" || id.find("toggle")==0) && (!enabled || enabled());};
+      entry->available=[this,enabled,id]{return pending_==Pending::None && (documentOpen_ && !homeOpen_ || id=="openScriptFolder" || id=="diagnostics" || id=="userGuide" || id=="tips" || id=="openComponentLibrary" || id=="usageStatistics" || id=="openShortcutSettings" || id=="newDocument" || id=="openDocument" || id=="importSpriteSheet" || id=="pasteAsNewDocument" || id=="openAbout" || id=="openLatestRelease" || id=="closeWindow" || id.find("toggle")==0) && (!enabled || enabled());};
 
       entry->checked=std::move(checked);
 
-      entry->Click.connect([this,entry,action,id]{if(entry->available()) {if(id!="undo"&&id!="redo"&&id!="pasteAsNewDocument"&&id!="openAbout"&&id!="openLatestRelease"&&id!="userGuide"&&id!="tips"&&!gradientIoCommand(id))cancelStroke();const auto started=std::chrono::steady_clock::now();diagnostics::recordGlobal("operation-start","menu."+id);try{action();}catch(const std::exception& e){diagnostics::recordGlobal("error","menu."+id,{{"message",std::string(e.what())}});throw;}catch(...){diagnostics::recordGlobal("error","menu."+id,{{"message",std::string("non-standard exception")}});throw;}const double duration=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();diagnostics::recordGlobal("operation-end","menu."+id,{{"outcome",std::string("ok")},{"durationMs",duration}});if(duration>=5000)diagnostics::recordGlobal("operation-slow","menu."+id,{{"durationMs",duration}});refresh();}});
+      entry->Click.connect([this,entry,action,id]{if(entry->available()) {if(id!="undo"&&id!="redo"&&id!="pasteAsNewDocument"&&id!="openAbout"&&id!="openLatestRelease"&&id!="userGuide"&&id!="tips"&&id!="openComponentLibrary"&&!gradientIoCommand(id))cancelStroke();const auto started=std::chrono::steady_clock::now();diagnostics::recordGlobal("operation-start","menu."+id);try{action();}catch(const std::exception& e){diagnostics::recordGlobal("error","menu."+id,{{"message",std::string(e.what())}});throw;}catch(...){diagnostics::recordGlobal("error","menu."+id,{{"message",std::string("non-standard exception")}});throw;}const double duration=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();diagnostics::recordGlobal("operation-end","menu."+id,{{"outcome",std::string("ok")},{"durationMs",duration}});if(duration>=5000)diagnostics::recordGlobal("operation-slow","menu."+id,{{"durationMs",duration}});refresh();}});
 
       menu->addChild(entry);menuItems_[id]=entry;
 
@@ -475,7 +502,7 @@ menuCommands_.bind("exportAllFrames",{[this]{openFramePngExport();},[this]{retur
 
 menuCommands_.bind("exportDocument",{[this]{openDocumentExport();},{},{}});
 
-for(const auto& choice:std::vector<std::pair<std::string,color_mode::Mode>>{{"convertColorModeRgba",color_mode::Mode::Rgba},{"convertColorModeGrayscale",color_mode::Mode::Grayscale}}){const auto mode=choice.second;menuCommands_.bind(choice.first,{[this,mode]{try{if(currentDocument().convertColorMode(mode))refresh();}catch(const std::exception& e){status_=U"颜色模式转换失败："+unicodeText(e.what());refresh();}},[this]{return documentOpen_&&!homeOpen_&&pending_==Pending::None&&!historyGestureBusy()&&!currentDocument().active();},[this,mode]{return currentDocument().colorMode()==mode;}});}
+for(const auto& choice:std::vector<std::pair<std::string,color_mode::Mode>>{{"convertColorModeRgba",color_mode::Mode::Rgba},{"convertColorModeIndexed",color_mode::Mode::Indexed},{"convertColorModeGrayscale",color_mode::Mode::Grayscale}}){const auto mode=choice.second;menuCommands_.bind(choice.first,{[this,mode]{try{if(currentDocument().convertColorMode(mode))refresh();}catch(const std::exception& e){status_=U"颜色模式转换失败："+unicodeText(e.what());refresh();}},[this]{return documentOpen_&&!homeOpen_&&pending_==Pending::None&&!historyGestureBusy()&&!currentDocument().active();},[this,mode]{return currentDocument().colorMode()==mode;}});}
 menuCommands_.bind("canvasResize",{[this]{openCanvasResize();},[this]{return documentOpen_&&!homeOpen_&&pending_==Pending::None&&(!currentDocument().active()||currentDocument().floating());},{}});
 for(const auto& definition:filterPresetDefinitions()){const auto preset=definition.preset;menuCommands_.bind("filter:"+std::string(definition.id),{[this,preset]{openFilterPreset(preset);},[this]{return documentOpen_&&!homeOpen_&&pending_==Pending::None&&(!currentDocument().active()||currentDocument().floating());},{}});}
 menuCommands_.bind("lcdScreen",{[this]{openFilterPreset(FilterPreset::CrtSubtle,0,true);},[this]{return documentOpen_&&!homeOpen_&&pending_==Pending::None&&(!currentDocument().active()||currentDocument().floating())&&currentDocument().timelineSelection().layers.size()==1;},{}});
@@ -535,7 +562,7 @@ menuCommands_.bind("openTimelapse",{[this]{showTimelapse();},[this]{return docum
 menuCommands_.bind("closeDocument",{[this]{ask(Pending::CloseDocument);},[this]{return documentOpen_&&!homeOpen_&&pending_==Pending::None;},{}});
 menuCommands_.bind("save",{[this]{saveProject(false);},{},{}});
 
-menuCommands_.bind("saveAs",{[this]{saveProject(true);},{},{}});
+menuCommands_.bind("saveAs",{[this]{showSaveAs();},{},{}});
 
 menuCommands_.bind("undo",{[this]{requestHistoryAction(workspace::HistoryAction::Undo);},[this]{return historyActionAvailable(workspace::HistoryAction::Undo);},{}});
 
@@ -569,11 +596,11 @@ menuCommands_.bind("resetView",{[this]{
 
  currentView().zoom=16; const auto viewport=canvasViewport();
 
- const int width=int(std::lround(currentDocument().width()*canvasScale()));
+ const double width=std::round(currentDocument().width()*canvasScale());
 
- const int height=int(std::lround(currentDocument().height()*canvasScale()));
+ const double height=std::round(currentDocument().height()*canvasScale());
 
- currentView().canvas=gfx::Rect(viewport.x+(viewport.w-width)/2,viewport.y+(viewport.h-height)/2,width,height);
+ currentView().canvas=gfx::RectT<double>(viewport.x+std::trunc((viewport.w-width)/2),viewport.y+std::trunc((viewport.h-height)/2),width,height);
 
  invalidate();
 
@@ -678,7 +705,7 @@ std::function<void(PixelMenu*,const std::string&)> appendChildren=[&](PixelMenu*
 
   if(e.group){PixelMenu* branch=std::string(e.id)=="scripts"?new ScriptDiscoveryMenu(skin_):new PixelMenu(skin_);
 
-   auto trigger=new PixelMenuItem(font_,skin_,e.title);trigger->setId(e.id);trigger->menuMarks=&toolIcons_;trigger->setSubmenu(branch);parent->addChild(trigger);appendChildren(branch,e.id);
+   auto trigger=new PixelMenuItem(font_,skin_,e.title);registerMenuLanguage(*this,*trigger,e.id,e.title);trigger->setId(e.id);trigger->menuMarks=&toolIcons_;trigger->setSubmenu(branch);parent->addChild(trigger);appendChildren(branch,e.id);
 
   }else{
 
@@ -694,7 +721,7 @@ std::function<void(PixelMenu*,const std::string&)> appendChildren=[&](PixelMenu*
 
 PixelMenu* fileMenu=nullptr;
 
-for(const auto& e:menus::catalog())if(!*e.parent){if(std::string(e.id)=="help"){auto pet=new PixelMenuItem(font_,skin_,U"宠物");pet->setEnabled(false);root->addChild(pet);}auto branch=group(e.title);branch->getOwnerMenuItem()->setId(e.id);if(std::string(e.id)=="file")fileMenu=branch;appendChildren(branch,e.id);}
+for(const auto& e:menus::catalog())if(!*e.parent){auto branch=group(e.title);branch->getOwnerMenuItem()->setId(e.id);registerMenuLanguage(*this,*static_cast<PixelMenuItem*>(branch->getOwnerMenuItem()),e.id,e.title);if(std::string(e.id)=="file")fileMenu=branch;appendChildren(branch,e.id);}
 
     item(fileMenu,"recovery",U"恢复工程",U"",[this]{chooseRecovery();});
 
@@ -702,7 +729,7 @@ for(const auto& e:menus::catalog())if(!*e.parent){if(std::string(e.id)=="help"){
 
     sizeTimer_.Tick.connect([this]{flushSizeGeometry();});
 
-    auto preview=new DialogBackground<PreviewPanel>(font_,skin_,toolIcons_,currentDocument());configureDialogBackground(preview);configureDialogBackground(preview->closeButton());previewPanel_=preview;columnClose_[3]=preview->closeButton();addChild(previewPanel_);
+    auto preview=new DialogBackground<PreviewPanel>(font_,skin_,toolIcons_,currentDocument());configureDialogBackground(preview);configureDialogBackground(preview->closeButton());for(auto child:preview->children())if(auto action=dynamic_cast<DialogBackground<PixelButton>*>(child))configureDialogBackground(action);previewPanel_=preview;columnClose_[3]=preview->closeButton();addChild(previewPanel_);
 
     initializeReferencePanel();initializeProjectRollback();
     createHistoryPanel();
@@ -737,6 +764,7 @@ for(const auto& e:menus::catalog())if(!*e.parent){if(std::string(e.id)=="help"){
     previewPanel_->geometryChanged=[this]{saveWorkspaceSizes();updateNavigationCursor();};
 
     loadWorkspaceSizes();
+    menuCommands_.bind("openComponentLibrary",{[this]{try{showComponentLibrary(font_,skin_,toolIcons_,assets_,display(),bounds(),helpVerify_);requestFocus();refresh();}catch(const std::exception& e){if(helpVerify_)throw;showSaveError(e);errorTitle_=U"无法打开组件库";refresh();}},[this]{return pending_==Pending::None;},{}});
     initializeWorkspacePresets();
     initializeShortcuts();
 
@@ -750,7 +778,7 @@ class ExtensionInputObserver final:public ui::Widget {
 public:
  ExtensionInputObserver(ui::Display* display,std::function<void(bool)> send):ui::Widget(ui::kGenericWidget),display_(display),send_(std::move(send)){for(auto type:{ui::kMouseDownMessage,ui::kMouseMoveMessage,ui::kMouseWheelMessage,ui::kKeyDownMessage})ui::Manager::getDefault()->addMessageFilter(type,this);}
  ~ExtensionInputObserver()override{ui::Manager::getDefault()->removeMessageFilterFor(this);}
- bool onProcessMessage(ui::Message* message)override{if(message->fromFilter()&&(!message->display()||message->display()==display_))send_(message->type()!=ui::kKeyDownMessage);return false;}
+ bool onProcessMessage(ui::Message* message)override{if(message->fromFilter()&&(!message->display()||message->display()==display_)){if(message->type()!=ui::kKeyDownMessage&&nativeJsSpritesHandleMouse(*static_cast<ui::MouseMessage*>(message)))return false;send_(message->type()!=ui::kKeyDownMessage);}return false;}
 };
 }
 struct Editor::ScriptState {
@@ -763,8 +791,9 @@ void Editor::initializeScripts(const std::filesystem::path& root){
   state->host=std::make_unique<ScriptWindowHost>(state->client,font_,skin_,toolIcons_,display(),palettePreferencePath().parent_path()/"color-picker-size.txt",[this](const Document& d){
    using namespace winrt::Windows::Data::Json;JsonArray entries;const auto visible=columnVisibility();
    for(const auto& [name,index]:std::initializer_list<std::pair<const wchar_t*,int>>{{L"color",1},{L"palette",0},{L"layers",2},{L"freeTileInstances",13},{L"history",8},{L"preview",3},{L"reference",9},{L"tileset",11},{L"brushes",12},{L"tabletAssist",10}}){JsonObject item;item.Insert(L"id",JsonValue::CreateStringValue(name));item.Insert(L"visible",JsonValue::CreateBooleanValue(visible[index]));const auto group=docking_.groupOf(index);auto dock=group>=0?docking_.groups[group].dock:panels::Dock::Right;if(!docking_.custom){if(index==0||index==1)dock=panels::Dock::Left;else if(index==2)dock=panels::Dock::Bottom;}const wchar_t* docks[]{L"left",L"right",L"bottom",L"floating"};item.Insert(L"dock",JsonValue::CreateStringValue(docks[int(dock)]));entries.Append(item);}
-   return script::buildMseSnapshot(d,scripts_->localBrushes,entries);
+   return script::buildMseSnapshot(d,scripts_->localBrushes,entries,currentPath().empty()?std::nullopt:std::optional<std::filesystem::path>(currentPath()));
   },[this](Document&& d){addProject(std::move(d));refresh();});
+  state->host->setLanguageProvider([this]{return runtimePreferences_.index("general.language.Select");});
   state->host->samplingChanged=[this](bool active,ColorEditorPopup* target){setColorEditorSampling(active,target);};
   state->host->canvasSamplingInput=[this](ui::Message* message){return processColorEditorCanvasSampling(message);};
   state->host->setNotificationHost([weak=std::weak_ptr<ScriptState>(state)](const std::u32string& message){if(auto active=weak.lock())active->notifications.push_back(message);});
@@ -822,8 +851,9 @@ void Editor::initializeScripts(const std::filesystem::path& root){
    if(scriptSaveClose_){scriptSaveClose_=false;auto callback=new ui::CallbackMessage([this]{requestClose();});callback->setRecipient(ui::Manager::getDefault());ui::Manager::getDefault()->enqueueMessage(callback);}
   });
   state->host->setPlaybackHost([this](Document& d,const script::PlaybackRequest& request){applyScriptPlayback(d,request);});
+  if(!smoke_){try{const auto directory=(root.empty()?script::executableDirectory():root)/"extensions";std::filesystem::create_directories(directory);extension::ensureBuiltinPackage(directory,"moonsprite.pet.nailong",assets_/"bundled-extensions/pet-companion.msext");}catch(const std::exception& error){state->notifications.push_back(U"内置宠物扩展更新失败："+unicodeText(error.what()));}catch(const winrt::hresult_error& error){state->notifications.push_back(U"内置宠物扩展更新失败："+unicodeText(winrt::to_string(error.message())));}}
   state->menus=std::make_unique<ExtensionMenuAdapter>(font_,skin_,toolIcons_,this,menuBar_,palettePreferencePath().parent_path()/"extension-storage.json",[this]{return pending_==Pending::None;},[this]{return documentOpen_&&!homeOpen_;},[this]{return !scripts_||scripts_->client.busy()||!scripts_->queued.empty();},[this](const std::string& id){runScript(id);},[this]{refresh();},[this](const std::u32string& error){status_=error;invalidate();});
-  state->extensions=std::make_unique<extension::JsRuntimeHost>((root.empty()?script::executableDirectory():root)/"extensions",smoke_?root/"extension-runtime-storage.json":palettePreferencePath().parent_path()/"extension-storage.json",extensionWorkspaceServices(),extension::nativeHostServices([this](const winrt::hstring& message){status_=unicodeText(winrt::to_string(message));invalidate();}),[this](const std::string& id){auto status=[this](const winrt::hstring& message){status_=unicodeText(winrt::to_string(message));invalidate();};return diagnostics_?extension::nativeDiagnosticServices(diagnostics_,id,status):extension::DiagnosticServices{{},status,{}};},[weak=std::weak_ptr<ScriptState>(state)](auto host,const auto& token){if(auto live=weak.lock();live&&live->menus)live->menus->bindRuntime(std::move(host),token.extensionId,token.generation);},[weak=std::weak_ptr<ScriptState>(state)](const std::string& id){if(auto live=weak.lock();live&&live->menus)live->menus->unbindRuntime(id);},[this](const std::string& error){status_=U"扩展 Runtime："+unicodeText(error);invalidate();},[this]{return homeOpen_;},[this,root](const std::string& id,const extension::WindowDefinition& definition,extension::JsFormCallbacks callbacks){return std::make_unique<NativeJsForm>(font_,skin_,assets_,display(),smoke_?root:palettePreferencePath().parent_path(),id,definition,std::move(callbacks));});
+  state->extensions=std::make_unique<extension::JsRuntimeHost>((root.empty()?script::executableDirectory():root)/"extensions",smoke_?root/"extension-runtime-storage.json":palettePreferencePath().parent_path()/"extension-storage.json",extensionWorkspaceServices(),extension::nativeHostServices([this](const winrt::hstring& message){status_=unicodeText(winrt::to_string(message));invalidate();}),[this](const std::string& id){auto status=[this](const winrt::hstring& message){status_=unicodeText(winrt::to_string(message));invalidate();};return diagnostics_?extension::nativeDiagnosticServices(diagnostics_,id,status):extension::DiagnosticServices{{},status,{}};},[weak=std::weak_ptr<ScriptState>(state)](auto host,const auto& token){if(auto live=weak.lock();live&&live->menus)live->menus->bindRuntime(std::move(host),token.extensionId,token.generation);},[weak=std::weak_ptr<ScriptState>(state)](const std::string& id){if(auto live=weak.lock();live&&live->menus)live->menus->unbindRuntime(id);},[this](const std::string& error){status_=U"扩展 Runtime："+unicodeText(error);invalidate();},[this]{return homeOpen_;},[this,root](const std::string& id,const extension::WindowDefinition& definition,extension::JsFormCallbacks callbacks)->std::unique_ptr<extension::JsFormPresentation>{if(definition.component==L"sprite")return makeNativeJsSprite(font_,skin_,*this,definition,std::move(callbacks));return std::make_unique<NativeJsForm>(font_,skin_,assets_,display(),smoke_?root:palettePreferencePath().parent_path(),id,definition,std::move(callbacks));});
   auto bridge=std::make_shared<NativeExtensionBridge>();bridge->accepts=[weak=std::weak_ptr<ScriptState>(state)](const std::string& path){auto live=weak.lock();return live&&live->extensions&&live->extensions->acceptsFile(path);};bridge->route=[weak=std::weak_ptr<ScriptState>(state)](auto paths,auto done){if(auto live=weak.lock();live&&live->extensions)live->extensions->routeFiles(std::move(paths),std::move(done));};bridge->publish=[weak=std::weak_ptr<ScriptState>(state)](const auto& event){if(auto live=weak.lock();live&&live->extensions)live->extensions->publish(event);};setProperty(bridge);
   state->extensionInput=std::make_unique<ExtensionInputObserver>(display(),[weak=std::weak_ptr<ScriptState>(state)](bool pointer){if(auto live=weak.lock();live&&live->extensions)live->extensions->interaction(pointer);});
   state->timer.Tick.connect([this]{pumpScripts();});state->timer.start();publishExtensionState();updateScriptsMenu();
@@ -834,7 +864,7 @@ void Editor::stopScripts(){if(auto bridge=nativeExtensionBridge(*this))bridge->a
 void Editor::runScript(const std::string& id){if(!scripts_||scripts_->client.busy()||!scripts_->queued.empty()||pending_!=Pending::None||!documentOpen_||homeOpen_)return;cancelStroke();if(!scripts_->brushes.valid())scripts_->brushes=std::async(std::launch::async,[path=fillBrushLibraryDirectory()]{return PatternBrushLibrary(path).list();});scripts_->queued=id;scripts_->queuedIdentity=currentDocument().identity();scripts_->queuedLayer=currentDocument().layer().id;scripts_->queuedFrame=currentDocument().frame().id;}
 bool Editor::escapeScript(){if(!scripts_||(!scripts_->client.session()&&!scripts_->host->hasReport()))return false;scripts_->host->queueEscape();return true;}
 void Editor::pumpScripts(){
- if(!scripts_||scripts_->pumping)return;auto state=scripts_;state->pumping=true;struct Guard{bool& value;~Guard(){value=false;}} guard{state->pumping};
+ if(!scripts_||scripts_->pumping)return;auto state=scripts_;const int interval=nativeJsSpritesVisible()?16:30;if(state->timer.interval()!=interval)state->timer.setInterval(interval);state->pumping=true;struct Guard{bool& value;~Guard(){value=false;}} guard{state->pumping};
  if(state->brushes.valid()&&state->brushes.wait_for(std::chrono::seconds(0))==std::future_status::ready){try{state->localBrushes=state->brushes.get().brushes;}catch(const std::exception& e){state->queued.clear();state->client.failRequest(e.what());}}
  if(pending_!=Pending::None){publishExtensionState();if(state->extensions)state->extensions->pump();return;}
  if(state->menus)state->menus->pump();
@@ -852,7 +882,7 @@ void Editor::pumpScripts(){
 void Editor::updateScriptsMenu(){
  if(!scriptsMenu_||!scripts_)return;auto& client=scripts_->client;if(!scripts_->publishingMenu)client.refresh();scripts_->menuRevision=client.listingRevision();auto folderItem=menuItems_.at("openScriptFolder");auto children=scriptsMenu_->children();for(auto child:children){scriptsMenu_->removeChild(child);if(child!=folderItem)delete child;}
  if(scripts_->menus)scripts_->menus->request(client.extensionsJson());
- if(scripts_->extensions){scripts_->extensions->observeEditor(extensionEditorSnapshot());scripts_->extensions->reconcile(client.extensionsJson());}
+ if(scripts_->extensions){scripts_->extensions->observeEditor(extensionEditorSnapshot());scripts_->extensions->reconcile(client.extensionsJson(),client.listingRevision());}
  using namespace winrt::Windows::Data::Json;JsonArray list;for(auto value:JsonArray::Parse(winrt::to_hstring(client.scriptsJson())))if(!scripts_->menus||!scripts_->menus->placed(winrt::to_string(value.GetObject().GetNamedString(L"id"))))list.Append(value);
  if(client.loadFailed()||!list.Size()){auto empty=new PixelMenuItem(font_,skin_,client.loading()?U"正在加载脚本…":client.loadFailed()?U"脚本列表读取失败":U"没有可用脚本");empty->setEnabled(false);scriptsMenu_->addChild(empty);}
  else for(const auto& value:list){auto entry=value.GetObject();const auto id=winrt::to_string(entry.GetNamedString(L"id"));auto row=new PixelMenuItem(font_,skin_,unicodeText(winrt::to_string(entry.GetNamedString(L"name"))));row->available=[this]{return scripts_&&!scripts_->client.busy()&&scripts_->queued.empty()&&documentOpen_&&!homeOpen_&&pending_==Pending::None;};row->setId(id.c_str());row->Click.connect([this,id]{runScript(id);});scriptsMenu_->addChild(row);}
@@ -876,7 +906,7 @@ __declspec(noinline) void Editor::smokeScriptWorkspace(const std::filesystem::pa
   auto runBoundary=[&](const std::string& code,bool fail=false){std::ofstream(root/"workspace-check-trace.txt",std::ios::app)<<"\n"<<code<<std::endl;std::ofstream(root/"scripts/workspace-entry.lua")<<code;runScript("workspace-entry.lua");const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(30);do{pumpScripts();std::this_thread::yield();}while((!scripts_->queued.empty()||scripts_->client.running())&&std::chrono::steady_clock::now()<until);if(scripts_->client.running()||(!scripts_->client.error().empty())!=fail)throw std::runtime_error("Formal workspace boundary failed: "+scripts_->client.error());if(fail){if(!escapeScript())throw std::runtime_error("Boundary report missing");pumpScripts();}};
   std::ofstream(root/"workspace-check-trace.txt")<<"start";
   const auto sourceId=currentDocument().identity();const auto originalCount=projects_.size();const auto originalPalette=currentDocument().palette().entries.size();const std::size_t freshPalette=32; // native builtin palette contract
-  runBoundary("app.transaction('create boundary',function() app.activeImage:drawPixel(0,0,0xff123456); mse.document.create{name='Script boundary',width=4,height=2}; mse.palette.create{r=14,g=15,b=16} end)");
+  runBoundary("assert(mse.isSupported('document.create') and mse.capabilities.document.status=='stable'); app.transaction('create boundary',function() app.activeImage:drawPixel(0,0,0xff123456); mse.document.create{name='Script boundary',width=4,height=2}; mse.palette.create{r=14,g=15,b=16} end)");
   if(currentDocument().identity()==sourceId||currentDocument().name()!=U"Script boundary"||currentDocument().width()!=4||currentDocument().height()!=2||projects_.size()!=originalCount+1||currentDocument().palette().entries.size()!=freshPalette+1)throw std::runtime_error("Formal create did not switch active session");
   const auto createdId=currentDocument().identity();auto source=saveProjectIndex(sourceId);if(!source)throw std::runtime_error("Formal boundary source lost");activateProject(*source);if(currentDocument().pixels()[0]!=0xff123456)throw std::runtime_error("Formal boundary source prefix missing");currentDocument().undo();if(currentDocument().pixels()[0])throw std::runtime_error("Formal boundary source undo failed");currentDocument().redo();
   runBoundary("app.transaction(function() mse.document.create{name='Next batch',width=2,height=1}; mse.palette.create{r=2,g=3,b=4} end); app.transaction(function() mse.palette.create{r=5,g=6,b=7} end)");
@@ -891,8 +921,8 @@ __declspec(noinline) void Editor::smokeScriptWorkspace(const std::filesystem::pa
   const auto oldChooser=chooseOpenFile_;chooseOpenFile_=[&](OPENFILENAMEW* chooser){const auto path=(dir/L"open.png").wstring();std::copy(path.begin(),path.end(),chooser->lpstrFile);chooser->lpstrFile[path.size()]=0;chooser->lpstrFile[path.size()+1]=0;return true;};runBoundary("mse.io.open(); mse.palette.create{r=46,g=47,b=48}");if(currentDocument().identity()!=openedId||currentDocument().palette().entries.size()!=importedPalette+3)throw std::runtime_error("Formal chooser success did not use open path");
   chooseOpenFile_=[](OPENFILENAMEW*){return false;};runBoundary("mse.io.open(); mse.palette.create{r=37,g=38,b=39}");chooseOpenFile_=oldChooser;if(currentDocument().identity()!=openedId||currentDocument().palette().entries.size()!=importedPalette+4)throw std::runtime_error("Formal chooser cancellation did not continue");
   runBoundary("mse.document.open{path="+quote(dir/"missing.moonsprite")+"}; mse.palette.create{r=40,g=41,b=42}");if(pending_!=Pending::None||currentDocument().identity()!=openedId||currentDocument().palette().entries.size()!=importedPalette+5)throw std::runtime_error("Formal failed open did not continue");
-  // Unsupported color modes remain explicit; do not advertise full create.
-  runBoundary("mse.document.create{colorMode='indexed'}; mse.palette.create{r=43,g=44,b=45}");if(currentDocument().identity()!=openedId||currentDocument().palette().entries.size()!=importedPalette+6)throw std::runtime_error("Formal create rejection did not continue");
+  // Indexed workspace creation continues subsequent operations in the new session.
+  runBoundary("mse.document.create{colorMode='indexed',width=3,height=2}; mse.palette.create{r=43,g=44,b=45}");if(currentDocument().identity()==openedId||currentDocument().colorMode()!=color_mode::Mode::Indexed||currentDocument().activeSurface().format!=timeline::RasterFormat::Indexed||currentDocument().palette().entries.size()!=freshPalette+2)throw std::runtime_error("Formal indexed creation did not continue");
   const auto ioSource=currentDocument().identity();const auto ioSourcePalette=currentDocument().palette().entries.size();
   runBoundary("assert(mse.isSupported('document.open') and mse.isSupported('io.open')); app.transaction(function() mse.document.create{name='Boundary IO',width=2,height=1}; mse.palette.create{r=70,g=71,b=72}; mse.document.save{saveAs=true,options={name='boundary-saved',format='moonsprite',directory="+quote(dir)+"}}; mse.io.export{format='png-rgba',name='boundary-export',directory="+quote(dir)+"}; mse.palette.create{r=73,g=74,b=75} end)");
   const auto ioId=currentDocument().identity();auto saved=readScriptBoundaryProject(dir/"boundary-saved.moonsprite");
@@ -929,8 +959,68 @@ __declspec(noinline) void Editor::smokeScriptWorkspace(const std::filesystem::pa
 }
 void Editor::smokeScriptEntry(){
  using namespace winrt::Windows::Data::Json;
- smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;currentPlayback().playing=false;replaceDocumentForSmoke(std::move(*std::make_unique<Document>(3,1)));refresh();const auto root=script::executableDirectory()/"script-entry-test-owned";std::filesystem::create_directories(root/"scripts");std::ofstream(root/"test-owned.marker")<<"script entry fixture";std::ofstream(root/"scripts/entry.lua")<<"app.activeImage:drawPixel(1,0,0xff123456); print('entry'); local d=Dialog('Entry'); d:button{id='done',text='Done',onclick=function() app.activeImage:drawPixel(2,0,0xffabcdef); d:close() end}; d:show{wait=false}";
- brushLibraryTestDirectory_=root/"brushes";initializeScripts(root);if(!scripts_)throw std::runtime_error("Script initialization failed");const bool operationOnly=std::wstring(GetCommandLineW()).find(L"--operation-events-only")!=std::wstring::npos;
+ smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;currentPlayback().playing=false;replaceDocumentForSmoke(std::move(*std::make_unique<Document>(3,1)));refresh();const bool helloRuntime=std::wstring(GetCommandLineW()).find(L"--hello-runtime-only")!=std::wstring::npos;const bool petModule=std::wstring(GetCommandLineW()).find(L"--pet-module-only")!=std::wstring::npos;const bool indexedLifecycle=std::wstring(GetCommandLineW()).find(L"--indexed-lifecycle-only")!=std::wstring::npos;const bool indexedCreation=std::wstring(GetCommandLineW()).find(L"--indexed-creation-only")!=std::wstring::npos;const auto root=script::executableDirectory()/(helloRuntime?"hello-runtime-test-owned-"+std::to_string(GetTickCount64()):petModule?"pet-module-test-owned-"+std::to_string(GetTickCount64()):indexedCreation?"indexed-creation-test-owned-"+std::to_string(GetTickCount64()):indexedLifecycle?"indexed-lifecycle-test-owned-"+std::to_string(GetTickCount64()):"script-entry-test-owned");std::filesystem::create_directories(root/"scripts");std::ofstream(root/"test-owned.marker")<<"script entry fixture";std::ofstream(root/"scripts/entry.lua")<<"app.activeImage:drawPixel(1,0,0xff123456); print('entry'); local d=Dialog('Entry'); d:button{id='done',text='Done',onclick=function() app.activeImage:drawPixel(2,0,0xffabcdef); d:close() end}; d:show{wait=false}";
+ if(petModule){std::filesystem::create_directories(root/"extensions");extension::ensureBuiltinPackage(root/"extensions","moonsprite.pet.nailong",assets_/"bundled-extensions/pet-companion.msext");}
+ if(helloRuntime){const auto target=root/"extensions/com.example.hello-runtime";std::filesystem::create_directories(target);std::filesystem::copy(assets_/"examples/hello-runtime",target,std::filesystem::copy_options::recursive|std::filesystem::copy_options::overwrite_existing);extension::RuntimeDirectory::setEnabled(root/"extensions","com.example.hello-runtime",true);}
+ brushLibraryTestDirectory_=root/"brushes";initializeScripts(root);if(!scripts_)throw std::runtime_error("Script initialization failed");const bool operationOnly=std::wstring(GetCommandLineW()).find(L"--operation-events-only")!=std::wstring::npos;if(std::wstring(GetCommandLineW()).find(L"--sprite-ui-only")!=std::wstring::npos){checkNativeJsSprites(font_,skin_,*this,root);stopScripts();return;}
+
+ if(helloRuntime){
+  auto require=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};
+  const auto pixels=currentDocument().canvasPixels();const auto history=currentDocument().historyPosition(),revision=currentDocument().revision();
+  auto wait=[&](auto ready){const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(12);do{pumpScripts();manager()->dispatchMessages();std::this_thread::yield();}while(!ready()&&std::chrono::steady_clock::now()<deadline);if(!ready())throw std::runtime_error("Hello Runtime actual native roundtrip failed: "+utf8Text(status_));};
+  std::function<PixelMenuItem*(ui::Menu*,const std::string&)> find=[&](ui::Menu* menu,const std::string& suffix)->PixelMenuItem*{for(auto child:menu->children())if(auto row=dynamic_cast<PixelMenuItem*>(child)){const std::string id=row->id();if(id.find("com.example.hello-runtime")!=std::string::npos&&id.size()>=suffix.size()&&id.compare(id.size()-suffix.size(),suffix.size(),suffix)==0)return row;if(row->getSubmenu())if(auto found=find(row->getSubmenu(),suffix))return found;}return nullptr;};
+  auto form=[&]()->extension::FormWindow*{for(auto window:display()->getWindows())if(auto view=dynamic_cast<extension::FormWindow*>(window);view&&view->renderedForCheck(L"greeting"))return view;return nullptr;};
+  auto greeting=[&](const std::wstring& text){auto view=form();return view&&view->stateForCheck().loaded()&&!view->stateForCheck().busy()&&view->stateForCheck().view().GetNamedArray(L"nodes").GetObjectAt(0).GetNamedString(L"label")==text;};
+  wait([&]{return find(menuBar_->getMenu(),":hello")&&find(menuBar_->getMenu(),":settings");});find(menuBar_->getMenu(),":hello")->Click();wait([&]{return greeting(L"你好，MoonSprite！");});require(form()->controlForCheck(L"close"),"Actual example close button missing");
+  find(menuBar_->getMenu(),":hello")->Click();wait([&]{return greeting(L"你好，MoonSprite！");});int forms=0;for(auto window:display()->getWindows())if(dynamic_cast<extension::FormWindow*>(window))++forms;require(forms==1,"Reopening Hello command duplicated native form");
+  auto settings=[&](bool reset){bool acted=false;int ticks=0;ui::Timer driver(20,this);driver.Tick.connect([&]{if(++ticks>600)throw std::runtime_error("Hello native settings dialog timed out");for(auto window:display()->getWindows())if(window->id()=="extension-settings:com.example.hello-runtime"){
+   std::vector<ui::Widget*> widgets{window};PixelEntry* entry=nullptr;PixelButton* done=nullptr;PixelButton* restore=nullptr;for(std::size_t i=0;i<widgets.size();++i){for(auto child:widgets[i]->children())widgets.push_back(child);if(widgets[i]->id()=="greeting")entry=dynamic_cast<PixelEntry*>(widgets[i]);if(auto button=dynamic_cast<PixelButton*>(widgets[i])){if(button->caption==U"完成")done=button;if(button->caption==U"重置")restore=button;}}
+   require(entry&&done&&restore,"Hello native settings controls missing");if(reset)restore->Click();else{entry->setText("原生问候 Moon 🌙");entry->Change();}acted=true;driver.stop();done->Click();return;}
+  });driver.start();find(menuBar_->getMenu(),":settings")->Click();wait([&]{return acted;});driver.stop();};
+  settings(false);wait([&]{return greeting(L"原生问候 Moon 🌙");});extension::Storage saved(root/"extension-runtime-storage.json");require(saved.get(u"com.example.hello-runtime",u"preferences").GetObject().GetNamedString(L"greeting")==L"原生问候 Moon 🌙","Actual example settings failed to persist Unicode");
+  auto view=form();const auto r=view->bounds();auto frame=os::instance()->makeRgbaSurface(bounds().x2(),bounds().y2());frame->clear();auto layer=display()->backLayer();const auto prior=layer->surface();layer->setSurface(frame);std::vector<ui::Widget*> widgets{view};try{for(std::size_t i=0;i<widgets.size();++i){auto widget=widgets[i];if(!widget->isVisible())continue;for(auto child:widget->children())widgets.push_back(child);const auto visible=widget->bounds()&r;if(visible.isEmpty())continue;ui::PaintMessage paint(0,visible);widget->sendMessage(&paint);}}catch(...){layer->setSurface(prior);throw;}layer->setSurface(prior);auto crop=os::instance()->makeRgbaSurface(r.w,r.h);crop->clear();ui::Graphics g(crop);g.drawSurface(frame.get(),r,{0,0,r.w,r.h},os::Sampling(),nullptr);writeSmokeFrame(crop.get(),root/"native-form.bmp");
+  dynamic_cast<PixelButton*>(form()->controlForCheck(L"close"))->Click();wait([&]{return !form();});find(menuBar_->getMenu(),":hello")->Click();wait([&]{return greeting(L"原生问候 Moon 🌙");});settings(true);wait([&]{return greeting(L"你好，MoonSprite！");});
+  extension::RuntimeDirectory::setEnabled(root/"extensions","com.example.hello-runtime",false);updateScriptsMenu();wait([&]{return !scripts_->client.loading()&&!form()&&!find(menuBar_->getMenu(),":hello");});require(currentDocument().canvasPixels()==pixels&&currentDocument().historyPosition()==history&&currentDocument().revision()==revision,"Hello Runtime UI mutated artwork/history");stopScripts();std::ofstream(root/"passed.txt")<<"Actual legacy example/native menus/handshake/reopen/Unicode settings live update/reset/persistence/close/disable/artwork isolation passed";std::ofstream("hello-runtime-result-path.txt")<<root.u8string();return;
+ }
+ if(indexedCreation){
+  auto require=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};
+  std::ofstream("indexed-creation-result-path.txt")<<root.u8string();
+  runScriptWorkspace("document.create",R"({"width":3,"height":2,"name":"Indexed workspace","colorMode":"indexed"})");
+  require(currentDocument().colorMode()==color_mode::Mode::Indexed&&currentDocument().activeSurface().format==timeline::RasterFormat::Indexed&&!currentDocument().canUndo()&&currentDocument().palette().entries.size()==33,"Formal indexed workspace creation");
+  NewDocumentDialog dialog(font_,skin_,toolIcons_,root/"indexed-presets.txt",[](std::u32string,int,int){return false;});
+  dialog.createWithMode=[&](std::u32string name,int width,int height,bool record,color_mode::Mode mode){auto made=Document::withBuiltinPalette(width,height,std::move(name),mode);made.mutableTimelapseSettings().enabled=record;addProject(std::move(made));return true;};
+  dialog.setDisplay(display(),false);dialog.setBounds({bounds().x+20,bounds().y+20,320*uiScale,dialog.preferredHeight(320)*uiScale});dialog.smokeIndexed();
+  auto& d=currentDocument();require(d.colorMode()==color_mode::Mode::Indexed&&d.activeSurface().format==timeline::RasterFormat::Indexed&&d.width()==9&&d.height()==7&&d.timelapseSettings().enabled&&d.palette().entries.size()==33&&d.historySize()==0,"Formal indexed dialog creation");
+  const auto ink=d.palette().entries[2].color;d.beginStroke({0,0},ink);d.commitStroke();const auto raw=d.canvasPixels(),visible=d.wandReferencePixels(false);refresh();
+  menuItems_.at("convertColorModeRgba")->Click();require(d.colorMode()==color_mode::Mode::Rgba&&d.canvasPixels()==visible,"Formal indexed to RGBA menu");
+  menuItems_.at("undo")->Click();require(d.colorMode()==color_mode::Mode::Indexed&&d.canvasPixels()==raw,"Formal conversion Undo");menuItems_.at("redo")->Click();require(d.colorMode()==color_mode::Mode::Rgba,"Formal conversion Redo");
+  menuItems_.at("convertColorModeIndexed")->Click();require(d.colorMode()==color_mode::Mode::Indexed&&d.canvasPixels()==raw,"Formal RGBA to indexed menu");const auto history=d.historySize();menuItems_.at("convertColorModeIndexed")->Click();require(d.historySize()==history,"Formal same-mode conversion adds history");
+  menuItems_.at("convertColorModeGrayscale")->Click();require(d.colorMode()==color_mode::Mode::Grayscale,"Formal indexed to grayscale menu");menuItems_.at("undo")->Click();require(d.colorMode()==color_mode::Mode::Indexed&&d.canvasPixels()==raw,"Formal grayscale Undo IDs");
+  const auto output=root/"created-indexed.moonsprite";const auto owner=d.identity();savePath(output,false,false,owner);const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(20);while(pending_==Pending::Saving&&std::chrono::steady_clock::now()<until){saveTick();manager()->dispatchMessages();std::this_thread::sleep_for(std::chrono::milliseconds(1));}require(pending_==Pending::None&&std::filesystem::exists(output)&&!d.dirty(),"Formal indexed creation save");
+  setProperty(std::make_shared<ui::Property>("moonsprite.duplicate-document-open"));openPath(output);require(pending_==Pending::None&&currentDocument().identity()!=owner&&currentDocument().colorMode()==color_mode::Mode::Indexed&&currentDocument().canvasPixels()==raw&&currentDocument().wandReferencePixels(false)==visible,"Formal indexed creation reopen");stopScripts();std::ofstream(root/"indexed-creation-formal-passed.txt")<<"Indexed dialog/preset, workspace creation, conversion menus, Undo/Redo, save and independent reopen passed";return;
+ }
+ if(indexedLifecycle){
+  auto require=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};const auto fixture=script::executableDirectory().parent_path()/"indexed-project-reader-fixtures/indexed-indexed-0-0-0.moonsprite";const auto output=root/("indexed-reopened-"+std::to_string(GetTickCount64())+".moonsprite");
+  std::ofstream("indexed-lifecycle-result-path.txt")<<root.u8string();
+  openPath(fixture);require(pending_==Pending::None&&currentDocument().colorMode()==color_mode::Mode::Indexed,"Formal indexed project open failed");auto& d=currentDocument();const auto raw=d.pixels(),visible=d.wandReferencePixels(false);require(d.activeSurface().format==timeline::RasterFormat::Indexed,"Formal indexed open relabeled IDs as RGBA");const auto history=d.historyPosition();Pixel color=0;for(const auto& entry:d.palette().entries)if((entry.color>>24)&&entry.color!=visible.front()){color=entry.color;break;}require(bool(color>>24),"Indexed fixture has no alternate visible color");d.beginStroke({0,0},color);d.commitStroke();refresh();require(d.historyPosition()==history+1&&d.pixels()!=raw,"Formal indexed edit did not create an ID transaction");const auto edited=d.pixels();menuItems_.at("undo")->Click();require(d.pixels()==raw&&d.wandReferencePixels(false)==visible,"Formal indexed Undo changed original IDs");menuItems_.at("redo")->Click();require(d.pixels()==edited,"Formal indexed Redo lost IDs");
+  const auto owner=d.identity();savePath(output,false,false,owner);const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(20);while(pending_==Pending::Saving&&std::chrono::steady_clock::now()<until){saveTick();manager()->dispatchMessages();std::this_thread::yield();}require(pending_==Pending::None&&std::filesystem::is_regular_file(output)&&!currentDocument().dirty(),"Formal indexed save did not finish");
+  setProperty(std::make_shared<ui::Property>("moonsprite.duplicate-document-open"));openPath(output);require(pending_==Pending::None&&currentDocument().identity()!=owner&&currentDocument().colorMode()==color_mode::Mode::Indexed&&currentDocument().pixels()==edited,"Formal indexed reopen lost mode/IDs or reused original owner");stopScripts();std::ofstream(root/"indexed-lifecycle-formal-passed.txt")<<"Actual indexed project open, ID edit, Undo/Redo, save and independent reopen passed";return;
+ }
+ if(petModule){
+  checkNativeJsSprites(font_,skin_,*this,root);
+  auto waitPet=[&](auto ready){const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(20);do{pumpScripts();manager()->dispatchMessages();std::this_thread::yield();}while(!ready()&&std::chrono::steady_clock::now()<until);if(!ready())throw std::runtime_error("Actual pet module formal entry failed: "+utf8Text(status_));};
+  std::function<PixelMenuItem*(ui::Menu*,const std::string&)> findPet=[&](ui::Menu* menu,const std::string& suffix)->PixelMenuItem*{for(auto child:menu->children())if(auto row=dynamic_cast<PixelMenuItem*>(child)){const std::string id=row->id();if(id.find("moonsprite.pet.nailong")!=std::string::npos&&id.size()>=suffix.size()&&id.compare(id.size()-suffix.size(),suffix.size(),suffix)==0)return row;if(row->getSubmenu())if(auto found=findPet(row->getSubmenu(),suffix))return found;}return nullptr;};
+  waitPet([&]{return !scripts_->client.loading()&&findPet(menuBar_->getMenu(),":dynamic:builtin");});
+  if(!restoreTopMenuEntries(menuBar_->getMenu()))throw std::runtime_error("Pet top menu cannot restore closed menu layout");
+  int petTopCount=0;for(auto child:menuBar_->getMenu()->children())if(auto row=dynamic_cast<PixelMenuItem*>(child)){if(row!=homeButton_&&!row->hasSubmenu())throw std::runtime_error("Obsolete static top menu placeholder remains");if(row->id()=="extension-menu:moonsprite.pet.nailong:pet-menu")++petTopCount;}
+  if(petTopCount!=1)throw std::runtime_error("Actual bundled pet top menu missing or duplicated");
+  auto toggle=findPet(menuBar_->getMenu(),":dynamic:builtin");toggle->Click();waitPet([&]{return nativeJsSpritesVisible();});
+  waitPet([&]{for(const auto& layer:display()->layers())if(layer->surface()&&layer->surface()->width()==160&&layer->surface()->height()==160)return true;return false;});
+  auto managerItem=findPet(menuBar_->getMenu(),":dynamic:manager");if(!managerItem)throw std::runtime_error("Actual pet manager menu missing");managerItem->Click();
+  auto form=[&]()->extension::FormWindow*{for(auto* window:display()->getWindows())if(auto* view=dynamic_cast<extension::FormWindow*>(window);view&&view->controlForCheck(L"newName"))return view;return nullptr;};waitPet([&]{return form()&&!form()->stateForCheck().busy();});auto* entry=dynamic_cast<PixelEntry*>(form()->controlForCheck(L"newName"));if(!entry)throw std::runtime_error("Actual pet native name field missing");entry->setText("原生模块月猫");entry->Change();auto* create=dynamic_cast<PixelButton*>(form()->controlForCheck(L"create"));if(!create)throw std::runtime_error("Actual pet create button missing");create->Click();
+  waitPet([&]{extension::Storage disk(root/"extension-runtime-storage.json");auto pets=disk.get(u"moonsprite.pet.nailong",u"pet-sprites");if(pets.ValueType()!=JsonValueType::Array)return false;for(const auto& item:pets.GetArray())if(item.GetObject().GetNamedString(L"name")==L"原生模块月猫")return form()&&!form()->stateForCheck().busy();return false;});
+  extension::RuntimeDirectory::setEnabled(root/"extensions","moonsprite.pet.nailong",false);updateScriptsMenu();waitPet([&]{return !scripts_->client.loading()&&!nativeJsSpritesVisible()&&!form()&&!findPet(menuBar_->getMenu(),":dynamic:builtin");});stopScripts();std::ofstream(root/"pet-module-formal-passed.txt")<<"Actual bundled pet native menu, rendered sprite, actual FormWindow name/create persistence and disable cleanup passed";return;
+ }
  auto checkPriorEntries=[&]() __declspec(noinline) {
  scripts_->host->setGeometryStorageForCheck(root/("lua-window-geometry-"+std::to_string(GetTickCount64())+".json"));const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(20);while((scripts_->client.loading()||scripts_->brushes.valid())&&std::chrono::steady_clock::now()<end){pumpScripts();std::this_thread::yield();}updateScriptsMenu();bool found=false;for(auto child:scriptsMenu_->children())if(auto row=dynamic_cast<PixelMenuItem*>(child);row&&row->id()=="entry.lua"){row->Click();found=true;break;}if(!found)throw std::runtime_error("Discovered script missing from menu");
  while((!scripts_->queued.empty()||scripts_->client.running())&&std::chrono::steady_clock::now()<end){pumpScripts();std::this_thread::yield();}if(currentDocument().pixels()[1]!=0xff123456||!scripts_->client.session()||scripts_->host->windowCount()!=1||!scripts_->host->hasReport())throw std::runtime_error("Menu run did not apply/show native dialog");runScript("entry.lua");if(!scripts_->queued.empty())throw std::runtime_error("Modeless session allowed rerun");
@@ -948,7 +1038,7 @@ void Editor::smokeScriptEntry(){
   for(const auto* tool:{"tool.move","tool.text","tool.rotate","tool.smooth","tool.airbrush","tool.liquify","tool.magicEraser"}){runShortcutCommand(tool);const auto original=currentTools();picker->testSampling();if(currentTools().moveTool||currentTools().textTool||currentTools().rotateTool||currentTools().smoothTool||currentTools().airbrushTool||currentTools().liquifyTool||currentTools().magicEraserTool)throw std::runtime_error("Sampling retained conflicting tool");picker->finishSampling();if(currentTools().moveTool!=original.moveTool||currentTools().textTool!=original.textTool||currentTools().rotateTool!=original.rotateTool||currentTools().smoothTool!=original.smoothTool||currentTools().airbrushTool!=original.airbrushTool||currentTools().liquifyTool!=original.liquifyTool||currentTools().magicEraserTool!=original.magicEraserTool)throw std::runtime_error("Sampling did not restore original advanced tool");}runShortcutCommand("tool.pencil");
   picker->testSampling();runShortcutCommand("tool.eraser");if(picker->sampling()||colorEditorSampling_||!currentTools().eraser)throw std::runtime_error("Lua sampler did not follow tool change");runShortcutCommand("tool.pencil");
   std::optional<gfx::Point> point;const auto viewport=canvasViewport();for(int y=viewport.y+1;y<viewport.y2()&&!point;y+=std::max(1,viewport.h/20))for(int x=viewport.x+1;x<viewport.x2();x+=std::max(1,viewport.w/20)){gfx::Point at(x,y);if(!picker->bounds().contains(at)&&!dialog->bounds().contains(at)&&canvasDocumentContains(at)){point=at;break;}}
-  if(!point)throw std::runtime_error("Lua sample fixture needs visible canvas");const auto pixel=transformCanvasPoint(*point);const auto expected=sampleEyedropper(currentDocument(),int(std::floor(pixel.x)),int(std::floor(pixel.y)),currentTools().eyedropperSource);
+  if(!point)throw std::runtime_error("Lua sample fixture needs visible canvas");const auto pixel=transformCanvasPoint(*point);const auto expected=sampleEyedropper(currentDocument(),int(std::floor(pixel.x)),int(std::floor(pixel.y)),eyedropperSource_);
   picker->testSampling();ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,*point);down.setDisplay(display());down.setFromFilter(true);if(!picker->onProcessMessage(&down))throw std::runtime_error("Lua sample press leaked to restored drawing tool");
   if(!dialog->busyForCheck()||picker->sampling()||colorEditorSampling_||eyedropperGesture_.active()||picker->hasCapture()||picker->color()!=expected)throw std::runtime_error("Lua sample did not commit/cancel capture on callback busy");
   waitColor();if(!picker->isVisible()||dialog->busyForCheck()||picker->color()!=expected)throw std::runtime_error("Lua sample model replacement lost popup/color");auto returned=JsonArray::Parse(winrt::to_hstring(scripts_->client.session()->dialogsJson)).GetObjectAt(0);bool once=false;for(auto v:returned.GetNamedArray(L"controls")){auto c=v.GetObject();if(c.GetNamedString(L"id")==L"count")once=c.GetNamedString(L"text")==L"1";}if(!once)throw std::runtime_error("Lua sample onchange not delivered exactly once");
@@ -1011,7 +1101,7 @@ void Editor::smokeScriptEntry(){
   // Unique fixture destinations avoid prompting over earlier test-owned exports.
   const auto directory=root/("exports-"+std::to_string(GetTickCount64()));std::filesystem::create_directories(directory);exportMemoryPathOverride_=directory/"settings.txt";
   JsonObject value;value.Insert(L"directory",JsonValue::CreateStringValue(directory.wstring()));const auto encodedDirectory=winrt::to_string(value.GetNamedValue(L"directory").Stringify());
-  auto run=[&](const std::string& source,bool fail=false){std::ofstream(root/"scripts/export-entry.lua")<<source;runScript("export-entry.lua");const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(30);do{pumpScripts();std::this_thread::yield();}while((!scripts_->queued.empty()||scripts_->client.running())&&std::chrono::steady_clock::now()<until);if(!scripts_->queued.empty()||scripts_->client.running()||scripts_->client.error().empty()==fail)throw std::runtime_error("Formal script export failed: "+scripts_->client.error());if(fail){if(!escapeScript())throw std::runtime_error("Export error report Escape refused");pumpScripts();}};
+  auto run=[&](const std::string& source,bool fail=false){std::ofstream(root/"scripts/export-entry.lua")<<"assert(mse.isSupported('io.export') and mse.capabilities.io.status=='stable'); "<<source;runScript("export-entry.lua");const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(30);do{pumpScripts();std::this_thread::yield();}while((!scripts_->queued.empty()||scripts_->client.running())&&std::chrono::steady_clock::now()<until);if(!scripts_->queued.empty()||scripts_->client.running()||scripts_->client.error().empty()==fail)throw std::runtime_error("Formal script export failed: "+scripts_->client.error());if(fail){if(!escapeScript())throw std::runtime_error("Export error report Escape refused");pumpScripts();}};
   auto bytes=[&](const auto& path){std::ifstream input(path,std::ios::binary);return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(input),{});};
   replaceDocumentForSmoke(std::move(*std::make_unique<Document>(3,2)));currentPath().clear();refresh();
   for(const std::string format:{"png-rgba","png-auto","bmp","ico","svg","jpeg","gif","webp","psd","ase","aseprite","moonsprite"}){
@@ -1158,8 +1248,8 @@ void Editor::smokeScriptEntry(){
  };if(!operationOnly)checkPriorEntries();
  auto checkJsRuntime=[&]() __declspec(noinline) {
   const auto package=root/"extensions"/"native-js";std::filesystem::create_directories(package);const auto key="formal-"+std::to_string(GetTickCount64());
-  std::ofstream(package/"manifest.json")<<R"({"schemaVersion":2,"id":"native-js","name":"Native JS","version":"1","apiVersion":"1.0.0","commands":[{"id":"go","name":"Native runtime command","runtimeEvent":"formal"}],"menuItems":[{"id":"edit","menu":"edit","commands":["go"]}],"runtime":{"entry":"runtime.html","permissions":["runtime","commands","storage","ui","windows","events","io"],"resources":{"form":"form.html"}}})";
-  std::ofstream(package/"runtime.html")<<"<script>let drops=0;moonsprite.on('files-dropped',event=>moonsprite.storage.set({key:'formal-drop',value:{name:event.files[0].name,bytes:event.files[0].bytes,count:++drops}}));const exports=[];moonsprite.on('export-complete',event=>{exports.push(event);return moonsprite.storage.set({key:'formal-exports',value:exports});});const observed=[];moonsprite.on('editor-event',event=>{observed.push({name:event.name,detail:event.detail,projectId:event.projectId});return moonsprite.storage.set({key:'formal-events',value:observed});});moonsprite.on('activate',async()=>{await moonsprite.storage.remove({key:'formal-drop'});await moonsprite.storage.remove({key:'formal-events'});await moonsprite.storage.remove({key:'formal-exports'});await moonsprite.storage.set({key:'"<<key<<"',value:'ready'});await moonsprite.runtime.setFileDropTypes({extensions:['.custom']});await moonsprite.ui.notify({message:'JS formal ready'});});moonsprite.on('command',async event=>{await moonsprite.storage.set({key:'"<<key<<"',value:event.event});await moonsprite.ui.notify({message:'JS formal command'});await moonsprite.windows.open({windowId:'profile',resourceId:'form',options:{presentation:'dialog',component:'form',title:'JS profile'}});});</script>";
+  std::ofstream(package/"manifest.json")<<R"({"schemaVersion":2,"id":"native-js","name":"Native JS","version":"1","apiVersion":"1.0.0","commands":[{"id":"go","name":"Native runtime command","runtimeEvent":"formal"}],"menuItems":[{"id":"edit","menu":"edit","commands":["go"]}],"runtime":{"entry":"runtime.html","permissions":["runtime","commands","storage","ui","windows","resources","events","io","document.write"],"resources":{"form":"form.html"}}})";
+  std::ofstream(package/"runtime.html")<<"<script>let drops=0;moonsprite.on('files-dropped',event=>moonsprite.storage.set({key:'formal-drop',value:{name:event.files[0].name,bytes:event.files[0].bytes,count:++drops}}));const exports=[];moonsprite.on('export-complete',event=>{exports.push(event);return moonsprite.storage.set({key:'formal-exports',value:exports});});const observed=[];moonsprite.on('editor-event',event=>{observed.push({name:event.name,detail:event.detail,projectId:event.projectId});return moonsprite.storage.set({key:'formal-events',value:observed});});moonsprite.on('activate',async()=>{await moonsprite.storage.remove({key:'formal-drop'});await moonsprite.storage.remove({key:'formal-events'});await moonsprite.storage.remove({key:'formal-exports'});await moonsprite.storage.set({key:'"<<key<<"',value:'ready'});await moonsprite.runtime.setFileDropTypes({extensions:['.custom']});await moonsprite.ui.notify({message:'JS formal ready'});});moonsprite.on('command',async event=>{if(event.event==='history-undo'||event.event==='history-redo'){await moonsprite.document[event.event==='history-undo'?'undo':'redo']();await moonsprite.ui.notify({message:event.event+'-requested'});return;}await moonsprite.storage.set({key:'"<<key<<"',value:event.event});await moonsprite.ui.notify({message:'JS formal command'});await moonsprite.windows.open({windowId:'profile',resourceId:'form',options:{presentation:'dialog',component:'form',title:'JS profile'}});});</script>";
   std::ofstream(package/"form.html")<<R"HTML(<script>
 let model={name:'Moon'};
 const view=requestId=>moonsprite.window.postMessage({type:'ui-state',status:requestId?'Saved':'Ready',nodes:[{id:'name',type:'input',label:'Name',value:model.name},{id:'profile-save',type:'button',label:'Save',action:{type:'save'}},{id:'profile-close',type:'button',label:'Close',action:{type:'close'}}],...(requestId?{result:{requestId}}:{})});
@@ -1179,6 +1269,16 @@ moonsprite.window.onMessage(async message=>{if(message.type==='close'){await moo
   currentDocument().deselectPixels();currentDocument().beginStroke({0,0},currentDocument().palette().primary^0x00010101u);if(!currentDocument().commitStroke())throw std::runtime_error("History event fixture edit did not commit");refresh();const auto historyPosition=currentDocument().historyPosition();const int undone=operationCount(L"history.undo"),redone=operationCount(L"history.redo");requestHistoryAction(workspace::HistoryAction::Undo);requestHistoryAction(workspace::HistoryAction::Redo);
   waitForm([&]{return operationCount(L"history.undo")==undone+1&&operationCount(L"history.redo")==redone+1;});if(currentDocument().historyPosition()!=historyPosition)throw std::runtime_error("Extension history event fixture changed final position");
   requestHistoryAction(workspace::HistoryAction::Redo);pumpScripts();pumpScripts();if(operationCount(L"history.redo")!=redone+1)throw std::runtime_error("Empty redo published extension completion");
+  // Real JS requests must reach the production history coordinator and return
+  // through the subscribed VM event bridge, including empty-history rejection.
+  const auto jsHistoryProject=std::to_string(currentDocument().identity());
+  const auto jsHistoryPixels=currentDocument().pixels();
+  auto jsHistory=[&](bool redo){extension::RuntimeEvent command;command.type="command";command.commandId="go";command.event=redo?"history-redo":"history-undo";status_.clear();scripts_->extensions->publish(command);waitForm([&]{return status_==(redo?U"history-redo-requested":U"history-undo-requested");});};
+  const auto jsUndone=operationCount(L"history.undo"),jsRedone=operationCount(L"history.redo");
+  jsHistory(false);waitForm([&]{return operationCount(L"history.undo")==jsUndone+1;});if(currentDocument().historyPosition()+1!=historyPosition||currentDocument().pixels()==jsHistoryPixels)throw std::runtime_error("JS request did not undo real editor pixels");
+  jsHistory(true);waitForm([&]{return operationCount(L"history.redo")==jsRedone+1;});if(currentDocument().historyPosition()!=historyPosition||currentDocument().pixels()!=jsHistoryPixels)throw std::runtime_error("JS request did not redo real editor pixels");
+  jsHistory(true);pumpScripts();pumpScripts();if(operationCount(L"history.redo")!=jsRedone+1||currentDocument().historyPosition()!=historyPosition)throw std::runtime_error("Empty JS redo published completion or changed history");
+  for(const auto& item:operationEvents()){auto event=item.GetObject();const auto name=event.GetNamedString(L"name");if((name==L"history.undo"||name==L"history.redo")&&event.GetNamedString(L"projectId")!=winrt::to_hstring(jsHistoryProject))throw std::runtime_error("Real history event project identity lost");}
   currentDocument().beginStroke({0,0},currentDocument().palette().primary^0x00040404u);currentDocument().commitStroke();const auto jumpEnd=currentDocument().historyPosition();const auto undoBeforeJump=operationCount(L"history.undo"),redoBeforeJump=operationCount(L"history.redo");requestHistoryPosition(jumpEnd-2);requestHistoryPosition(jumpEnd);waitForm([&]{return operationCount(L"history.undo")==undoBeforeJump+2&&operationCount(L"history.redo")==redoBeforeJump+2;});requestHistoryPosition(jumpEnd);pumpScripts();pumpScripts();if(operationCount(L"history.undo")!=undoBeforeJump+2||operationCount(L"history.redo")!=redoBeforeJump+2)throw std::runtime_error("Empty history jump published extension completion");
   auto savedEvent=[&](bool exact){for(const auto& item:operationEvents()){auto event=item.GetObject();if(event.GetNamedString(L"name")==L"document.saved"&&event.GetNamedObject(L"detail").GetNamedBoolean(L"fullySaved")==exact)return true;}return false;};
   const auto saveFile=root/"extension-operation-events.moonsprite";const bool priorAsync=asyncSaveForSmoke_;asyncSaveForSmoke_=true;savePath(saveFile,false,false,currentDocument().identity());asyncSaveForSmoke_=priorAsync;if(pending_!=Pending::Saving)throw std::runtime_error("Save event fixture could not start");const auto saveDeadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);while(pending_==Pending::Saving&&std::chrono::steady_clock::now()<saveDeadline){saveTick();manager()->dispatchMessages();std::this_thread::yield();}if(pending_!=Pending::None)throw std::runtime_error("Save event fixture failed");waitForm([&]{return savedEvent(true);});
@@ -1203,6 +1303,26 @@ moonsprite.window.onMessage(async message=>{if(message.type==='close'){await moo
   runToolCommand("tool.eyedropper");pointer(ui::kMouseDownMessage,0);ui::KeyMessage cancelSample(ui::kKeyDownMessage,ui::kKeyEsc,ui::kKeyNoneModifier,0,0);onProcessMessage(&cancelSample);if(eyedropperGesture_.active())throw std::runtime_error("Sampling Escape fixture did not end gesture");pumpScripts();pumpScripts();if(operationCount(L"color.sampled")!=sampleBefore+1)throw std::runtime_error("Cancelled sampling emitted completion");
   if(operationCount(L"drawing.completed")!=drawingBefore+1||operationCount(L"fill.completed")!=fillBefore+2)throw std::runtime_error("No-op/cancel operation emitted completion");
   for(const auto& item:operationEvents()){auto event=item.GetObject();if(event.GetNamedString(L"name")==L"drawing.completed"&&(event.GetNamedObject(L"detail").GetNamedString(L"tool")!=L"pencil"||event.GetNamedString(L"projectId")!=winrt::to_hstring(std::to_string(currentDocument().identity()))))throw std::runtime_error("Stroke completion tool/project mismatch");}
+
+  // Legacy commitFreeTilePlacement records stroke activity even when source
+  // pixels are unchanged: placing/erasing an instance is a completed drawing.
+  const auto priorLayer=currentDocument().layer().id;
+  if(!currentDocument().createFreeTileLayer(U"Completion events"))throw std::runtime_error("Free-tile completion layer fixture");SelectionClipboard completionTile;completionTile.width=completionTile.height=1;completionTile.pixels={0xff335577};if(!currentDocument().pasteFreeTilePixels(completionTile,{2,0}))throw std::runtime_error("Free-tile completion source fixture");currentDocument().setFreeTilePaintMode(true);runToolCommand("tool.pencil");refresh();requestFocus();
+  const auto placementBefore=operationCount(L"drawing.completed");const auto placementHistory=currentDocument().historyPosition();const auto placementInstances=currentDocument().freeTileCel().freeTiles->instances.size();
+  pointer(ui::kMouseDownMessage,0);if(!currentDocument().freeTilePlacementActive())throw std::runtime_error("Free-tile completion pointer did not begin placement");pointer(ui::kMouseUpMessage,0);waitForm([&]{return operationCount(L"drawing.completed")==placementBefore+1;});if(currentDocument().historyPosition()!=placementHistory+1||currentDocument().freeTileCel().freeTiles->instances.size()!=placementInstances+1)throw std::runtime_error("Free-tile completion did not retain actual placement");
+  pointer(ui::kMouseDownMessage,0);ui::KeyMessage cancelPlacement(ui::kKeyDownMessage,ui::kKeyEsc,ui::kKeyNoneModifier,0,0);onProcessMessage(&cancelPlacement);pumpScripts();pumpScripts();if(operationCount(L"drawing.completed")!=placementBefore+1||currentDocument().freeTilePlacementActive()||currentDocument().historyPosition()!=placementHistory+1)throw std::runtime_error("Cancelled free-tile placement emitted completion/history");
+  runToolCommand("tool.eraser");pointer(ui::kMouseDownMessage,0);pointer(ui::kMouseUpMessage,0);waitForm([&]{return operationCount(L"drawing.completed")==placementBefore+2;});if(currentDocument().freeTileCel().freeTiles->instances.size()!=placementInstances)throw std::runtime_error("Free-tile eraser completion lost instance semantics");
+  pointer(ui::kMouseDownMessage,0);pointer(ui::kMouseUpMessage,0);pumpScripts();pumpScripts();if(operationCount(L"drawing.completed")!=placementBefore+2)throw std::runtime_error("Empty free-tile erase emitted completion");
+  const auto lastDrawing=[&]{JsonObject found;for(const auto& item:operationEvents()){auto event=item.GetObject();if(event.GetNamedString(L"name")==L"drawing.completed")found=event;}return found;}();if(lastDrawing.GetNamedObject(L"detail").GetNamedString(L"tool")!=L"eraser"||lastDrawing.GetNamedString(L"projectId")!=winrt::to_hstring(std::to_string(currentDocument().identity())))throw std::runtime_error("Free-tile completion tool/project mismatch");
+
+  // Free-source shape/gradient commits carry stroke activity in the legacy
+  // source transaction, unlike ordinary raster shape/gradient commits.
+  currentDocument().setFreeTilePaintMode(false);useGradientTool();gradientSpec_={};gradientSpec_.start={1,0};gradientSpec_.end={2,0};gradientSpec_.first=0xff112244;gradientSpec_.last=0xffbbddff;currentTools().gradientOptions.contiguous=false;
+  if(!currentDocument().beginGradient({2,0},currentTools().gradientOptions))throw std::runtime_error("Free-source gradient completion fixture");gradientIdentity_=currentDocument().identity();gradientContent_=currentDocument().contentRevision();gradientLayer_=currentDocument().layer().id;gradientFrame_=currentDocument().frame().id;gradientDragging_=true;
+  const auto sourceFillBefore=operationCount(L"fill.completed");if(!applyGradientGesture())throw std::runtime_error("Free-source gradient completion did not apply");waitForm([&]{return operationCount(L"fill.completed")==sourceFillBefore+1;});
+  runToolCommand("tool.shape.rectangle");shapeSpec_={};shapeSpec_.kind=ShapeKind::Rectangle;shapeSpec_.bounds={2,0,1,1};shapeSpec_.start={2,0};shapeSpec_.end={2,0};shapeColor_=0xffee4422;shapeIdentity_=currentDocument().identity();if(!currentDocument().beginShapePreview(Point{2,0}))throw std::runtime_error("Free-source shape completion fixture");shapeDragging_=true;shapeRequest_=true;shapePointer_={2,0};shapeGeometry_={};strokeButton_=ui::kButtonLeft;captureMouse();
+  const auto shapeBefore=operationCount(L"drawing.completed");pointer(ui::kMouseUpMessage,0);waitForm([&]{return operationCount(L"drawing.completed")==shapeBefore+1;});
+  currentDocument().selectLayer(priorLayer);runToolCommand("tool.pencil");refresh();
   smokeExtensionPanelSampling([&]{return operationCount(L"color.sampled");},[&](int expected){waitForm([&]{return operationCount(L"color.sampled")==expected;});});
   auto exportEvents=[&]{extension::Storage disk(root/"extension-runtime-storage.json");auto value=disk.get(u"native-js",u"formal-exports");return value.ValueType()==JsonValueType::Array?value.GetArray():JsonArray{};};
   const auto exportBefore=exportEvents().Size();const auto exportOwner=currentDocument().identity();
@@ -1210,6 +1330,12 @@ moonsprite.window.onMessage(async message=>{if(message.type==='close'){await moo
   framePngAutomatic_=false;beginFramePngExport(root/"extension-event.png",[](const auto&,const auto&){return ExportConflictChoice::OverwriteAll;});drainExport();
   waitForm([&]{return exportEvents().Size()==exportBefore+1;});auto exported=exportEvents().GetObjectAt(exportBefore);if(exported.GetNamedString(L"format")!=L"png-rgba"||exported.GetNamedString(L"projectId")!=winrt::to_hstring(std::to_string(exportOwner)))throw std::runtime_error("Export completion format/project mismatch");
   beginFramePngExport(root/"extension-cancelled.png",[](const auto&,const auto&){return ExportConflictChoice::OverwriteAll;});framePngTask_.cancel();drainExport();pumpScripts();pumpScripts();if(exportEvents().Size()!=exportBefore+1)throw std::runtime_error("Cancelled export emitted completion");
+
+  // A real filesystem failure must not be translated into export success.
+  // All paths belong to this existing fixture; retain failure evidence.
+  const auto exportBlocker=root/("export-parent-file-"+std::to_string(GetTickCount64()));{std::ofstream file(exportBlocker);file<<"test-owned export failure";}
+  const auto failedHistory=currentDocument().historyPosition(),failedRevision=currentDocument().revision();const auto failureBefore=exportEvents().Size();
+  beginFramePngExport(exportBlocker/"failure.png",[](const auto&,const auto&){return ExportConflictChoice::OverwriteAll;});drainExport();pumpScripts();pumpScripts();if(exportEvents().Size()!=failureBefore||currentDocument().historyPosition()!=failedHistory||currentDocument().revision()!=failedRevision||std::filesystem::exists(exportBlocker/"failure.png"))throw std::runtime_error("Failed filesystem export emitted completion or edited document");
   const auto dropped=root/"Pet.CUSTOM";{std::ofstream out(dropped,std::ios::binary);const char bytes[]={char(0),char(128),char(255)};out.write(bytes,3);}
   auto bridge=nativeExtensionBridge(*this);if(!bridge||!bridge->accepts(dropped.u8string()))throw std::runtime_error("Formal custom suffix registration missing");
   const auto identity=currentDocument().identity();

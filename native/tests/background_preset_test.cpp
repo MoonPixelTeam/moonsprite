@@ -1,6 +1,9 @@
 #include "background_preset_library.h"
 #include "background_preset_seeds.h"
 #include "aseprite_io.h"
+#include "image_save.h"
+#include "background_preset_load.h"
+#include "preview_task.h"
 #include <windows.h>
 #include <zlib.h>
 #include <fstream>
@@ -9,7 +12,8 @@ using namespace moon;
 void check(bool v){static unsigned index=0;++index;if(!v)throw std::runtime_error("Background preset regression "+std::to_string(index));}
 std::vector<std::uint8_t> read(const std::filesystem::path& p){std::ifstream f(p,std::ios::binary);return{std::istreambuf_iterator<char>(f),{}};}
 void verifyPng(const StaticImageExport& image){const auto& b=image.png;std::vector<unsigned char> compressed;auto be=[&](int i){return(std::uint32_t(b[i])<<24)|(std::uint32_t(b[i+1])<<16)|(std::uint32_t(b[i+2])<<8)|b[i+3];};for(std::size_t off=8;off+12<=b.size();){auto length=be(int(off));if(std::string(b.begin()+off+4,b.begin()+off+8)=="IDAT")compressed.insert(compressed.end(),b.begin()+off+8,b.begin()+off+8+length);off+=12+length;}std::vector<unsigned char> decoded((image.width*4+1)*image.height);uLongf n=decoded.size();check(uncompress(decoded.data(),&n,compressed.data(),compressed.size())==Z_OK && n==decoded.size());for(int y=0;y<image.height;++y){check(decoded[y*(image.width*4+1)]==0);for(int x=0;x<image.width;++x)for(int c=0;c<4;++c)check(decoded[y*(image.width*4+1)+1+x*4+c]==std::uint8_t(image.pixels[y*image.width+x]>>(c*8)));}}
-int main(){try{
+int wmain(int argc,wchar_t** argv){try{
+ if(argc==3&&std::wstring(argv[1])==L"--list"){BackgroundPresetLibrary library(argv[2]);for(const auto& row:library.list())std::cout<<row.id<<"\t"<<row.name<<"\t"<<(row.builtIn?"true":"false")<<"\n";return 0;}
  // Preset pixels must include the same effects as legacy compositeRegion.
  for(int effect=0;effect<4;++effect){
   timeline::State state;state.frames={{"f",100}};state.layers.push_back({"l",U"Layer"});
@@ -48,6 +52,58 @@ int main(){try{
  for(bool layered:{false,true}){
   Document indexed(4,3);indexed.beginStroke({1,1},indexed.palette().entries.front().color);indexed.commitStroke();indexed.beginStroke({2,1},indexed.palette().entries.back().color);indexed.commitStroke();if(layered){indexed.addLayer();indexed.beginStroke({1,1},indexed.palette().entries.back().color);indexed.commitStroke();indexed.setLayerOpacity(.5);}indexed.addLinkedFrame(true);check(indexed.convertColorMode(color_mode::Mode::Indexed));
   for(const auto selection:{SelectionMask{0,0,4,3,{}},SelectionMask{-1,0,4,3,{}},SelectionMask{1,1,2,1,{1,0}},SelectionMask{0,0,1,1,{}}}){const auto revision=indexed.revision(),history=indexed.historyPosition();const auto raw=indexed.timeline().resolveSurface(indexed.cel().id).surface->pixels;auto actual=encodeSelectionBackgroundPreset(indexed,selection);check(indexed.revision()==revision&&indexed.historyPosition()==history&&indexed.timeline().resolveSurface(indexed.cel().id).surface->pixels==raw);check(indexed.convertColorMode(color_mode::Mode::Rgba));auto expected=encodeSelectionBackgroundPreset(indexed,selection);check(bool(actual)==bool(expected));if(actual){check(actual->width==expected->width&&actual->height==expected->height&&actual->pixels==expected->pixels&&actual->png==expected->png);verifyPng(*actual);}indexed.undo();}
+ }
+ // Decode the same first-frame raster formats accepted by the legacy folder.
+ {Document raster(4,3);raster.beginStroke({1,1},0xff123456);raster.commitStroke();
+  for(auto format:{SaveImageFormat::Png,SaveImageFormat::Jpeg,SaveImageFormat::Webp,SaveImageFormat::Bmp,SaveImageFormat::Gif}){
+   const auto path=owned/(L"format"+std::wstring(saveImageExtension(format)));writeExportBytesAtomic(path,encodeSaveImage(raster,format));
+   const auto tile=decodeBackgroundPresetTile(path);check(tile.width==4&&tile.height==3&&tile.pixels.size()==12);
+   if(format==SaveImageFormat::Png||format==SaveImageFormat::Bmp)check(tile.pixels[5]==0xff123456);
+   if(format==SaveImageFormat::Jpeg){auto jpeg=owned/L"also.JPEG";std::filesystem::copy_file(path,jpeg);check(decodeBackgroundPresetTile(jpeg).pixels==tile.pixels);}
+  }
+  const auto tile=decodeBackgroundPresetTile(owned/L"format.png");Document created(8,6);const auto focus=created.layer().id;const auto history=created.historyPosition();created.createBackgroundLayer(tile,false);check(created.layer().id==focus&&created.historyPosition()==history+1);created.undo();check(created.timeline().state().layers.size()==1);created.redo();check(created.timeline().state().layers.size()==2);
+  auto broken=owned/L"broken.GIF";writeExportBytesAtomic(broken,{'b','a','d'});bool rejected=false;try{decodeBackgroundPresetTile(broken);}catch(const std::exception&){rejected=true;}check(rejected);
+ }
+ // Exercise the same background task used by the dialog with real codecs.
+ {using Work=workspace::PreviewTask<BackgroundPresetLoad>;Work work;
+  auto capture=[owned]()->std::optional<BackgroundPresetLoad>{return BackgroundPresetLoad{owned};};
+  const auto start=workspace::PreviewClock::now();check(work.request(1,workspace::PreviewIntent::Preview,start));
+  std::optional<Work::Completion> result;
+  while(!result&&workspace::PreviewClock::now()-start<std::chrono::seconds(10)){
+   result=work.poll(1,capture,runBackgroundPresetLoad,workspace::PreviewClock::now());
+   if(!result)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(result&&result->error.empty()&&!result->cancelled&&result->task&&result->task->failed==1);
+  auto listing=library.list();std::vector<std::string> expected,actual;
+  for(const auto& preset:listing)if(preset.id!="broken.GIF")expected.push_back(preset.id);
+  for(const auto& loaded:result->task->presets){actual.push_back(loaded.preset.id);check(loaded.tile.width>0&&loaded.tile.height>0&&loaded.tile.pixels.size()==std::size_t(loaded.tile.width)*loaded.tile.height);}
+  check(actual==expected&&!work.busy());
+ }
+ // Force an obsolete completion and owner destruction without timing races.
+ // The production task mechanism must not run a codec on poll or retain UI.
+ {using Work=workspace::PreviewTask<BackgroundPresetLoad>;std::vector<std::function<void()>> queued;
+  auto executor=[&](std::function<void()> job){queued.push_back(std::move(job));};const auto now=workspace::PreviewClock::now();
+  Work work(executor);auto missing=[owned]()->std::optional<BackgroundPresetLoad>{return BackgroundPresetLoad{owned/"must-not-be-created"};};auto current=[owned]()->std::optional<BackgroundPresetLoad>{return BackgroundPresetLoad{owned};};
+  work.request(1,workspace::PreviewIntent::Preview,now);check(!work.poll(1,missing,runBackgroundPresetLoad,now)&&queued.size()==1);
+  work.request(1,workspace::PreviewIntent::Preview,now);queued[0]();
+  check(!work.poll(1,current,runBackgroundPresetLoad,now)&&queued.size()==2&&!std::filesystem::exists(owned/"must-not-be-created"));
+  queued[1]();auto latest=work.poll(1,current,runBackgroundPresetLoad,now);check(latest&&latest->task&&latest->task->directory==owned&&latest->error.empty()&&!work.busy());
+  bool cancelledAfterClose=false;
+  {Work closing(executor);closing.request(1,workspace::PreviewIntent::Preview,now);check(!closing.poll(1,missing,[&](auto& task,const auto& cancelled){cancelledAfterClose=cancelled();return runBackgroundPresetLoad(task,cancelled);},now));}
+  queued.back()();check(cancelledAfterClose&&!std::filesystem::exists(owned/"must-not-be-created"));
+ }
+ // Close while a worker is already in flight, rather than merely queued.
+ {using Work=workspace::PreviewTask<BackgroundPresetLoad>;
+  auto entered=std::make_shared<std::promise<void>>(),release=std::make_shared<std::promise<void>>();
+  auto enteredFuture=entered->get_future();auto gate=release->get_future().share();
+  auto done=std::make_shared<std::promise<bool>>();auto finished=done->get_future();
+  auto closing=std::make_unique<Work>();const auto now=workspace::PreviewClock::now();closing->request(1,workspace::PreviewIntent::Preview,now);
+  closing->poll(1,[owned]()->std::optional<BackgroundPresetLoad>{return BackgroundPresetLoad{owned/"closed-worker-must-not-create"};},[entered,gate,done](auto& task,const auto& cancelled){entered->set_value();gate.wait();const bool stopped=cancelled();const bool result=runBackgroundPresetLoad(task,cancelled);done->set_value(stopped&&!result);return result;},now);
+  const bool started=enteredFuture.wait_for(std::chrono::seconds(5))==std::future_status::ready;
+  auto closed=std::async(std::launch::async,[closing=std::move(closing)]()mutable{closing.reset();});
+  const bool nonblocking=closed.wait_for(std::chrono::seconds(2))==std::future_status::ready;
+  release->set_value();closed.get();const bool drained=finished.wait_for(std::chrono::seconds(5))==std::future_status::ready;
+  check(started&&nonblocking&&drained&&finished.get()&&!std::filesystem::exists(owned/"closed-worker-must-not-create"));
  }
  std::cout<<"Background preset checks passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

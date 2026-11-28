@@ -4,6 +4,19 @@
 #include <winrt/Windows.Data.Json.h>
 
 namespace moon::editor {
+void Editor::initializeRecentColors(bool testing){
+ recentColorsEphemeral_=testing;recentColors_={};if(testing)return;
+ try{recentColors_.load(palettePreferencePath().parent_path()/"recent-colors-v1.txt");}
+ catch(const std::exception& e){recentColorsEphemeral_=true;status_=U"最近颜色读取失败："+unicodeText(e.what());}
+}
+void Editor::persistRecentColors(){
+ if(recentColorsEphemeral_)return;
+ try{std::ostringstream out;for(auto color:recentColors_.values())out<<(color&255)<<' '<<((color>>8)&255)<<' '<<((color>>16)&255)<<' '<<(color>>24)<<'\n';const auto text=out.str();const auto path=palettePreferencePath().parent_path()/"recent-colors-v1.txt";std::filesystem::create_directories(path.parent_path());writeExportBytesAtomic(path,{text.begin(),text.end()});}
+ catch(const std::exception& e){status_=U"最近颜色保存失败："+unicodeText(e.what());}
+}
+void Editor::paintedRecent(RecentPaintKind kind,Pixel color,bool changes,std::optional<Pixel> end){
+ if(recentDrag_.observe(recentColors_,kind,false,color,changes,end)){persistRecentColors();layoutPalette();for(int id:{1,4,5,6,7}){if(id!=1)layoutPickerColumn(id);invalidateRect(columnFrame(id));}}
+}
 void Editor::initializeColorRoles(){
  using namespace winrt::Windows::Data::Json;
  const auto path=colorRolesOverride_.empty()?palettePreferencePath().parent_path()/"color-roles-v1.json":colorRolesOverride_;

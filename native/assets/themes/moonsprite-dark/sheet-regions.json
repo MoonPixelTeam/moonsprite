@@ -1758,10 +1758,10 @@
   },
   {
     "id": "document_frame",
-    "x": 40,
-    "y": 16,
-    "w": 9,
-    "h": 9,
+    "x": 42,
+    "y": 18,
+    "w": 5,
+    "h": 5,
     "source": "native/assets/themes/moonsprite-dark/ATTRIBUTION.md; README.md; dialog-materials.md (user approved native pixel skin)",
     "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
   },

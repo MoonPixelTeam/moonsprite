@@ -1,4 +1,10 @@
 #include "editor.h"
+#include "panel_language.h"
+#include "loop_number_entry.h"
+#include "native_progress_motion.h"
+#include "native_column_clip.h"
+#include "native_ui_motion_layers.h"
+#include "native_tool_rail_grip.h"
 #include "native_global_color_drag.h"
 #include "color_picker_scheme_ui.h"
 #include "ui/move_region.h"
@@ -8,6 +14,7 @@
 #include "preview_panel.h"
 #include "floating_column_surface.h"
 #include "floating_panel_geometry.h"
+#include "popup_panel_sizes.h"
 #include "dialog_background.h"
 #include "interaction_profile.h"
 #include "free_tile_instances_panel.h"
@@ -54,11 +61,25 @@ struct WorkspaceWrites final:ui::Property {
  ~WorkspaceWrites(){timer.stop();error={};poll(true);}
 };
 }
+namespace {
+// styles.css editor-layout/work-area grid transitions. Layout remains owned by
+// the existing Model/Layout; only the published presentation rectangles vary.
+struct WorkspaceMotion final:ui::Property {
+ static constexpr const char* key="moonsprite.workspace-motion";
+ bool initialized=false,readingRaw=false,advance=false,immediate=false;gfx::Rect area;ui_motion::Time frameTime{};
+ std::array<std::string,panels::columnCount> topology;
+ std::array<int,10> base{},workspace{};panels::Geometry geometry;
+ WorkspaceMotion():ui::Property(key){}
+};
+template<class Layout> auto motionFields(Layout& l){return std::array<int*,10>{&l.right,&l.rightX,&l.workX,&l.workW,&l.tabY,&l.top,&l.bottom,&l.split,&l.layerTop,&l.pickerTop};}
+}
 // PreviewPanel.tsx zoom-shortcut handler; reuse the existing anchored preview view.
 
 
 
 panels::Geometry Editor::columnGeometry(gfx::Rect rc)const{InteractionScope interactionScope(0,"geometry");
+    if(const auto motion=std::dynamic_pointer_cast<WorkspaceMotion>(getProperty(WorkspaceMotion::key));motion&&motion->initialized&&!motion->readingRaw&&panelGesture_.id<0&&sizeDrag_==SizeDrag::None&&motion->area.size()==rc.size())return motion->geometry;
+
 
     if(docking_.custom){
       // Public docking fields can change without a revision notification.
@@ -66,7 +87,7 @@ panels::Geometry Editor::columnGeometry(gfx::Rect rc)const{InteractionScope inte
       struct Cache {const Editor* owner=nullptr;panels::Model model;panels::Rect area,viewport;panels::Visibility visible{};panels::Geometry result;};
       static thread_local Cache cache;
       const auto area=dockArea(rc),viewport=floatingArea(rc);const auto visible=columnVisibility();
-      auto sameGroup=[](const panels::Group& a,const panels::Group& b){return a.tabs==b.tabs&&a.active==b.active&&a.dock==b.dock&&a.weight==b.weight&&a.width==b.width&&a.floating==b.floating&&a.floatingArea==b.floatingArea&&a.fixedExtent==b.fixedExtent;};
+      auto sameGroup=[](const panels::Group& a,const panels::Group& b){return a.tabs==b.tabs&&a.active==b.active&&a.dock==b.dock&&a.weight==b.weight&&a.width==b.width&&a.floating==b.floating&&a.floatingArea==b.floatingArea&&a.fixedExtent==b.fixedExtent&&a.lockedExtent==b.lockedExtent;};
       const auto& old=cache.model;
       const bool same=cache.owner==this&&cache.area==area&&cache.viewport==viewport&&cache.visible==visible&&old.leftWidth==docking_.leftWidth&&old.rightWidth==docking_.rightWidth&&old.bottomHeight==docking_.bottomHeight&&old.bottomShare==docking_.bottomShare&&old.groups.size()==docking_.groups.size()&&std::equal(old.groups.begin(),old.groups.end(),docking_.groups.begin(),sameGroup);
       if(!same){cache.result=docking_.layout(area,visible,Layout::gap,viewport);cache.model=docking_;cache.area=area;cache.viewport=viewport;cache.visible=visible;cache.owner=this;}
@@ -86,6 +107,7 @@ bool Editor::columnShown(int id)const{if(advancedActive())return false;return do
 Editor::Layout Editor::workspaceLayout(gfx::Rect rc)const{
 
     Layout l(rc,layersPanelOpen_,dockWidth_,paletteShare_,timelineHeight_,toolRailSide_,int(toolRail_.size()));
+    if(const auto motion=std::dynamic_pointer_cast<WorkspaceMotion>(getProperty(WorkspaceMotion::key));motion&&motion->initialized&&!motion->readingRaw&&panelGesture_.id<0&&sizeDrag_==SizeDrag::None&&motion->area.size()==rc.size()){const auto fields=motionFields(l);for(std::size_t i=0;i<fields.size();++i)*fields[i]=motion->workspace[i];return l;}
 
     if(advancedActive()){l.workX=0;l.workW=rc.w;l.top=advancedMode_==1?Layout::optionsHeight+Layout::gap:0;l.bottom=rc.h;l.layerTop=rc.h+Layout::gap;return l;}
 
@@ -97,7 +119,9 @@ Editor::Layout Editor::workspaceLayout(gfx::Rect rc)const{
 
 Editor::Layout Editor::columnLayout(gfx::Rect rc,int id)const{
 
-    Layout l(rc,layersPanelOpen_,dockWidth_,paletteShare_,timelineHeight_,toolRailSide_,int(toolRail_.size()));if(!docking_.custom)return l;
+    Layout l(rc,layersPanelOpen_,dockWidth_,paletteShare_,timelineHeight_,toolRailSide_,int(toolRail_.size()));
+    if(const auto motion=std::dynamic_pointer_cast<WorkspaceMotion>(getProperty(WorkspaceMotion::key));motion&&motion->initialized&&!motion->readingRaw&&panelGesture_.id<0&&sizeDrag_==SizeDrag::None&&motion->area.size()==rc.size()){const auto fields=motionFields(l);for(std::size_t i=0;i<fields.size();++i)*fields[i]=motion->base[i];}
+    if(!docking_.custom)return l;
 
     auto r=columnGeometry(rc).panel[id];
 
@@ -131,7 +155,7 @@ void Editor::restorePickerSquare(int id) {
 
     // Restore against uncompressed 12px hue/alpha strips, even when the current
     // viewport is too short to expose a usable field.
-    auto fieldSlot=[&]{auto box=columnLayout(rc,id).pickerGradient(runtimePreferences_.flag("colorLayers.recentColorsVisible")&&!currentView().recent.values().empty());box.shrink(1);return PickerBox{0,0,box.w,box.h-24};};
+    auto fieldSlot=[&]{auto box=columnLayout(rc,id).pickerGradient(runtimePreferences_.flag("colorLayers.recentColorsVisible")&&!recentColors_.values().empty());box.shrink(1);return PickerBox{0,0,box.w,box.h-24};};
 
     auto field=fieldSlot();int delta=field.w-field.h;if(std::abs(delta)<=1)return;
 
@@ -160,10 +184,12 @@ void Editor::restorePickerSquare(int id) {
           else if(siblings.size()>1){const int desired=std::clamp(r.w-delta,116,std::max(116,r.w));int remaining=r.w-desired;for(int i:siblings)if(i!=group){docking_.groups[i].width=size(i)+remaining;remaining=0;}}
 
           else docking_.groups[group].fixedExtent=std::clamp(r.w-delta,116,4096);
+          auto& color=docking_.groups[group];color.lockedExtent=color.fixedExtent?color.fixedExtent:std::clamp(r.w-delta,116,std::max(116,group==main?r.w:r.w+size(main)-180));color.fixedExtent=0;color.width=color.lockedExtent;
 
         }else if(siblings.size()>1){int available=0;for(int i:siblings)available+=size(i);const int desired=std::clamp(r.h+delta,80,std::max(80,available-70*int(siblings.size()-1)));int remaining=available-desired;int others=available-r.h;for(int i:siblings)docking_.groups[i].weight=i==group?desired:std::max(1,int(std::round(double(size(i))*remaining/std::max(1,others))));}
 
         else docking_.groups[group].fixedExtent=std::clamp(r.h+delta,80,4096);
+        if(dock!=panels::Dock::Bottom){auto& color=docking_.groups[group];color.lockedExtent=color.fixedExtent?color.fixedExtent:int(color.weight);color.fixedExtent=0;}
 
       }
 
@@ -182,29 +208,12 @@ void Editor::clipColumn(ui::Graphics& g,int id,bool physical)const {
       for(const auto& f:documentPanes_.floating)if(f.document==std::to_string(currentDocument().identity())&&f.pinned)return;
     }
 
-    if(!docking_.custom)return;const auto geometry=columnGeometry(uiLogical(bounds()));const auto damage=g.getClipBounds();gfx::Region clip(damage);const int own=id<0?-1:docking_.groupOf(id);
-    const bool compare=smoke_ && _wgetenv(L"MOONSPRITE_OCCLUSION_REFERENCE");
-    gfx::Region reference;if(compare)reference=damage;
-    const bool forceClip=smoke_ && _wgetenv(L"MOONSPRITE_NO_OCCLUSION_REFERENCE");
-    bool subtracted=false;
-
-    for(int other=0;other<panels::columnCount;++other){if(!geometry.shown[other] || other==id)continue;const int group=docking_.groupOf(other);if(docking_.groups[group].dock!=panels::Dock::Floating)continue;
-
-      if(group==own)continue;
-
-      if(own>=0 && docking_.groups[own].dock==panels::Dock::Floating && (groupFocus(other)<groupFocus(id) || (groupFocus(other)==groupFocus(id) && group<own)))continue;
-
-      auto r=geometry.panel[other];const auto box=uiPhysical(gfx::Rect(r.x,r.y,r.w,r.h));
-      if(compare)reference-=gfx::Region(box);
-      // Subtracting an unrelated column cannot alter this damage region.
-      // Reject before constructing a SkRegion for every child repaint.
-      if(box.intersects(damage)){clip-=gfx::Region(box);subtracted=true;}}
-    if(compare){auto missing=reference;missing-=clip;auto extra=clip;extra-=reference;if(!missing.isEmpty() || !extra.isEmpty())throw std::runtime_error("Column occlusion differs from full subtraction");}
-
-    // The current surface clip already carries the exact (possibly complex)
-    // damage. Intersecting its bounding rectangle cannot change it when no
-    // column was subtracted; avoid a redundant SkRegion clip operation.
-    if(subtracted || forceClip)g.clipRegion(clip);
+    if(!docking_.custom)return;const auto geometry=columnGeometry(uiLogical(bounds()));const auto damage=g.getClipBounds();
+    auto transparent=[this](int column){return ui_motion::enteringColumn(*const_cast<Editor*>(this),column);};
+    const auto result=nativeColumnClip(docking_,geometry,id,damage,uiScale,[this](int column){return groupFocus(column);},transparent);
+    const bool compare=smoke_&&_wgetenv(L"MOONSPRITE_OCCLUSION_REFERENCE"),forceClip=smoke_&&_wgetenv(L"MOONSPRITE_NO_OCCLUSION_REFERENCE");
+    if(compare){gfx::Region reference(damage);const int own=id<0?-1:docking_.groupOf(id);for(int other=0;other<panels::columnCount;++other){if(!geometry.shown[other]||other==id)continue;const int group=docking_.groupOf(other);if(docking_.groups[group].dock!=panels::Dock::Floating||group==own||transparent(other))continue;if(own>=0&&docking_.groups[own].dock==panels::Dock::Floating&&(groupFocus(other)<groupFocus(id)||(groupFocus(other)==groupFocus(id)&&group<own)))continue;const auto r=geometry.panel[other];reference-=gfx::Region(uiPhysical({r.x,r.y,r.w,r.h}));}auto missing=reference;missing-=result.region;auto extra=result.region;extra-=reference;if(!missing.isEmpty()||!extra.isEmpty())throw std::runtime_error("Column occlusion differs from full subtraction");}
+    if(result.subtracted||forceClip)g.clipRegion(result.region);
 
   }
 
@@ -250,7 +259,7 @@ int Editor::widgetColumn(ui::Widget* w)const{
     if(w==timelineHorizontal_ || w==timelineVertical_)return 2;
 
     if(w==freeTileInstanceSettings_||(freeTileInstancesPanel_&&freeTileInstancesPanel_->owns(w)))return freeTileInstancesSeparate_?13:2;
-    if(w==previewPanel_)return 3;
+    if(previewPanel_&&previewPanel_->owns(w))return 3;
     if(referencePanel_&&referencePanel_->owns(w))return 9;
     if(tilesetPanel_&&(tilesetPanel_->owns(w)||w==tilesetDelete_||w==tilesetAdd_))return 11;
     if(brushLibraryPanel_&&(brushLibraryPanel_->owns(w)||std::find(brushLibraryActions_.begin(),brushLibraryActions_.end(),w)!=brushLibraryActions_.end()))return 12;
@@ -266,7 +275,7 @@ int Editor::widgetColumn(ui::Widget* w)const{
 
     for(auto b:swatches_)if(w==b)return 0;
 
-    for(const auto* list:{&layerRows_,&layerEyes_,&layerLocks_,&layerAutoLinks_,&frameHeaders_,&frameCells_,&timelineInactive_})for(auto b:*list)if(w==b)return 2;
+    for(const auto* list:{&layerRows_,&layerEyes_,&layerLocks_,&layerAutoLinks_,&layerContentIcons_,&frameHeaders_,&frameCells_,&timelineInactive_})for(auto b:*list)if(w==b)return 2;
 
     if(w==layerProperties_ || w==layerQuickSettings_ || std::find(layerQuickButtons_.begin(),layerQuickButtons_.end(),w)!=layerQuickButtons_.end())return 2;if(w==layerLabelSeparator_)return 2;return -1;
 
@@ -294,9 +303,69 @@ void Editor::raiseDockWidgets() {
 
     for(int id=0;id<panels::columnCount;++id)if(auto surface=floatingSurfaces_[id]){const bool show=(columnFloating(id) || (docking_.custom && columnFrameTop(id)>0))&&columnShown(id)&&id!=3;surface->setVisible(show);if(show){const auto r=geometry.panel[id];auto frame=columnFrame(id);frame.h=Layout::frame;const auto next=toDisplay(columnFloating(id)?gfx::Rect(r.x,r.y,r.w,r.h):frame);if(surface->bounds()!=next)surface->setBounds(next);}}
 
+    // WorkspacePanels mounts each inspector/bottom group by its real panel
+    // identity. Native tabs use the existing active group's control ownership.
+    const auto entranceRegistry=std::dynamic_pointer_cast<ui_motion::EmbeddedGroups>(getProperty(ui_motion::EmbeddedGroups::key));
+    const bool enterColumns=ui_motion::level==ui_motion::Level::Normal||ui_motion::level==ui_motion::Level::Full;
+    // EditorWorkspaceShell excludes global menus/document tabs/status. Portal
+    // floating panels/documents and modal controls keep their original owners.
+    const bool workspaceShown=!homeOpen_&&documentOpen_;
+    const auto workspaceRect=advancedActive()?clientBounds():gfx::Rect(0,Layout::optionsY*uiScale,bounds().w,std::max(0,bounds().h-(Layout::optionsY+Layout::statusHeight)*uiScale));
+    ui_motion::EmbeddedEntranceLayer::sync(*this,workspaceShown?1:0,workspaceShown?gfx::Rect(workspaceRect).offset(bounds().origin()):gfx::Rect{},[this](ui::Widget& widget){
+      auto direct=&widget;while(direct->parent()&&direct->parent()!=this)direct=direct->parent();if(direct==this||direct->parent()!=this)return false;
+      if(direct==menuBar_||direct==workspaceMenuButton_||direct==homeButton_||direct==documentTabNew_||direct==documentTabClose_||direct==modalSurface_||modalControl(direct)||std::find(topActions_.begin(),topActions_.end(),direct)!=topActions_.end()||std::find(projectCloseButtons_.begin(),projectCloseButtons_.end(),direct)!=projectCloseButtons_.end())return false;
+      const int column=direct==paletteSelectionOverlay_?0:widgetColumn(direct);if(column>=0)return !columnFloating(column);
+      if(!advancedActive())for(const auto& pane:documentPanes_.floating){if(direct->getProperty("moonsprite.document-pane."+pane.document)||direct->getProperty("moonsprite.document-controls."+pane.document))return false;if(pane.document==std::to_string(currentDocument().identity())&&(direct==canvasHorizontal_||direct==canvasVertical_))return false;}
+      return true;
+    },ui_motion::workspaceEntranceKey,false,[this]{
+      const auto rect=advancedActive()?clientBounds():gfx::Rect(0,Layout::optionsY*uiScale,bounds().w,std::max(0,bounds().h-(Layout::optionsY+Layout::statusHeight)*uiScale));gfx::Region region(gfx::Rect(rect).offset(bounds().origin()));
+      if(!advancedActive())for(const auto& pane:documentPanes_.floating)if(!getProperty("moonsprite.pane-return-preview."+pane.document)){const auto& r=pane.initial;region-=gfx::Region(gfx::Rect(int(r.left),int(r.top),int(r.width),int(r.height)));}
+      const auto geometry=columnGeometry(uiLogical(bounds()));for(int id=0;id<panels::columnCount;++id)if(columnShown(id)&&columnFloating(id)&&!ui_motion::enteringColumn(*this,id)){const auto r=geometry.panel[id];region-=gfx::Region(toDisplay({r.x,r.y,r.w,r.h}));}
+      if(pending_!=Pending::None&&!ui_motion::EmbeddedEntranceLayer::active(*this))region-=gfx::Region(dialogDisplayBounds());if(display())for(auto window:display()->getWindows())if(window!=this->window()&&window->isVisible()&&!ui_motion::paintsToGroup(*window))region-=gfx::Region(window->bounds());return region;
+    });
+    // WorkspacePanels::renderDock mounts one stack per fixed dock. The
+    // stack has no independent pixels; its completed child groups receive
+    // the ancestor opacity once in the existing nested compositor.
+    auto dockOf=[this](int id){return columnFloating(id)?panels::Dock::Floating:docking_.custom?docking_.groups[docking_.groupOf(id)].dock:id==2?panels::Dock::Bottom:panels::Dock::Left;};
+    if(enterColumns||(entranceRegistry&&entranceRegistry->columnsSeen))for(int dock=0;dock<3;++dock){
+      gfx::Rect area;for(int id=0;id<panels::columnCount;++id)if(!homeOpen_&&!advancedActive()&&documentOpen_&&columnShown(id)&&int(dockOf(id))==dock){const auto r=geometry.panel[id];area|=toDisplay({r.x,r.y,r.w,r.h});}
+      const auto name=std::string(ui_motion::dockStackEntrancePrefix)+std::to_string(dock);
+      ui_motion::EmbeddedEntranceLayer::sync(*this,area.isEmpty()?0:1,area,[](ui::Widget&){return false;},name.c_str(),false,{},ui_motion::workspaceEntranceKey);
+    }
+    if(enterColumns||(entranceRegistry&&entranceRegistry->columnsSeen))for(int id=0;id<panels::columnCount;++id){
+      const bool show=!homeOpen_&&!advancedActive()&&documentOpen_&&columnShown(id);
+      const auto group=docking_.groupOf(id);std::uint64_t token=1;
+      if(show){token=1469598103934665603ull;auto mix=[&](unsigned value){token^=value+1;token*=1099511628211ull;};mix(columnFloating(id)?3:docking_.custom?unsigned(docking_.groups[group].dock):id==2?2:0);for(int tab:docking_.groups[group].tabs)mix(tab);if(!token)token=1;}
+      const auto name=std::string(ui_motion::columnEntrancePrefix)+std::to_string(id);const auto r=geometry.panel[id];const auto frame=show?toDisplay({r.x,r.y,r.w,r.h}):gfx::Rect{};
+      const auto stackName=std::string(ui_motion::dockStackEntrancePrefix)+std::to_string(int(dockOf(id)));
+      ui_motion::EmbeddedEntranceLayer::sync(*this,show?token:0,frame,[this,id](ui::Widget& widget){const auto group=docking_.groupOf(id);for(auto current=&widget;current&&current!=this;current=current->parent()){const int column=current==paletteSelectionOverlay_?0:widgetColumn(current);if(column>=0&&docking_.groupOf(column)==group)return true;}return false;},name.c_str(),!columnFloating(id),[this,id]{
+        const auto r=columnGeometry(uiLogical(bounds())).panel[id];gfx::Region region(toDisplay({r.x,r.y,r.w,r.h}));for(const auto& pane:documentPanes_.floating)if(!columnFloating(id)||pane.pinned){const auto& r=pane.initial;region-=gfx::Region(gfx::Rect(int(r.left),int(r.top),int(r.width),int(r.height)));}
+        if(pending_!=Pending::None&&!ui_motion::EmbeddedEntranceLayer::active(*this))region-=gfx::Region(dialogDisplayBounds());if(display())for(auto window:display()->getWindows())if(window!=this->window()&&window->isVisible()&&!ui_motion::paintsToGroup(*window))region-=gfx::Region(window->bounds());return region;
+      },columnFloating(id)?nullptr:stackName.c_str());
+    }
+
+    if(!enterColumns&&entranceRegistry)entranceRegistry->columnsSeen=false;
+
     if(stackedPending_!=pending_){stackedPending_=pending_;if(pending_!=Pending::None)dialogFocus_=++overlayClock_;}
 
-    if(modalSurface_){modalSurface_->setVisible(pending_!=Pending::None);if(pending_!=Pending::None && modalSurface_->bounds()!=dialogDisplayBounds())modalSurface_->setBounds(dialogDisplayBounds());}
+    if(modalSurface_){const bool feedback=pending_==Pending::None&&nativeSaveFeedbackComplete(*this);modalSurface_->setVisible(pending_!=Pending::None||feedback);const auto rect=feedback?toDisplay(nativeSaveFeedbackBounds(*this)):dialogDisplayBounds();if((pending_!=Pending::None||feedback)&&modalSurface_->bounds()!=rect)modalSurface_->setBounds(rect);}
+
+    const bool animateModal=modalSurface_&&pending_!=Pending::None&&pending_!=Pending::Preferences&&pending_!=Pending::Saving;
+    ui_motion::EmbeddedEntranceLayer::sync(*this,animateModal?std::uint64_t(pending_):0,animateModal?modalSurface_->bounds():gfx::Rect{},[this](ui::Widget& widget){for(auto current=&widget;current&&current!=this;current=current->parent())if(current==modalSurface_||modalControl(current))return true;return false;});
+
+    // Existing flattened native dialogs keep their actual control identities.
+    // Map the legacy SettingsSection bodies without changing their layout.
+    auto body=[&](const char* suffix,bool shown,std::vector<ui::Widget*> controls,gfx::Rect extra={}){
+      gfx::Rect area=extra;for(auto control:controls)if(control&&control->isVisible())area|=control->bounds();
+      const auto name=std::string(ui_motion::settingsBodyEntrancePrefix)+suffix;
+      ui_motion::EmbeddedEntranceLayer::sync(*this,shown?std::uint64_t(pending_):0,shown?area:gfx::Rect{},[this,controls=std::move(controls)](ui::Widget& widget){for(auto current=&widget;current&&current!=this;current=current->parent())if(std::find(controls.begin(),controls.end(),current)!=controls.end())return true;return false;},name.c_str(),false,{},ui_motion::EmbeddedEntranceLayer::key);
+    };
+    if(enterColumns||entranceRegistry){const auto modal=modalBounds(uiLogical(clientBounds()));
+    body("loop-range",pending_==Pending::LoopSection,{loopInputs_[1],loopInputs_[2],static_cast<LoopNumberEntry*>(loopInputs_[1])->scrubLabel(),static_cast<LoopNumberEntry*>(loopInputs_[2])->scrubLabel()},toDisplay({modal.x+6,modal.y+LoopFormLayout::rangeBar,modal.w-12,LoopFormLayout::rangeField+textControlHeight-LoopFormLayout::rangeBar}));
+    body("loop-playback",pending_==Pending::LoopSection,{loopInputs_[3],loopRepeat_,loopDirection_},toDisplay({modal.x+6,modal.y+LoopFormLayout::direction,modal.w-12,LoopFormLayout::repeat+textControlHeight-LoopFormLayout::direction}));
+    body("sheet-layout",pending_==Pending::SpriteSheet&&sheetPage_==0,{sheetLayouts_[0],sheetLayouts_[1],sheetLayouts_[2],sheetLayouts_[3],sheetButtons_[1],sheetButtons_[4],sheetButtons_[5],sheetValue_});
+    body("sheet-source",pending_==Pending::SpriteSheet&&sheetPage_==1,{sheetButtons_[2],sheetButtons_[3],sheetButtons_[6],sheetSplitLayers_,sheetSplitLoops_});
+    body("sheet-output",pending_==Pending::SpriteSheet&&sheetPage_==2&&sheetOutputFile_,{sheetOpenAfter_,sheetName_,sheetLocation_});}
 
     // Build the requested order first. Repeatedly moving every child to the
     // back shifts the entire sibling vector even when the final order is stable.
@@ -314,7 +383,7 @@ void Editor::raiseDockWidgets() {
       if(id>=4&&id<=7){const auto& p=pickerColumns_[id];raise(p.picker);for(auto w:{p.primary,p.secondary,p.add,p.settings,p.restore})raise(w);for(auto w:p.recent)raise(w);}
       if(id==1){raise(colorPicker_);for(auto w:{pickerPrimary_,pickerSecondary_,pickerAdd_,pickerScheme_,pickerRestore_})raise(w);for(auto w:recentButtons_)raise(w);}
 
-      if(id==2){for(const auto* list:{&layerRows_,&layerEyes_,&layerLocks_,&layerAutoLinks_,&frameHeaders_,&frameCells_,&timelineInactive_})for(auto w:*list)raise(w);raise(layerProperties_);raise(layerQuickSettings_);raise(layerLabelSeparator_);for(auto w:layerQuickButtons_)raise(w);raise(timelineHorizontal_);raise(timelineVertical_);}
+      if(id==2){for(const auto* list:{&layerRows_,&layerEyes_,&layerLocks_,&layerAutoLinks_,&layerContentIcons_,&frameHeaders_,&frameCells_,&timelineInactive_})for(auto w:*list)raise(w);raise(layerProperties_);raise(layerQuickSettings_);raise(layerLabelSeparator_);for(auto w:layerQuickButtons_)raise(w);raise(timelineHorizontal_);raise(timelineVertical_);}
 
       if(id==(freeTileInstancesSeparate_?13:2)){raise(freeTileInstancesPanel_);raise(freeTileInstanceSettings_);}
       if(id==3)raise(previewPanel_);
@@ -340,7 +409,7 @@ void Editor::raiseDockWidgets() {
       if(floating.document==std::to_string(currentDocument().identity())){raise(canvasHorizontal_);raise(canvasVertical_);}
     };
     for(const auto& floating:documentPanes_.floating)if(!floating.pinned)pane(floating);
-    if(pending_!=Pending::None)overlays.push_back(-1);
+    if(pending_!=Pending::None||nativeSaveFeedbackComplete(*this))overlays.push_back(-1);
 
     std::stable_sort(overlays.begin(),overlays.end(),[this](int a,int b){if(a<0)return false;if(b<0)return true;return groupFocus(a)<groupFocus(b);});
 
@@ -349,7 +418,7 @@ void Editor::raiseDockWidgets() {
     for(int id:overlays){if(id<0){raise(modalSurface_);const auto controls=children();for(auto child:controls)if(modalControl(child))raise(child);}}
 
     // Legacy rail180, floating220+, rail with an open flyout240.
-    if(toolRailFlyoutOpen_ && pending_==Pending::None){for(auto button:toolRail_)raise(button);raise(railScrollBar_);}
+    if(toolRailFlyoutOpen_ && pending_==Pending::None){if(auto grip=toolRailGrip(*this))raise(grip);for(auto button:toolRail_)raise(button);raise(railScrollBar_);}
     if(dockFeedback_ && !dockFeedback_->hasFlags(ui::HIDDEN))raise(dockFeedback_);
     for(auto child:children())if(child->getProperty("moonsprite.document-pane-drag-overlay")&&!child->hasFlags(ui::HIDDEN))raise(child);
     std::unordered_set<ui::Widget*> seen;std::vector<ui::Widget*> suffix;suffix.reserve(requested.size());
@@ -358,6 +427,7 @@ void Editor::raiseDockWidgets() {
     const bool ordered=std::equal(suffix.begin(),suffix.end(),children().rbegin());
     if(smoke_ && _wgetenv(L"MOONSPRITE_STACK_REFERENCE")){auto expected=children();for(auto w:requested){expected.erase(std::find(expected.begin(),expected.end(),w));expected.push_back(w);}auto optimized=children();for(auto at=suffix.rbegin();at!=suffix.rend();++at){optimized.erase(std::find(optimized.begin(),optimized.end(),*at));optimized.push_back(*at);}if(expected!=optimized)throw std::runtime_error("Widget stacking optimization differs from sequential raises");}
     if(!ordered)for(auto at=suffix.rbegin();at!=suffix.rend();++at)if(children().back()!=*at)moveChildTo(*at,children().back());
+    if(enterColumns){std::vector<std::string> entranceOrder{ui_motion::workspaceEntranceKey};for(int dock=0;dock<3;++dock)entranceOrder.push_back(std::string(ui_motion::dockStackEntrancePrefix)+std::to_string(dock));for(int id=0;id<panels::columnCount;++id)if(columnShown(id)&&!columnFloating(id))entranceOrder.push_back(std::string(ui_motion::columnEntrancePrefix)+std::to_string(id));for(int id:overlays)if(id>=0)entranceOrder.push_back(std::string(ui_motion::columnEntrancePrefix)+std::to_string(id));ui_motion::EmbeddedEntranceLayer::orderColumns(*this,entranceOrder);}
 
 
   }
@@ -376,7 +446,10 @@ void Editor::beginPanelGesture(int id,const ui::MouseMessage& mouse,int edges,bo
 
 void Editor::finishPanelGesture(bool cancel) {
 
-    if(panelGesture_.id<0)return;if(!cancel)flushDockPointer();else pendingPanelPointer_.reset();const auto d=panelGesture_;panelGesture_={};panelDockTimer_.stop();if(hasCapture())releaseMouse();
+    if(panelGesture_.id<0)return;if(!cancel)flushDockPointer();else pendingPanelPointer_.reset();
+    auto motion=std::dynamic_pointer_cast<WorkspaceMotion>(getProperty(WorkspaceMotion::key));if(motion)motion->immediate=true;
+    struct FinalGeometry{std::shared_ptr<WorkspaceMotion> motion;~FinalGeometry(){if(motion)motion->immediate=false;}}finalGeometry{motion};
+    const auto d=panelGesture_;panelGesture_={};panelDockTimer_.stop();if(hasCapture())releaseMouse();
 
     if(cancel)docking_=d.before;
 
@@ -394,7 +467,7 @@ void Editor::finishPanelGesture(bool cancel) {
 
     const bool geometryOnly=d.moved && (d.edges || d.before.groups[d.before.groupOf(d.id)].dock==panels::Dock::Floating);
 
-    if(cancel || !geometryOnly)refresh();if(!cancel)saveWorkspaceSizes();updateNavigationCursor();
+    if(cancel || !geometryOnly)refresh();else if(motion)setBounds(bounds());if(!cancel)saveWorkspaceSizes();updateNavigationCursor();
 
   }
 
@@ -455,7 +528,7 @@ void Editor::moveFloatingWidgets(int id,gfx::Point delta){
       if(column>=4&&column<=7){const auto& p=pickerColumns_[column];add(p.picker);for(auto w:{p.primary,p.secondary,p.add,p.settings,p.restore})add(w);for(auto w:p.recent)add(w);}
       if(column==1){add(colorPicker_);for(auto w:{pickerPrimary_,pickerSecondary_,pickerAdd_,pickerScheme_,pickerRestore_})add(w);for(auto w:recentButtons_)add(w);}
 
-      if(column==2){for(const auto* list:{&layerRows_,&layerEyes_,&layerLocks_,&layerAutoLinks_,&frameHeaders_,&frameCells_,&timelineInactive_})for(auto w:*list)add(w);add(layerProperties_);add(layerQuickSettings_);add(layerLabelSeparator_);for(auto w:layerQuickButtons_)add(w);}
+      if(column==2){for(const auto* list:{&layerRows_,&layerEyes_,&layerLocks_,&layerAutoLinks_,&layerContentIcons_,&frameHeaders_,&frameCells_,&timelineInactive_})for(auto w:*list)add(w);add(layerProperties_);add(layerQuickSettings_);add(layerLabelSeparator_);for(auto w:layerQuickButtons_)add(w);}
 
       if(column==2){add(timelineHorizontal_);add(timelineVertical_);}
 
@@ -476,7 +549,7 @@ void Editor::moveFloatingWidgets(int id,gfx::Point delta){
 
       const auto geometry=columnGeometry(uiLogical(clientBounds()));
 
-      for(int other=0;other<panels::columnCount;++other){if(!geometry.shown[other] || !columnFloating(other))continue;
+      for(int other=0;other<panels::columnCount;++other){if(!geometry.shown[other] || !columnFloating(other))continue;if(ui_motion::enteringColumn(*this,other))continue;
 
         const int front=docking_.groupOf(other);if(front==group)continue;
 
@@ -493,6 +566,9 @@ void Editor::moveFloatingWidgets(int id,gfx::Point delta){
     };
 
     oldDrawable=visibleRegion();for(auto child:widgets)clean&=child->getUpdateRegion().isEmpty();
+    // During group opacity the back layer contains the underlying scene, so
+    // retain the original repaint fallback instead of blitting that scene.
+    for(int column:docking_.groups[group].tabs)if(ui_motion::enteringColumn(*this,column))clean=false;
 
     if(std::find(widgets.begin(),widgets.end(),previewPanel_)!=widgets.end())clean&=previewPanel_->closeButton()->getUpdateRegion().isEmpty();
 
@@ -503,6 +579,7 @@ void Editor::moveFloatingWidgets(int id,gfx::Point delta){
     if(std::find(widgets.begin(),widgets.end(),paletteSelectionOverlay_)!=widgets.end()){paletteSelectionBorder_.offset(delta);for(auto& edge:paletteSelectionEdges_){edge.border.offset(delta);edge.clip.offset(delta);for(auto& piece:edge.pieces)piece.offset(delta);}}
 
     for(auto child:widgets)child->offsetWidgets(delta.x,delta.y);
+    for(int column:docking_.groups[group].tabs)ui_motion::EmbeddedEntranceLayer::translate(*this,(std::string(ui_motion::columnEntrancePrefix)+std::to_string(column)).c_str(),delta);
 
     const auto newDrawable=visibleRegion();
 
@@ -550,7 +627,7 @@ void Editor::updatePanelGesture(gfx::Point pointer) {
 
     d.moved=true;initializeDocking();const auto rc=uiLogical(bounds());
 
-    if(d.edges>=16){const auto resizedDock=docking_.groups[docking_.groupOf(d.id)].dock;for(auto& group:docking_.groups)if(group.dock==resizedDock)group.fixedExtent=0;const int dx=delta.x/uiScale,dy=delta.y/uiScale;
+    if(d.edges>=16){const auto resizedDock=docking_.groups[docking_.groupOf(d.id)].dock;for(auto& group:docking_.groups)if(group.dock==resizedDock)group.fixedExtent=0;if((d.edges==128&&std::abs(delta.y)>uiScale)||(d.edges==256&&std::abs(delta.x)>uiScale))docking_.releaseLockedExtents(resizedDock);const int dx=delta.x/uiScale,dy=delta.y/uiScale;
 
       if(d.edges==16)docking_.leftWidth=std::clamp(d.before.leftWidth+dx,96,4096);
 
@@ -560,9 +637,9 @@ void Editor::updatePanelGesture(gfx::Point pointer) {
 
       else if(d.neighbor>=0){const int own=docking_.groupOf(d.id);const auto geometry=d.before.layout(dockArea(rc),columnVisibility());const auto next=geometry.panel[d.before.groups[d.neighbor].active];
 
-        if(d.edges==128){double total=0;int count=0;for(const auto& group:d.before.groups)if(group.dock==d.before.groups[own].dock){bool visible=false;for(int tab:group.tabs)visible|=columnVisibility()[tab];if(visible){total+=group.weight;++count;}}
-
-          const double change=std::clamp(dy,std::min(0,70-d.start.h),std::max(0,next.h-70))*total/std::max(1,dockArea(rc).h-2*(count-1));docking_.groups[own].weight=d.before.groups[own].weight+change;docking_.groups[d.neighbor].weight=d.before.groups[d.neighbor].weight-change;
+        if(d.edges==128){const auto dock=d.before.groups[own].dock;bool measured=false;for(const auto& group:d.before.groups)measured|=group.dock==dock&&group.lockedExtent>0;double total=0;int count=0;
+          for(int i=0;i<int(d.before.groups.size());++i){const auto& group=d.before.groups[i];if(group.dock!=dock)continue;int shown=-1;for(int tab:group.tabs)if(geometry.shown[tab])shown=tab;if(shown<0)continue;docking_.groups[i].weight=measured?std::max(1,geometry.panel[shown].h):group.weight;total+=docking_.groups[i].weight;++count;}
+          const double change=std::clamp(dy,std::min(0,70-d.start.h),std::max(0,next.h-70))*total/std::max(1,dockArea(rc).h-2*(count-1));docking_.groups[own].weight+=change;docking_.groups[d.neighbor].weight-=change;
 
         }else{const int change=std::clamp(dx,std::min(0,96-d.start.w),std::max(0,next.w-96));bool ownMain=std::find(d.before.groups[own].tabs.begin(),d.before.groups[own].tabs.end(),2)!=d.before.groups[own].tabs.end();if(ownMain)docking_.groups[d.neighbor].width=std::max(96,next.w-change);else docking_.groups[own].width=std::max(96,d.start.w+change);}
 
@@ -736,7 +813,7 @@ bool Editor::processPanelGesture(ui::Message* msg) {
 
 void Editor::buildColumnContextMenu(PixelMenu& menu,Column column) {
 
-    const char32_t* names[]{U"颜色板",pickerColumnName(1),U"图层",U"预览",pickerColumnName(4),pickerColumnName(5),pickerColumnName(6),pickerColumnName(7),U"历史",U"参考图",U"数位板辅助",U"瓦片集",U"图案笔刷",U"实例图层"};
+    configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
 
     const char* commands[]{"togglePalettePanel","toggleColorPanel","toggleLayersPanel","togglePreviewPanel"};
 
@@ -752,22 +829,22 @@ void Editor::buildColumnContextMenu(PixelMenu& menu,Column column) {
 
     };
 
-    if(int(column)==2||int(column)==13){auto child=new PixelMenu(skin_);auto entry=new PixelMenuItem(font_,skin_,U"显示密度");entry->setSubmenu(child);menu.addChild(entry);const char32_t* labels[]{U"紧凑",U"常规",U"详细",U"扩展",U"大",U"超大"};for(int i=0;i<6;++i){auto item=new PixelMenuItem(font_,skin_,labels[i]);item->menuMarks=&toolIcons_;item->checked=[this,i]{return timelineDensity_==i;};item->Click.connect([this,i]{setTimelineDensity(i);});child->addChild(item);}}
+    if(int(column)==2||int(column)==13){auto child=new PixelMenu(skin_);auto entry=new PixelMenuItem(font_,skin_,preferenceMessage(*this,U"layers.thumbnailSize"));entry->setSubmenu(child);menu.addChild(entry);const char32_t* labels[]{U"layers.density.compact",U"layers.density.normal",U"layers.density.detailed",U"layers.density.expanded",U"layers.density.large",U"layers.density.huge"};for(int i=0;i<6;++i){auto item=new PixelMenuItem(font_,skin_,preferenceMessage(*this,labels[i]));item->menuMarks=&toolIcons_;item->checked=[this,i]{return timelineDensity_==i;};item->Click.connect([this,i]{setTimelineDensity(i);});child->addChild(item);}}
 
-    if(int(column)==13){add(U"实例图层设置","properties",[this]{showFreeTileInstancePanelSettings();});menu.addChild(new PixelMenuSeparator(skin_));}
-    if(int(column)==11){auto item=add(U"清空未使用瓦片","delete",[this]{if(currentDocument().layer().kind=="free-tile"){tilesetPanel_->cancelPending();if(currentDocument().clearUnusedTilesetTiles(tilesetPanel_->selectedTilesetId()))refresh();}else tilesetPanel_->clearUnused();});item->setEnabled(pending_==Pending::None&&tilesetPanel_&&(tilesetPanel_->canManage()||tilesetPanel_->canAddSource()));menu.addChild(new PixelMenuSeparator(skin_));}
-    add(U"隐藏 "+std::u32string(names[int(column)])+U" 栏目","eyeOff",[this,column]{cancelStroke();if(int(column)==13){freeTileInstancesOpen_=false;refresh();}else if(int(column)==12)menuCommands_.invoke("toggleBrushLibraryPanel");else if(int(column)==11)menuCommands_.invoke("toggleTilesetPanel");else if(int(column)==10)menuCommands_.invoke("panelTabletAssist");else if(int(column)==9)menuCommands_.invoke("panelReference");else if(int(column)==8)menuCommands_.invoke("panelHistory");else if(panels::isPicker(int(column)))togglePickerColumn(int(column));else {const char* commands[]{"togglePalettePanel","toggleColorPanel","toggleLayersPanel","togglePreviewPanel"};menuCommands_.invoke(commands[int(column)]);}});
+    if(int(column)==13){add(preferenceMessage(*this,U"freeTiles.instanceLayerSettings"),"properties",[this]{showFreeTileInstancePanelSettings();});menu.addChild(new PixelMenuSeparator(skin_));}
+    if(int(column)==11){auto item=add(preferenceMessage(*this,U"tileset.clearUnused"),"delete",[this]{if(currentDocument().layer().kind=="free-tile"){tilesetPanel_->cancelPending();if(currentDocument().clearUnusedTilesetTiles(tilesetPanel_->selectedTilesetId()))refresh();}else tilesetPanel_->clearUnused();});item->setEnabled(pending_==Pending::None&&tilesetPanel_&&(tilesetPanel_->canManage()||tilesetPanel_->canAddSource()));menu.addChild(new PixelMenuSeparator(skin_));}
+    add(panelLanguageFormat(preferenceMessage(*this,U"panel.hide"),panelLanguageName(*this,int(column))),"eyeOff",[this,column]{cancelStroke();if(int(column)==13){freeTileInstancesOpen_=false;refresh();}else if(int(column)==12)menuCommands_.invoke("toggleBrushLibraryPanel");else if(int(column)==11)menuCommands_.invoke("toggleTilesetPanel");else if(int(column)==10)menuCommands_.invoke("panelTabletAssist");else if(int(column)==9)menuCommands_.invoke("panelReference");else if(int(column)==8)menuCommands_.invoke("panelHistory");else if(panels::isPicker(int(column)))togglePickerColumn(int(column));else {const char* commands[]{"togglePalettePanel","toggleColorPanel","toggleLayersPanel","togglePreviewPanel"};menuCommands_.invoke(commands[int(column)]);}});
 
     menu.addChild(new PixelMenuSeparator(skin_));
 
-    const char32_t* docks[]{U"停靠到左侧",U"停靠到右侧",U"停靠到底部",U"设为悬浮栏目"};
+    const char32_t* docks[]{U"panel.dock.left",U"panel.dock.right",U"panel.dock.bottom",U"panel.dock.floating"};
 
     const int current=int(docking_.groups[docking_.groupOf(int(column))].dock);
 
-    for(int i=0;i<4;++i)add(docks[i],i==current?"check":"move",[this,column,i]{dockColumn(int(column),panels::Dock(i));});
+    for(int i=0;i<4;++i)add(preferenceMessage(*this,docks[i]),i==current?"check":"move",[this,column,i]{dockColumn(int(column),panels::Dock(i));});
 
-    if(int(column)==9){menu.addChild(new PixelMenuSeparator(skin_));auto item=add(U"查看相对明暗","",[this]{referenceSession().relativeLuminance=!referenceSession().relativeLuminance;syncReferencePanels();});item->checked=[this]{return referenceSession().relativeLuminance;};}
-    if(column==Column::Preview){menu.addChild(new PixelMenuSeparator(skin_));auto item=add(U"查看相对明暗","",[this]{previewPanel_->toggleRelativeLuminance();});item->checked=[this]{return previewPanel_->relativeLuminance();};}
+    if(int(column)==9){menu.addChild(new PixelMenuSeparator(skin_));auto item=add(preferenceMessage(*this,U"preview.relativeLuminance"),"",[this]{referenceSession().relativeLuminance=!referenceSession().relativeLuminance;syncReferencePanels();});item->checked=[this]{return referenceSession().relativeLuminance;};}
+    if(column==Column::Preview){menu.addChild(new PixelMenuSeparator(skin_));auto item=add(preferenceMessage(*this,U"preview.relativeLuminance"),"",[this]{previewPanel_->toggleRelativeLuminance();});item->checked=[this]{return previewPanel_->relativeLuminance();};}
 
   }
 
@@ -845,7 +922,7 @@ gfx::Rect Editor::canvasViewport() const {
 
     auto r=canvasFullViewport();if(!runtimePreferences_.flag("editing.canvasViewScrollbarsEnabled"))return r;
 
-    const double a=currentView().rotation.degrees*3.14159265358979323846/180;const gfx::Size b(int(std::ceil(std::abs(std::cos(a))*currentView().canvas.w+std::abs(std::sin(a))*currentView().canvas.h)),int(std::ceil(std::abs(std::sin(a))*currentView().canvas.w+std::abs(std::cos(a))*currentView().canvas.h)));const bool horizontal=b.w>r.w,vertical=b.h>r.h;
+    const double a=currentView().rotation.degrees*3.14159265358979323846/180;const gfx::SizeT<double> b(std::ceil(std::abs(std::cos(a))*currentView().canvas.w+std::abs(std::sin(a))*currentView().canvas.h),std::ceil(std::abs(std::sin(a))*currentView().canvas.w+std::abs(std::cos(a))*currentView().canvas.h));const bool horizontal=b.w>r.w,vertical=b.h>r.h;
 
     if(vertical || b.h>r.h-(horizontal?6*uiScale:0))r.w-=6*uiScale;
 
@@ -862,11 +939,11 @@ void Editor::layoutCanvasScrollBars() {
  if(state->layingOut)return;
  state->layingOut=true;struct Reset{bool& value;~Reset(){value=false;}} reset{state->layingOut};
  auto configure=[&](PixelScrollBar* bar,bool vertical){
-  const auto r=canvasViewport(),full=canvasFullViewport(),b=canvasDisplayBounds();
-  const int size=vertical?b.h:b.w,start=vertical?r.y:r.x,page=vertical?r.h:r.w,origin=vertical?b.y:b.x;
-  const int upper=clampCanvasAxis(INT_MAX,start,page,size),lower=clampCanvasAxis(INT_MIN,start,page,size);
+  const auto r=canvasViewport(),full=canvasFullViewport();const auto b=canvasDisplayBounds();
+  const double size=vertical?b.h:b.w,origin=vertical?b.y:b.x;const int start=vertical?r.y:r.x,page=vertical?r.h:r.w;
+  const double upper=clampVirtualCanvasAxis(INFINITY,start,page,size),lower=clampVirtualCanvasAxis(-INFINITY,start,page,size);const double unit=std::max(1.,(upper-lower+page)/(INT_MAX-1.));
   const auto track=PixelScrollBar::gridBounds(r,vertical);if(bar->bounds()!=track)bar->setDockBounds(track);
-  bar->configure(upper-lower+page,page,upper-origin);bar->wheelStep=24*uiScale;
+  bar->configure(int(std::ceil((upper-lower+page)/unit)),std::max(1,int(std::lround(page/unit))),int(std::lround((upper-origin)/unit)));bar->wheelStep=std::max(1,int(std::lround(24*uiScale/unit)));
   bar->setVisible(!getProperty("moonsprite.pane-return-preview."+std::to_string(currentDocument().identity()))&&documentOpen_&&!homeOpen_&&(vertical?r.w<full.w:r.y2()<full.y2()));bar->setEnabled(pending_==Pending::None&&!currentDocument().active());
  };
  configure(canvasHorizontal_,false);configure(canvasVertical_,true);
@@ -896,8 +973,8 @@ void Editor::layoutCanvasScrollBars() {
      const auto beforeSession=activeSession_;const auto beforeDocument=activeDocument_;
      activeSession_=owner;activeDocument_=owner->value;
      struct RestoreOwner{Editor& e;std::shared_ptr<ProjectSession> session;std::shared_ptr<Document> document;~RestoreOwner(){e.activeSession_=session;e.activeDocument_=document;}} restore{*this,beforeSession,beforeDocument};
-     const auto v=canvasViewport(),b=canvasDisplayBounds();const int upper=clampCanvasAxis(INT_MAX,axis?v.y:v.x,axis?v.h:v.w,axis?b.h:b.w);
-     panCanvasDisplay(axis?0:upper-value-b.x,axis?upper-value-b.y:0);constrainCanvas();saveDocumentView();
+     const auto v=canvasViewport();const auto b=canvasDisplayBounds();const double size=axis?b.h:b.w,start=axis?v.y:v.x,page=axis?v.h:v.w;const double upper=clampVirtualCanvasAxis(INFINITY,start,page,size),lower=clampVirtualCanvasAxis(-INFINITY,start,page,size),unit=std::max(1.,(upper-lower+page)/(INT_MAX-1.));
+     panCanvasDisplay(axis?0:upper-value*unit-b.x,axis?upper-value*unit-b.y:0);constrainCanvas();saveDocumentView();
      activeSession_=beforeSession;activeDocument_=beforeDocument;layoutCanvasScrollBars();invalidateRect(documentPaneBounds(std::to_string(owner->value->identity())));
     };
    }
@@ -915,11 +992,10 @@ gfx::Rect Editor::changedCanvasPixels() const {
 
     const double scale=canvasScale();
 
-    const int left=int(std::floor(currentView().canvas.x+region.x*scale))-1,top=int(std::floor(currentView().canvas.y+region.y*scale))-1;
-
-    const int right=int(std::ceil(currentView().canvas.x+(region.x+region.w)*scale))+1,bottom=int(std::ceil(currentView().canvas.y+(region.y+region.h)*scale))+1;
-
-    return gfx::Rect(left,top,right-left,bottom-top)&canvasViewport();
+    const double left=std::floor(currentView().canvas.x+region.x*scale)-1,top=std::floor(currentView().canvas.y+region.y*scale)-1;
+    const double right=std::ceil(currentView().canvas.x+(region.x+region.w)*scale)+1,bottom=std::ceil(currentView().canvas.y+(region.y+region.h)*scale)+1;
+    const auto visible=gfx::RectT<double>(left,top,right-left,bottom-top).createIntersection(gfx::RectT<double>(canvasViewport()));
+    return projectCanvasDrawingBounds(visible);
 
   }
 
@@ -931,7 +1007,8 @@ void Editor::invalidateStrokePixels(std::uint64_t before) {
 
     if(timelineThumbnailSize()){layoutLayers();invalidateTimelineGrid();}
 
-    if(recentDrag_.observe(currentView().recent,RecentPaintKind::Draw,currentTools().eraser,strokeColor_,true)) {
+    if(recentDrag_.observe(recentColors_,RecentPaintKind::Draw,currentTools().eraser,strokeColor_,true)) {
+      persistRecentColors();
 
       layoutPalette();const auto rc=uiLogical(bounds());const auto l=columnLayout(rc,0);auto dock=l.pickerPanel();dock.offset(rc.x,rc.y);invalidateRect(uiPhysical(dock));
 
@@ -946,19 +1023,18 @@ void Editor::invalidateStrokePixels(std::uint64_t before) {
 void Editor::fitCanvas() {
 
     if((documentPanes_.visible()||!documentPanes_.floating.empty())&&!advancedActive()){
-      const auto area=canvasViewport();currentView().zoom=std::max(1,std::min(8,std::min((area.w/uiScale-24)/currentDocument().width(),(area.h/uiScale-24)/currentDocument().height())));
-      const int w=int(currentDocument().width()*canvasScale()),h=int(currentDocument().height()*canvasScale());currentView().canvas={area.center().x-w/2,area.center().y-h/2,w,h};layoutCanvasScrollBars();invalidate();return;
+      const auto area=canvasViewport();currentView().zoom=std::max(1,std::min(8,std::min((area.w/canvasBackingScale-24*uiScale/canvasBackingScale)/currentDocument().width(),(area.h/canvasBackingScale-24*uiScale/canvasBackingScale)/currentDocument().height())));
+      const double w=std::round(currentDocument().width()*canvasScale()),h=std::round(currentDocument().height()*canvasScale());currentView().canvas={area.center().x-w/2,area.center().y-h/2,w,h};layoutCanvasScrollBars();invalidate();return;
     }
 
     const auto rc=uiLogical(bounds()); const auto l=workspaceLayout(rc);
 
-    currentView().zoom=std::max(1,std::min(8,std::min((l.workW-24)/currentDocument().width(),(l.workspaceContent().h-24)/currentDocument().height())));
+    currentView().zoom=std::max(1,std::min(8,std::min(((l.workW-24)*uiScale/canvasBackingScale)/currentDocument().width(),((l.workspaceContent().h-24)*uiScale/canvasBackingScale)/currentDocument().height())));
 
-    currentView().canvas=uiPhysical(gfx::Rect(rc.x+l.workX+(l.workW-currentDocument().width()*currentView().zoom)/2,
-
-                     rc.y+l.top+(l.workspacePanel().h-currentDocument().height()*currentView().zoom)/2,
-
-                     currentDocument().width()*currentView().zoom,currentDocument().height()*currentView().zoom));
+    currentView().canvas={
+      std::trunc((rc.x+l.workX+(l.workW-currentDocument().width()*canvasScale()/uiScale)/2))*uiScale,
+      std::trunc((rc.y+l.top+(l.workspacePanel().h-currentDocument().height()*canvasScale()/uiScale)/2))*uiScale,
+      std::round(currentDocument().width()*canvasScale()),std::round(currentDocument().height()*canvasScale())};
 
     layoutCanvasScrollBars();invalidate();
 
@@ -978,11 +1054,11 @@ void Editor::setCanvasZoom(gfx::Point anchor,double next) {
 
     if(next==currentView().zoom) return;
 
-    const auto before=canvasDocumentPoint(anchor);const auto origin=zoomedCanvasOrigin({currentView().canvas.x,currentView().canvas.y},{anchor.x,anchor.y},canvasScale(),next*uiScale);
+    const auto before=canvasDocumentPoint(anchor);const auto origin=zoomedVirtualCanvasOrigin({currentView().canvas.x,currentView().canvas.y},{double(anchor.x),double(anchor.y)},canvasScale(),next*canvasBackingScale);
 
-    currentView().zoom=next;currentView().canvas=gfx::Rect(origin.x,origin.y,int(std::lround(currentDocument().width()*canvasScale())),int(std::lround(currentDocument().height()*canvasScale())));
+    currentView().zoom=next;currentView().canvas=gfx::RectT<double>(origin.x,origin.y,std::round(currentDocument().width()*canvasScale()),std::round(currentDocument().height()*canvasScale()));
 
-    const auto after=canvasDocumentToDisplay(before);const auto delta=currentView().rotation.inverse({double(anchor.x-after.x),double(anchor.y-after.y)},{0,0});if(runtimePreferences_.index("editing.rotationIndicatorPosition.Select")==1){currentView().canvas.x+=anchor.x-after.x;currentView().canvas.y+=anchor.y-after.y;}else{currentView().canvas.x+=int(std::lround(delta.x));currentView().canvas.y+=int(std::lround(delta.y));}constrainCanvas();saveDocumentView();
+    const auto after=canvasDocumentToDisplay(before);const auto delta=currentView().rotation.inverse({double(anchor.x-after.x),double(anchor.y-after.y)},{0,0});if(runtimePreferences_.index("editing.rotationIndicatorPosition.Select")==1){currentView().canvas.x+=anchor.x-after.x;currentView().canvas.y+=anchor.y-after.y;}else{currentView().canvas.x+=std::round(delta.x);currentView().canvas.y+=std::round(delta.y);}constrainCanvas();saveDocumentView();
 
     // Legacy scheduleZoomPreview reuses the content draw scheduler. Zoom is
 
@@ -994,13 +1070,13 @@ void Editor::setCanvasZoom(gfx::Point anchor,double next) {
 
   }
 
-void Editor::useZoomTool() {currentTools().liquifyTool=false;liquifyResetPosition_.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=false;
+void Editor::useZoomTool() {
 
     if(currentDocument().active() && !currentDocument().floating())return;
 
     if(selectionDragging_ || floatingDragging_ || shapeDragging_ || gradientDragging_ || gradientPending_ || fillDragging_ || eyedropperGesture_.active() || navigation_.zoomDragging_)return;
 
-    currentDocument().commitFloatingPaste();
+    currentDocument().commitFloatingPaste();currentTools().liquifyTool=false;currentTools().liquifyReset.position.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=false;
     currentTools().textTool=false;currentTools().moveTool=false;currentTools().selectionTool=currentTools().shapeTool=currentTools().gradientTool=currentTools().fillTool=currentTools().handTool=currentTools().eraser=currentTools().eyedropperTool=false;currentTools().zoomTool=true;toolRowScroll_=0;refresh();updateNavigationCursor();
 
   }
@@ -1014,7 +1090,10 @@ void Editor::layoutPanelTabs(int only) {
     }} referenceLayout{*this,only};
     struct AdvancedVisibility{Editor& e;~AdvancedVisibility(){e.applyAdvancedVisibility();}} advancedVisibility{*this};
 
-    if(panelTabs_.empty())return;const auto rc=uiLogical(clientBounds());const auto geometry=columnGeometry(rc);
+    if(panelTabs_.empty())return;
+    configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
+    for(int id=0;id<panels::columnCount;++id)if(dockingTabs_[id]){auto caption=panelLanguageName(*this,id);if(id==8)caption+=U"（"+unicodeText(std::to_string(currentDocument().historyPosition())+"/"+std::to_string(currentDocument().historySize()))+U"）";if(id==13)caption+=U" · "+currentDocument().layer().name;if(dockingTabs_[id]->caption!=caption){dockingTabs_[id]->caption=std::move(caption);dockingTabs_[id]->invalidate();}}
+    const auto rc=uiLogical(clientBounds());const auto geometry=columnGeometry(rc);
 
     for(int id=0;id<panels::columnCount;++id){if(only>=0 && docking_.groupOf(id)!=docking_.groupOf(only))continue;auto tab=dockingTabs_[id];if(!tab)continue;const int groupIndex=docking_.groupOf(id);const auto& group=docking_.groups[groupIndex];
 
@@ -1212,7 +1291,7 @@ void Editor::layoutPalette(int only) {
 
     if(colorPicker_ && (only<0 || only==1)) {
 
-      auto inner=columnLayout(rc,1).pickerGradient((runtimePreferences_.flag("colorLayers.recentColorsVisible") && !currentView().recent.values().empty()));inner.offset(rc.x,rc.y);inner.shrink(1);inner=toDisplay(inner);
+      auto inner=columnLayout(rc,1).pickerGradient((runtimePreferences_.flag("colorLayers.recentColorsVisible") && !recentColors_.values().empty()));inner.offset(rc.x,rc.y);inner.shrink(1);inner=toDisplay(inner);
 
       if(colorPicker_->bounds()!=inner)colorPicker_->setBounds(inner);
 
@@ -1228,7 +1307,7 @@ void Editor::layoutPalette(int only) {
 
     if(pickerPrimary_ && (only<0 || only==1)) {
 
-      const auto box=columnLayout(rc,1).pickerGradient((runtimePreferences_.flag("colorLayers.recentColorsVisible") && !currentView().recent.values().empty()));
+      const auto box=columnLayout(rc,1).pickerGradient((runtimePreferences_.flag("colorLayers.recentColorsVisible") && !recentColors_.values().empty()));
 
       const int x=rc.x+box.x,y=rc.y+box.y2()+uiGap;
 
@@ -1254,7 +1333,7 @@ void Editor::layoutPalette(int only) {
 
       const int capacity=std::max(0,(box.w+uiGap)/(recentSize+uiGap));
 
-      while(recentButtons_.size()<currentView().recent.values().size()) {
+      while(recentButtons_.size()<recentColors_.values().size()) {
 
         const auto index=recentButtons_.size();auto b=button(U"",[]{});b->paletteCell=true;b->recentColorSwatch=true;
 
@@ -1262,7 +1341,7 @@ void Editor::layoutPalette(int only) {
 
           if(!mouse.left() && !mouse.right()) return;
 
-          colorPicker_->finishInteraction();setSharedColor(currentView().recent.values().at(index),mouse.right());refresh();
+          colorPicker_->finishInteraction();setSharedColor(recentColors_.values().at(index),mouse.right());refresh();
 
         };recentButtons_.push_back(b);
 
@@ -1270,9 +1349,9 @@ void Editor::layoutPalette(int only) {
 
       for(std::size_t i=0;i<recentButtons_.size();++i) {
 
-        auto b=recentButtons_[i];const bool exists=runtimePreferences_.flag("colorLayers.recentColorsVisible") && i<currentView().recent.values().size();
+        auto b=recentButtons_[i];const bool exists=runtimePreferences_.flag("colorLayers.recentColorsVisible") && i<recentColors_.values().size();
 
-        if(exists) b->swatch=currentView().recent.values()[i];
+        if(exists) b->swatch=recentColors_.values()[i];
 
         b->setBounds(toDisplay(gfx::Rect(x+int(i)*(recentSize+uiGap),y+2*(20+uiGap),recentSize,recentSize)));
 
@@ -1345,6 +1424,7 @@ void Editor::writeWorkspaceSizes(std::ostream& out) const {
   }
 
 void Editor::saveWorkspaceSizes() {
+    if(getProperty("moonsprite.temporary-column-active"))return;
     queueWorkspacePresetSave();
 
     const auto testRoot=smoke_?_wgetenv(L"MOONSPRITE_WORKSPACE_SAVE_TEST_ROOT"):nullptr;
@@ -1386,7 +1466,7 @@ void Editor::onResize(ui::ResizeEvent& ev) {
     InteractionScope resizeScope(14,"window-layout");
 
     restoreAdvancedVisibility();
-    const auto oldView=canvasViewport();const bool positioned=!currentView().canvas.isEmpty();const auto previousWindow=floatingArea(uiLogical(bounds()));
+    const auto oldView=canvasViewport();const auto oldCanvas=currentView().canvas.origin();const bool positioned=!currentView().canvas.isEmpty();const auto previousWindow=floatingArea(uiLogical(bounds()));
 
     setBoundsQuietly(ev.bounds());const auto rc=uiLogical(bounds());
 
@@ -1394,9 +1474,39 @@ void Editor::onResize(ui::ResizeEvent& ev) {
 
     if(viewportChanged && !advancedActive())docking_.resizeFloating(previousWindow,nextWindow);
 
+    auto motion=std::dynamic_pointer_cast<WorkspaceMotion>(getProperty(WorkspaceMotion::key));
+    if(motion||ui_motion::duration(ui_motion::Channel::Panel)){
+      if(!motion){motion=std::make_shared<WorkspaceMotion>();setProperty(motion);}
+      motion->readingRaw=true;
+      auto base=Layout(rc,layersPanelOpen_,dockWidth_,paletteShare_,timelineHeight_,toolRailSide_,int(toolRail_.size()));
+      auto workspace=workspaceLayout(rc);auto geometry=columnGeometry(rc);
+      motion->readingRaw=false;
+      const bool snap=motion->immediate||!motion->initialized||viewportChanged||motion->area.size()!=rc.size()||advancedActive()||sizeDrag_!=SizeDrag::None||panelGesture_.id>=0||documentPaneResize_||projectTabDragging_||getProperty("moonsprite.pane-header-drag")||!ui_motion::duration(ui_motion::Channel::Panel);
+      const auto now=motion->advance?motion->frameTime:ui_motion::Clock::now();auto state=ui_motion::WidgetState::get(*this);
+      auto interpolate=[&](const std::string& key,int target,int published){auto [it,inserted]=state->values.try_emplace("workspace:"+key,target);if(snap){it->second.reset(target);return target;}it->second.retarget(target,ui_motion::duration(ui_motion::Channel::Panel),ui_motion::Ease::Panel,now);return inserted?target:motion->advance?int(std::round(it->second.sample(now))):published;};
+      const auto baseFields=motionFields(base),workFields=motionFields(workspace);
+      for(std::size_t i=0;i<baseFields.size();++i){motion->base[i]=interpolate("base/"+std::to_string(i),*baseFields[i],motion->base[i]);motion->workspace[i]=interpolate("work/"+std::to_string(i),*workFields[i],motion->workspace[i]);}
+      auto rectangle=[&](const std::string& key,panels::Rect target,panels::Rect published,bool newContent=false){
+        auto component=[&](const char* name,int target,int published){const auto slot=key+name;if(newContent)state->values.erase("workspace:"+slot);return interpolate(slot,target,published);};
+        return panels::Rect{component("/x",target.x,published.x),component("/y",target.y,published.y),component("/w",target.w,published.w),component("/h",target.h,published.h)};
+      };
+      for(int id=0;id<panels::columnCount;++id){
+        std::string topology=docking_.custom?"custom":"default";const auto group=docking_.groupOf(id);if(group>=0){topology+="/"+std::to_string(int(docking_.groups[group].dock));for(int tab:docking_.groups[group].tabs)topology+="/"+std::to_string(tab);}
+        geometry.panel[id]=rectangle("panel/"+std::to_string(id),geometry.panel[id],motion->geometry.panel[id],topology!=motion->topology[id]||!motion->geometry.shown[id]||!geometry.shown[id]);motion->topology[id]=std::move(topology);
+      }
+      geometry.canvas=rectangle("canvas",geometry.canvas,motion->geometry.canvas);motion->geometry=geometry;motion->area=rc;motion->initialized=true;
+      // Embedded modal owns policyUpdate; use the independent layout callback.
+      const auto weak=std::weak_ptr<WorkspaceMotion>(motion);
+      state->layout=[this,weak]{if(auto value=weak.lock()){value->advance=true;value->frameTime=ui_motion::Clock::now();setBounds(bounds());value->advance=false;}};if(state->pending(now))state->timer.start();
+      layoutDocumentPanes();
+      if(!ui_motion::duration(ui_motion::Channel::Panel)){
+        state->layout={};for(auto it=state->values.begin();it!=state->values.end();)if(it->first.compare(0,10,"workspace:")==0)it=state->values.erase(it);else ++it;
+        if(!state->pending(now))state->timer.stop();removeProperty(WorkspaceMotion::key);
+      }
+    }
     const auto l=workspaceLayout(rc);
 
-    if(positioned){const auto nextView=canvasViewport();const auto delta=nextView.center()-oldView.center();currentView().canvas.offset(delta);
+    if(positioned){const auto nextView=canvasViewport();const auto delta=nextView.center()-oldView.center();currentView().canvas.offset(motion?delta-(currentView().canvas.origin()-oldCanvas):delta);
 
       if(navigation_.pan_.active){navigation_.pan_.origin.x+=delta.x;navigation_.pan_.origin.y+=delta.y;}}
 
@@ -1452,7 +1562,7 @@ void Editor::createExtraPickerColumns(){
     picker->interactionBegin=[this]{if(!gradientPending_)cancelStroke();paletteFocused_=false;};
     picker->pointerSamplingCompleted=[this](const ui::MouseMessage& mouse){completePanelColorSampling(mouse);};
     p.restore=button(U"",[this,id]{restorePickerSquare(id);});p.restore->iconSkin=&toolIcons_;p.restore->icon="paletteCenter";
-    p.settings=button(U"",[this,id]{auto& p=pickerColumns_[id];p.picker->finishInteraction();auto at=p.settings->bounds();showColorPickerSchemeMenu(font_,skin_,toolIcons_,p.picker->scheme(),{at.x,at.y2()},display(),{},p.picker->moonField(),[this,id](PickerMoonField f){pickerColumns_[id].picker->setMoonField(f);if(!smoke_&&pickerMoonFieldReadable_)try{saveColorPickerMoonField(palettePreferencePath().parent_path()/"color-picker-moon-field-v1.txt",f);}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();},p.picker->quantization(),[this,id](PickerQuantization q){for(auto& column:pickerColumns_)if(column.picker)column.picker->setQuantization(q);if(!smoke_&&pickerQuantizationReadable_)try{saveColorPickerQuantization(palettePreferencePath().parent_path()/"color-picker-quantization-v1.txt",q);}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();},false);requestFocus();});p.settings->iconSkin=&toolIcons_;p.settings->icon="moreLines";
+    p.settings=button(U"",[this,id]{auto& p=pickerColumns_[id];p.picker->finishInteraction();auto at=p.settings->bounds();configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));showColorPickerSchemeMenu(*this,font_,skin_,toolIcons_,p.picker->scheme(),{at.x,at.y2()},display(),{},p.picker->moonField(),[this,id](PickerMoonField f){pickerColumns_[id].picker->setMoonField(f);if(!smoke_&&pickerMoonFieldReadable_)try{saveColorPickerMoonField(palettePreferencePath().parent_path()/"color-picker-moon-field-v1.txt",f);}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();},p.picker->quantization(),[this,id](PickerQuantization q){for(auto& column:pickerColumns_)if(column.picker)column.picker->setQuantization(q);if(!smoke_&&pickerQuantizationReadable_)try{saveColorPickerQuantization(palettePreferencePath().parent_path()/"color-picker-quantization-v1.txt",q);}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();},false);requestFocus();});p.settings->iconSkin=&toolIcons_;p.settings->icon="moreLines";
     p.primary=button(U"",[this]{showRoleColorEditor(false);});p.primary->colorRole=true;
     p.secondary=button(U"",[this]{showRoleColorEditor(true);});p.secondary->colorRole=true;
     bindGlobalColorDrag(*p.primary,[this](Pixel c){setSharedColor(c,false);refresh();});
@@ -1462,14 +1572,14 @@ void Editor::createExtraPickerColumns(){
   }
 }
 void Editor::layoutPickerColumn(int id){
-  auto& p=pickerColumns_[id];if(!p.picker)return;const auto rc=uiLogical(clientBounds());const auto box=columnLayout(rc,id).pickerGradient(runtimePreferences_.flag("colorLayers.recentColorsVisible")&&!currentView().recent.values().empty());auto inner=box;inner.offset(rc.x,rc.y);inner.shrink(1);if(p.picker->bounds()!=toDisplay(inner))p.picker->setBounds(toDisplay(inner));p.picker->syncColors(currentDocument().displayPalette().primary,currentDocument().displayPalette().secondary);
+  auto& p=pickerColumns_[id];if(!p.picker)return;const auto rc=uiLogical(clientBounds());const auto box=columnLayout(rc,id).pickerGradient(runtimePreferences_.flag("colorLayers.recentColorsVisible")&&!recentColors_.values().empty());auto inner=box;inner.offset(rc.x,rc.y);inner.shrink(1);if(p.picker->bounds()!=toDisplay(inner))p.picker->setBounds(toDisplay(inner));p.picker->syncColors(currentDocument().displayPalette().primary,currentDocument().displayPalette().secondary);
   const bool shown=columnShown(id);p.picker->setVisible(shown);p.picker->setEnabled(pending_==Pending::None);const auto actions=columnChrome(id).actions;
   p.settings->setBounds(toDisplay({rc.x+actions.x2()-15,rc.y+actions.y,15,15}));p.restore->setBounds(toDisplay({rc.x+actions.x2()-31,rc.y+actions.y,15,15}));
   const int x=rc.x+box.x,y=rc.y+box.y2()+uiGap;bool inPalette=false;for(int slot:currentDocument().palette().slots)if(auto entry=currentDocument().paletteEntry(slot))inPalette|=entry->color==currentDocument().palette().primary;
   p.primary->setBounds(toDisplay({x,y,box.w-(inPalette?0:15+uiGap),20}));p.secondary->setBounds(toDisplay({x,y+22,box.w,20}));p.add->setBounds(toDisplay({x+box.w-15,y+2,15,15}));p.primary->swatch=currentDocument().displayPalette().primary;p.secondary->swatch=currentDocument().displayPalette().secondary;
   for(auto b:{p.settings,p.restore,p.primary,p.secondary,p.add}){b->setVisible(shown);b->setEnabled(pending_==Pending::None);}p.add->setVisible(shown&&!inPalette);
-  while(p.recent.size()<currentView().recent.values().size()){auto index=p.recent.size();auto b=button(U"",[]{});b->paletteCell=true;b->recentColorSwatch=true;b->palettePress=[this,id,index](const ui::MouseMessage& m){if(!m.left()&&!m.right())return;pickerColumns_[id].picker->finishInteraction();setSharedColor(currentView().recent.values().at(index),m.right());refresh();};p.recent.push_back(b);}
-  for(std::size_t i=0;i<p.recent.size();++i){auto b=p.recent[i];bool exists=runtimePreferences_.flag("colorLayers.recentColorsVisible")&&i<currentView().recent.values().size();if(exists)b->swatch=currentView().recent.values()[i];b->setBounds(toDisplay({x+int(i)*14,y+44,12,12}));b->setVisible(shown&&exists&&int(i)<(box.w+2)/14);b->setEnabled(pending_==Pending::None);}
+  while(p.recent.size()<recentColors_.values().size()){auto index=p.recent.size();auto b=button(U"",[]{});b->paletteCell=true;b->recentColorSwatch=true;b->palettePress=[this,id,index](const ui::MouseMessage& m){if(!m.left()&&!m.right())return;pickerColumns_[id].picker->finishInteraction();setSharedColor(recentColors_.values().at(index),m.right());refresh();};p.recent.push_back(b);}
+  for(std::size_t i=0;i<p.recent.size();++i){auto b=p.recent[i];bool exists=runtimePreferences_.flag("colorLayers.recentColorsVisible")&&i<recentColors_.values().size();if(exists)b->swatch=recentColors_.values()[i];b->setBounds(toDisplay({x+int(i)*14,y+44,12,12}));b->setVisible(shown&&exists&&int(i)<(box.w+2)/14);b->setEnabled(pending_==Pending::None);}
 }
 
 
@@ -1488,7 +1598,7 @@ void Editor::compositeControl(ui::Widget& widget,ui::PaintEvent& ev,const std::f
 
       gfx::Region visible(widget.clientBounds());const auto geometry=columnGeometry(uiLogical(clientBounds()));
 
-      for(int other=0;other<panels::columnCount;++other){if(pinnedOwner || !geometry.shown[other] || !columnFloating(other))continue;
+      for(int other=0;other<panels::columnCount;++other){if(pinnedOwner || !geometry.shown[other] || !columnFloating(other))continue;if(ui_motion::enteringColumn(*this,other))continue;
 
         if(id>=0 && docking_.groupOf(other)==docking_.groupOf(id))continue;
 
@@ -1569,7 +1679,7 @@ void Editor::compositeControl(ui::Widget& widget,ui::PaintEvent& ev,const std::f
 
       };
 
-      if(pending_==Pending::None || modalControl(&widget)){paintControl();g.restoreClip();return;}
+      if(pending_==Pending::None || modalControl(&widget) || ui_motion::EmbeddedEntranceLayer::active(*this)){paintControl();g.restoreClip();return;}
 
       const auto modal=dialogDisplayBounds();
 
@@ -1611,4 +1721,66 @@ void Editor::layoutFloatingColumnActions(){
   }
 }
 
+}
+
+namespace moon::editor {
+namespace {
+constexpr const char* temporaryColumnKey="moonsprite.temporary-column";
+struct ColumnPopupFilter final:ui::Widget {
+ std::function<bool(ui::Message*)> process;
+ bool enabled=false;
+ void listen(bool value){if(enabled==value)return;enabled=value;for(auto type:{ui::kMouseDownMessage,ui::kKeyDownMessage,ui::kFocusLeaveMessage}){if(value)ui::Manager::getDefault()->addMessageFilter(type,this);else ui::Manager::getDefault()->removeMessageFilter(type,this);}}
+ ~ColumnPopupFilter(){listen(false);}
+ bool onProcessMessage(ui::Message* message)override{return process?process(message):false;}
+};
+struct TemporaryColumn final:ui::Property {
+ int id=-1;panels::Model original;bool visible=false;gfx::Rect preview;std::string workspace;
+ popup_sizes::Values sizes{};bool sizesReadable=true;ColumnPopupFilter filter;
+ TemporaryColumn():ui::Property(temporaryColumnKey){}
+};
+
+auto temporaryColumn(const Editor& e){return std::dynamic_pointer_cast<TemporaryColumn>(e.getProperty(temporaryColumnKey));}
+}
+bool& popupVisibility(Editor& e,int id){switch(id){case 0:return e.palettePanelOpen_;case 1:return e.colorPickerOpen_;case 2:return e.layersPanelOpen_;case 3:return e.previewPanelOpen_;case 11:return e.tilesetPanelOpen_;default:return e.brushLibraryPanelOpen_;}}
+bool processTemporaryColumn(Editor& e,ui::Message* message){const auto popup=temporaryColumn(e);return popup&&popup->id>=0&&popup->filter.process?popup->filter.process(message):false;}
+std::optional<std::string> temporaryColumnWorkspace(const Editor& e){const auto popup=temporaryColumn(e);if(popup&&popup->id>=0)return popup->workspace;return {};}
+void closeTemporaryColumn(Editor& e){
+ const auto popup=temporaryColumn(e);if(!popup||popup->id<0)return;
+ const auto id=popup->id;const auto r=e.columnGeometry(uiLogical(e.bounds())).panel[id];popup->sizes[id]={double(r.w),double(r.h)};
+ if((!e.smoke_||!e.recentSettingsOverride_.empty())&&popup->sizesReadable)try{std::ostringstream text;popup_sizes::write(text,popup->sizes);const auto bytes=text.str();writeExportBytesAtomic((e.recentSettingsOverride_.empty()?e.palettePreferencePath().parent_path():e.recentSettingsOverride_)/"popup-panel-sizes.txt",{bytes.begin(),bytes.end()});}catch(const std::exception& error){e.status_=U"弹窗栏目尺寸保存失败："+unicodeText(error.what());}
+ popup->filter.listen(false);popup->id=-1;e.removeProperty("moonsprite.temporary-column-active");
+ if(e.panelGesture_.id>=0)e.finishPanelGesture(true);
+ e.docking_=popup->original;popupVisibility(e,id)=popup->visible;if(e.previewPanel_)e.previewPanel_->setBounds(popup->preview);e.refresh();e.requestFocus();
+}
+bool toggleTemporaryColumn(Editor& e,int id){
+ if(e.homeOpen_||!e.documentOpen_||e.pending_!=Editor::Pending::None)return true;
+ auto popup=temporaryColumn(e);
+ // A floating target is ignored before changing the existing popup, as legacy.
+ const auto& stored=popup&&popup->id>=0?popup->original:e.docking_;
+ if((stored.custom||id==3)&&stored.groups[stored.groupOf(id)].dock==panels::Dock::Floating)return true;
+ const bool same=popup&&popup->id==id;closeTemporaryColumn(e);if(same)return true;
+ if(!popup){popup=std::make_shared<TemporaryColumn>();e.setProperty(popup);if(!e.smoke_||!e.recentSettingsOverride_.empty())try{const auto file=(e.recentSettingsOverride_.empty()?e.palettePreferencePath().parent_path():e.recentSettingsOverride_)/"popup-panel-sizes.txt";if(std::filesystem::exists(file)){std::ifstream input(file);popup->sizes=popup_sizes::read(input);}}catch(const std::exception& error){popup->sizesReadable=false;e.status_=U"弹窗栏目尺寸读取失败，保留原文件："+unicodeText(error.what());}}
+ popup->original=e.docking_;popup->visible=popupVisibility(e,id);popup->preview=e.previewPanel_?e.previewPanel_->bounds():gfx::Rect{};popup->workspace=e.captureWorkspacePreset();
+ e.initializeDocking();e.docking_.custom=true;
+ const auto rc=uiLogical(e.bounds());const auto area=e.floatingArea(rc);const auto resolved=popup_sizes::resolve(popup->sizes[id],id,rc.w,rc.h,area.w,area.h);const gfx::Size size(resolved.first,resolved.second);
+ auto anchor=e.paletteMousePosition_.value_or(e.canvasViewport().center());const auto local=uiLocalPoint(anchor,e.bounds().origin());
+ panels::Rect r{std::clamp(local.x-size.w/2,area.x,std::max(area.x,area.x+area.w-size.w)),std::clamp(local.y-size.h/2,area.y,std::max(area.y,area.y+area.h-size.h)),size.w,size.h};
+ e.docking_.place(id,panels::Dock::Floating,-1,true,false,r);e.docking_.groups[e.docking_.groupOf(id)].floatingArea=area;popupVisibility(e,id)=true;
+ popup->id=id;e.setProperty(std::make_shared<ui::Property>("moonsprite.temporary-column-active"));e.floatingFocus_[id]=++e.overlayClock_;
+ popup->filter.process=[&e,weak=std::weak_ptr<TemporaryColumn>(popup)](ui::Message* message){const auto current=weak.lock();if(!current||current->id<0)return false;
+  // Native menus and child editors own their input while they are open.
+  if(e.pending_!=Editor::Pending::None)return false;
+  const auto focus=ui::Manager::getDefault()->getFocus();
+  if(focus&&focus->window()!=e.window())return false;
+  if(auto mouse=dynamic_cast<ui::MouseMessage*>(message);mouse&&message->display()){
+   const auto hit=ui::Manager::getDefault()->pickFromScreenPos(mouse->screenPosition());
+   if(hit&&hit->window()!=e.window())return false;
+  }
+  if(message->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(message)->scancode()==ui::kKeyEsc){closeTemporaryColumn(e);return true;}
+  if(message->type()==ui::kFocusLeaveMessage&&!static_cast<ui::FocusMessage*>(message)->newFocus()){closeTemporaryColumn(e);return false;}
+  if(message->type()==ui::kMouseDownMessage){auto mouse=static_cast<ui::MouseMessage*>(message);const auto r=e.columnGeometry(uiLogical(e.bounds())).panel[current->id];const auto box=e.toDisplay({r.x,r.y,r.w,r.h});if(message->display()!=e.display()||!box.contains(mouse->position())){closeTemporaryColumn(e);return true;}}
+  return false;
+ };
+ popup->filter.listen(true);e.refresh();return true;
+}
 }

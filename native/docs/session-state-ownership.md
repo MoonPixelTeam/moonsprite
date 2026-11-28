@@ -11,7 +11,7 @@
 | Document／path／RecoverySession | ProjectSession；按 identity 解析 | 既有多文档、保存／关闭与脚本回归通过；不在切换时移动对象 |
 | canvas／zoom／rotation／tileRepeat | ProjectSession.view；currentView、bindTileRepeat | 本批去掉 Editor 工作副本；29 个实际实现单元语法检查通过；同一正式程序构建、会话专项、32 项相关 GUI 与 27 个保存确认场景通过，平铺十三组亦全部通过，结果见审计 10.20 |
 | 图层／帧滚动及余量、调色板纵向滚动 | ProjectSession.view | 同上；布局仍按原视口和内容合法范围夹紧，不承诺保存越界滚动值 |
-| 显式帧选择／guides、最近颜色、pivot、绘图锚点及可见／启用值 | ProjectSession.view | 同上；Document 保留实际领域选择和历史，UI 值不得替代 Document 的选择协议 |
+| 显式帧选择／guides、pivot、绘图锚点及可见／启用值 | ProjectSession.view | 同上；Document 保留实际领域选择和历史，UI 值不得替代 Document 的选择协议 |
 | 工具配置 | ProjectSession.tools；有类型 ToolSessionState，切换结算后捕获／恢复 | 既有工具快照验收已通过；临时笔刷资源及返回配置独立保留，不把任务、控件或捕获放入快照 |
 | 参考图窗口与状态 | 按文档 identity 的 referenceSessions／referenceWindows | 常驻面板重绑、非活动关闭释放已有实际 GUI 证据 |
 | Document 领域偏好 | Document，例如显示网格、动画 loop、调色板、图层面板元数据 | 沿用原领域历史／持久化；不能再造一份 UI 所有者 |
@@ -143,3 +143,12 @@ Undo/redo在被包裹领域操作之后恢复完整选择；原会话weak bindin
 ## 工具直接归属最终验收（2026-11-13）
 
 ProjectSession.tools为直接ToolSessionState值，currentTools仅选择activeSession内的唯一配置。原58字段capture/restore及Editor成员已退役，brushProfiles、临时capture/return/active和图像原像素均由会话直接拥有。反馈缓存/运行手势继续Editor持有，形状和渐变的算法输入在派发时取会话标量；正常资源按原切换时机重映射，临时资源保留原像素。共享颜色的非活动临时资源更新直接定位所属会话。新增实际extension-workspace验证store前地址、非活动修改不覆盖和临时资源往返，同版完整13项GUI通过；C02按原范围关闭。原默认、命名预设和文件格式保持。证据见实施报告最终交付节。
+
+
+2026-11-27 实际旧版归属纠正：旧recent-colors.ts及RecentColors.tsx证明最近颜色为应用级localStorage共享列表。本页历史逐文档recent隔离是原生适配错误，已从ProjectSession.view移至Editor唯一所有者并接启动/原子保存及旧库导入。相关历史诊断断言改为跨标签共享，其他视图隔离断言保留。详情见[模块记录](recent-colors-handoff-20261127.md)；桌面停止，最新诊断仅编译。
+
+
+2026-11-27 吸管来源归属纠正：旧 `eyedropper-source.ts` 每次默认采样读取全局偏好，`EyedropperSourceControl.tsx` 订阅全局变更；此前将其纳入会话58字段是原生适配错误。现已移至Editor唯一共享状态，去除新会话重置/读取，所有采样和偏好入口共用。其他工具会话归属保持。见[模块记录](eyedropper-source-ownership-20261127.md)，桌面尚未验收。
+
+
+2026-11-27 液化重置起点归属纠正：此前仅工具配置迁入ToolSessionState，Editor的liquifyResetPosition/Identity/Revision仍为单份，未完整承接旧DocumentSession基线。现三值共同由所属会话liquifyReset直接拥有，无标签切换搬运；只有捕获/计时手势仍归Editor。真实双文档/历史后台测试通过，重复选择液化入口亦按旧setTool提前返回；见[模块记录](liquify-reset-session-migration-20261127.md)。此处关闭该源码归属缺口，不扩大为桌面验收或全部会话迁移完成。

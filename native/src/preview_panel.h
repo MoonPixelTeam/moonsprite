@@ -24,7 +24,7 @@ class PreviewPanel : public ui::Widget {
   void syncPreview();
   double previewScale();
   preview::Point effectivePreviewPan();
-  gfx::Rect previewImage();
+  VirtualCanvasRect previewImage();
   void previewDelay();
   void previewTick();
   void previewLayout();
@@ -67,6 +67,8 @@ class PreviewPanel : public ui::Widget {
   std::uint64_t blitMoves_=0,paintCount_=0;
 
 public:
+  // Identify registered children without dereferencing queued focus targets.
+  bool owns(const ui::Widget* w)const{return w==this||std::find(previewActions_.begin(),previewActions_.end(),w)!=previewActions_.end();}
 
   CheckerboardSettings checkerboard;
   bool timelineAvailable=true,eyedropper=false;

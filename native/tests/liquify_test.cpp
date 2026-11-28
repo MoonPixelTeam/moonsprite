@@ -1,5 +1,6 @@
 #include "document.h"
 #include "liquify.h"
+#include "tool_session_state.h"
 #include <iostream>
 #include <stdexcept>
 #define CHECK(x) do{if(!(x))throw std::runtime_error(#x);}while(false)
@@ -21,4 +22,18 @@ int main(){try{
  
 {Document base(32,32);auto state=base.timeline().state();auto& surface=*state.cels.front().surface;surface.pixels.resize(1024);for(int y=0;y<32;++y)for(int x=0;x<32;++x)surface.pixels[y*32+x]=color(x,y);timeline::MaskSlot slot;slot.ownerId=state.layers.front().id;slot.frameId=state.frames.front().id;slot.mask.id="liquify-mask";slot.mask.surface.width=slot.mask.surface.height=32;slot.mask.surface.pixels.assign(1024,0xffffffff);for(int y=0;y<32;++y)for(int x=16;x<32;++x)slot.mask.surface.pixels[y*32+x]=0xff000000;state.masks.push_back(slot);auto d=Document::fromImported(32,32,std::move(state),base.palette(),"liquify-gate",U"gates",std::make_shared<const std::vector<std::uint8_t>>());d.previewSelection(SelectionMask{8,8,16,16,{}});const auto before=d.pixels();CHECK(d.beginLiquify({12,16},{liquify::Mode::Push,12,100}));d.updateLiquify({19,16});CHECK(d.commitLiquify());bool changed=false;for(int y=0;y<32;++y)for(int x=0;x<32;++x){const auto i=y*32+x;if(x<8||x>=16||y<8||y>=24)CHECK(d.pixels()[i]==before[i]);else changed=changed||d.pixels()[i]!=before[i];}CHECK(changed);d.undo();CHECK(d.pixels()==before);}
 
+// Real document history with the actual per-session tool owner, no UI or files.
+ {std::vector<Pixel> pixels;for(int y=0;y<32;++y)for(int x=0;x<32;++x)pixels.push_back(color(x,y));
+ auto a=Document::fromSpriteSheetRaster(32,32,pixels,U"A"),b=Document::fromSpriteSheetRaster(32,32,pixels,U"B");workspace::ToolSessionState ta,tb;ta.liquifyTool=tb.liquifyTool=true;
+ auto stroke=[](Document& d,workspace::ToolSessionState& tools,liquify::Point from,liquify::Point to){auto& reset=tools.liquifyReset;reset.begin(d.identity(),d.historyPosition(),d.historyRevision());CHECK(d.beginLiquify(from,{liquify::Mode::Push,8,100}));d.updateLiquify(to);CHECK(d.commitLiquify());reset.revision=d.historyRevision();};
+ stroke(a,ta,{10,10},{15,12});const auto first=a.pixels();CHECK(ta.liquifyReset.position==0);stroke(a,ta,{15,15},{20,17});CHECK(a.historyPosition()==2&&ta.liquifyReset.position==0);
+ stroke(b,tb,{10,10},{14,12});const auto other=b.pixels();const auto otherHistory=b.historyPosition();CHECK(ta.liquifyReset.identity==a.identity()&&tb.liquifyReset.identity==b.identity());
+ // B activity must neither overwrite nor invalidate A's two-stroke baseline.
+ ta.liquifyReset.observe(a.identity(),a.historyRevision());CHECK(ta.liquifyReset.position==0);CHECK(a.setHistoryPosition(*ta.liquifyReset.position));ta.liquifyReset.revision=a.historyRevision();CHECK(a.pixels()==pixels&&b.pixels()==other&&b.historyPosition()==otherHistory);CHECK(ta.liquifyReset.position==0);
+ a.redo();CHECK(a.historyPosition()==1&&a.pixels()==first);ta.liquifyReset.observe(a.identity(),a.historyRevision());CHECK(!ta.liquifyReset.position);CHECK(tb.liquifyReset.position==0);
+ // History navigation rebases the next gesture; cancelling preserves that base.
+ ta.liquifyReset.begin(a.identity(),a.historyPosition(),a.historyRevision());CHECK(ta.liquifyReset.position==1);CHECK(a.beginLiquify({12,12},{liquify::Mode::Push,8,100}));a.updateLiquify({17,14});a.cancelLiquify();CHECK(a.pixels()==first&&a.historyPosition()==1);ta.liquifyReset.observe(a.identity(),a.historyRevision());CHECK(ta.liquifyReset.position==1);
+ tb.liquifyReset.position.reset();CHECK(ta.liquifyReset.position==1); // leaving B's tool cannot clear A
+ auto replacement=Document::fromSpriteSheetRaster(32,32,pixels,U"replacement");ta.liquifyReset.observe(replacement.identity(),replacement.historyRevision());CHECK(!ta.liquifyReset.position);
+ }
 std::cout<<"liquify passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

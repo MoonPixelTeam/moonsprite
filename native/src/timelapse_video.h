@@ -6,7 +6,7 @@ struct VideoOptions {bool durationMode=true;double durationSeconds=1;};
 struct VideoGeometry {int width=0,height=0,drawWidth=0,drawHeight=0,scale=1;};
 VideoGeometry videoGeometry(const std::vector<Frame>&,Quality);
 VideoGeometry videoGeometry(const Settings&);
-std::size_t videoFrameCount(std::size_t snapshots,int fps,int speed,const VideoOptions&);
+std::size_t videoFrameCount(std::size_t snapshots,int fps,double speed,const VideoOptions&);
 std::size_t videoFrameCount(const Settings&,const VideoOptions&);
 // Canvas capture streams discard alpha; the native video adapters composite
 // onto black, scales with nearest sampling, and centers each source frame.

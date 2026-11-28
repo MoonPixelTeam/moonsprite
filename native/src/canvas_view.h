@@ -11,11 +11,22 @@ inline int clampCanvasAxis(int origin,int viewportStart,int viewportSize,int can
   const double limit=std::max(viewportSize,canvasSize)/2.0;
   return std::clamp(origin,int(std::ceil(center-limit)),int(std::floor(center+limit)));
 }
+// Virtual canvas geometry follows legacy Number coordinates. Physical widget
+// rectangles remain int; round only local drawing/hit results after projection.
+struct VirtualCanvasPoint {double x=0,y=0;};
+inline double clampVirtualCanvasAxis(double origin,double viewportStart,double viewportSize,double canvasSize) {
+ const double center=viewportStart+(viewportSize-canvasSize)/2.;
+ const double limit=std::max(viewportSize,canvasSize)/2.;
+ return std::clamp(origin,std::ceil(center-limit),std::floor(center+limit));
+}
+inline VirtualCanvasPoint zoomedVirtualCanvasOrigin(VirtualCanvasPoint origin,VirtualCanvasPoint anchor,double oldScale,double newScale) {
+ return {anchor.x-std::round((anchor.x-origin.x)*newScale/oldScale),anchor.y-std::round((anchor.y-origin.y)*newScale/oldScale)};
+}
 struct CanvasPan {
   bool active=false;
-  Point pointer{},origin{};
-  void begin(Point at,Point from) {active=true;pointer=at;origin=from;}
-  Point move(Point at) const {return {origin.x+at.x-pointer.x,origin.y+at.y-pointer.y};}
+  Point pointer{};VirtualCanvasPoint origin{};
+  void begin(Point at,VirtualCanvasPoint from) {active=true;pointer=at;origin=from;}
+  VirtualCanvasPoint move(Point at) const {return {origin.x+at.x-pointer.x,origin.y+at.y-pointer.y};}
   void end() {active=false;}
 };
 // View-only geometry: never changes document pixels or transaction history.

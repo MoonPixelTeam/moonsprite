@@ -2,8 +2,8 @@
 #include <thread>
 #include <cmath>
 namespace moon {
-SheetImportTask::SheetImportTask(const Document& d,SheetImportOptions options,Executor executor)
- :options_(std::move(options)),identity_(d.identity()),content_(d.contentRevision()),revision_(d.revision()),layer_(d.layer().id),frame_(d.frame().id),width_(d.width()),height_(d.height()),executor_(std::move(executor)){
+SheetImportTask::SheetImportTask(const Document& d,SheetImportOptions options,Executor executor,std::u32string layerName)
+ :layerName_(std::move(layerName)),options_(std::move(options)),identity_(d.identity()),content_(d.contentRevision()),revision_(d.revision()),layer_(d.layer().id),frame_(d.frame().id),width_(d.width()),height_(d.height()),executor_(std::move(executor)){
  if(d.active())throw std::runtime_error("Commit or cancel active operation before importing");
  if(options_.selection&&!options_.selectionSnapshot){if(!d.selection())throw std::runtime_error("Pixel selection missing");options_.selectionSnapshot=std::make_shared<const SelectionMask>(*d.selection());}
  validateSpriteSheetImportAllocation(d,options_);const auto* selection=sheetImportSelection(d,options_);total_=planSpriteSheetImport(selection?selection->width:width_,selection?selection->height:height_,options_).tiles.size();
@@ -24,11 +24,11 @@ void SheetImportTask::tick(const Document& d){
  if(!busy())return;
  if(!matches(d)){if(work_)work_->cancelled=true;capture_.reset();error_="Document changed during sprite sheet import";phase_=Phase::Failed;return;}
  try{
-  if(phase_==Phase::Capturing){if(!capture_->advance(d.timeline().state(),std::chrono::steady_clock::now()+std::chrono::milliseconds(2)))return;auto state=capture_->take();capture_.reset();auto work=std::make_shared<Work>();work_=work;const auto options=options_;const auto layer=layer_,frame=frame_;const auto width=width_,height=height_;const auto revision=revision_;auto palette=palette_;const auto mode=colorMode_;const auto precision=pixelFormat_;phase_=Phase::Working;
-   executor_([work,state=std::move(state),options,layer,frame,width,height,revision,palette=std::move(palette),mode,precision]()mutable{
+  if(phase_==Phase::Capturing){if(!capture_->advance(d.timeline().state(),std::chrono::steady_clock::now()+std::chrono::milliseconds(2)))return;auto state=capture_->take();capture_.reset();auto work=std::make_shared<Work>();work_=work;const auto options=options_;const auto layerName=layerName_;const auto layer=layer_,frame=frame_;const auto width=width_,height=height_;const auto revision=revision_;auto palette=palette_;const auto mode=colorMode_;const auto precision=pixelFormat_;phase_=Phase::Working;
+   executor_([work,state=std::move(state),options,layerName,layer,frame,width,height,revision,palette=std::move(palette),mode,precision]()mutable{
     try{if(work->cancelled)throw SheetImportCancelled{};Document source(1,1);source.width_=width;source.height_=height;source.timeline_=timeline::Timeline(std::move(state));source.activeLayerId_=layer;source.activeFrameId_=frame;source.revision_=revision;source.palette_=std::move(palette);source.colorMode_=mode;source.pixelFormat_=precision;
      work->after=buildSpriteSheetImport(source,options,[work]{return work->cancelled.load();},[work](std::size_t n){work->frames=n;});
-     if(work->cancelled)throw SheetImportCancelled{};work->before=std::move(source.timeline_).takeState();
+     if(work->cancelled)throw SheetImportCancelled{};work->after->layers.front().name=layerName;work->before=std::move(source.timeline_).takeState();
     }catch(const SheetImportCancelled&){}catch(const std::exception& error){work->error=error.what();}work->ready=true;
    });return;
   }

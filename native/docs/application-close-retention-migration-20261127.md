@@ -1,0 +1,134 @@
+# 应用退出期间保留全部文档（2026-11-27）
+
+## 当前交付状态（汇总，后续增量记录保留）
+
+状态：源码迁移已推进，原生退出交互未验收，整模块和全软件均未宣布完成。用户仍要求只做后台工作，不启动桌面程序。
+
+当前唯一正式产物为`native/build/Release/moonsprite-native.exe`，SHA256：`8DDF559A2DD4148363A965D65EE60BF8C4F1CCFD04CF34007C322BCFD3C79CAE`。`explicit-discard-exit-baseline-build.log`构建退出0，汇总已随最新正式产物更新。该产物包含后文的clean会话循环遍历及显式丢弃清除旧退出标记修正。来源登记1277文件、构建编辑器边界756源码通过；完整架构756源码/312目标检查为此前记录，不当作本次重新执行。成功构建日志及哈希共同标识产物。
+
+已写入当前产物的主要修正：确认期间保留全部会话；取消、保存失败及后台补存接续；普通丢弃与已保存/恢复来源区分；取消退出后新编辑重新启用恢复；所有录像按所属文档刷新并汇总错误；避免clean遍历切换标签；已有模态门禁；最终保存与恢复清理结果等待。源码细节与各次产物证据见后续记录。
+
+已有实际运行证据范围：旧关闭协调器7项测试、旧录像多文档失败定向1项（其余9项过滤跳过）；原生恢复/清理2项及录像/录像恢复2项后台核心测试。它们不执行Editor窗口接续，不能作为当前新增窗口诊断通过的证据。新增multi-document/pending-gradient-io场景仅编译，尚未运行。
+
+待完成验收：当前正式程序的完整多文档退出（丢弃后取消、保存取消/失败/重试、背景保存后继续编辑、录像多会话失败及重试、恢复清理拒绝与接续、最终clean标记与资源释放）；真实输入/窗口关闭、多DPI等跨模块边界仍按总清单开放。非活动pending渐变受既有原生tab结算约束的行为仍须对照旧版，不能以通常不会出现替代等价证明。本次未发现可据现有证据直接关闭这些验收的结果，不重复核心绿色测试。
+
+
+实际来源：legacy/src/renderer/src/store/workspace-close-coordinator.ts、对应测试、workspace-commands-recovery.ts、components/app/useAppWindowLifecycle.ts。旧协调器按会话顺序确认，不在确认期间删除标签；后续取消仍保留此前选择丢弃的文档。原生此前递归closeDocumentTab，提前删除已确认会话。
+
+本轮用文档identity记录本轮已确认会话。应用退出按会话顺序继续确认，异步保存完成后的原有deferredSaveCloses仍回到同一轮；取消或失败后重试重新确认。丢弃普通会话时停止恢复采样并清理自有记录，保留文档、历史、视图和标签；恢复来源会话不执行该丢弃清理。全部批准后再次flush录像、写clean标记、请求窗口关闭，实际会话由窗口生命周期释放。单标签closeDocumentTab不变。requestClose在已有应用关闭流程中拒绝重入。
+
+原生现有multi-document诊断增加先丢弃、后取消、再次退出重新确认和最终批准仍保留会话检查；原有真实锁定clean标记失败/重试诊断调整为先把保留会话设为已保存。pending-gradient-io诊断区分应用批准保留会话与单标签删除。仅编译这些窗口诊断，遵循用户停止桌面操作的要求，没有启动程序。
+
+旧协调器7测试通过，6.70秒（测试体146ms），build/application-close-retention-legacy-test.log。来源1277文件、编辑器756源码、架构756源码/312目标及定向diff检查通过。正式Release构建退出0，build/application-close-retention-build.log。正式exe SHA256：46BDF221054E9DAE901AA1E4FF00221B24312D5EC9DE3B084E79B4CCD2D2E209。
+
+本轮证明源码修正及正式构建，不证明原生窗口行为已执行验收。完整退出阶段顺序（旧版先对全部会话处理pending与录像，再确认dirty）、后台交互期间的编辑及完整恢复失败组合仍须继续对齐，不能由本项推导整体退出等价；全软件迁移仍未完成。
+
+
+同日后续：首轮关闭确认前新增所有会话pending-gradient处理及所有录像flush阶段，先处理当前活动预览，避免普通tab activation的settle取消该预览；再按会话顺序核对其余文档，全部通过后才进入dirty确认。原生现有tab切换会结算源手势，非活动文档通常不会保留待定渐变；本轮没有改变该既有切换语义。新增实际诊断：前一份dirty、后一份pending，取消不得打开前一份dirty提示且两会话保留；apply必须先完成，再出现第一份dirty确认。仅编译，未运行窗口。尚不声明所有异步交互/恢复组合等价。
+
+后续正式Release构建退出0，build/application-close-phase-build.log；来源1277、构建内编辑器边界及定向diff通过。exe SHA256：5CF79DD98E539FCC6DEBF296E1B35483CA998D6B2F4C1E3E5E6CBD09933DEC45。未重跑上轮已通过且源码未变的旧协调器7测试。
+
+
+保存失败后续：旧协调器finally在未批准时释放closing。原生公共showSaveError此前未清除此标记，同步chooser/格式验证错误绕过异步saveTick错误收尾后，会让后续requestClose被重入门禁忽略。本轮在公共错误入口释放closingWorkspace_，保留原错误界面及文档。已有pending-gradient-io诊断新增同步chooser抛错、像素/dirty/owner保留、关闭错误后再次requestClose回到确认。只编译，未运行桌面。普通chooser取消仍保留原生现有未保存确认，用户可继续保存或取消关闭，未擅自修改单标签语义。
+
+正式Release构建退出0，build/application-close-save-failure-build.log；来源1277、构建编辑器边界和定向diff检查通过。exe SHA256：480EAE80000661A7F1C88ACB43AD91A0EC014B63D4169F079EE28BBCA7E9BD49。原生窗口验收仍未执行，整体迁移未完成。
+
+
+保存成功与丢弃分流后续：同步save-before-close成功也通过resolve(true)继续应用关闭，不能因此把已经clean的会话设为recovery.suppressed。本轮continueWorkspaceClose仅在discard且document.dirty且无恢复来源时停用/清理恢复；异步保存原有exact/dirty校验接续保持。新增实际原生诊断：第一份dirty保存成功，读取实际产物像素，第二份dirty提示时核对第一份clean且恢复未停用，取消后两份会话保留。窗口诊断只编译未运行。
+
+正式Release构建退出0，build/application-close-saved-recovery-build.log；来源1277、构建编辑器边界及定向diff通过。exe SHA256：4D0D8713F0EA8C0F4841F64F2A6877B5E49E501FFFDB1870C084CFB71BDDECCD。整体迁移仍未完成，桌面操作仍停止。
+
+
+最终保存等待后续：对照旧workspace-close-coordinator批准前第二次waitForSaves，原生全部选择及最终录像flush后检查backgroundSaves/queuedSaves/deferredSaveCloses，未排空时延后批准。排空后若已有closingWorkspace则直接ask继续本轮，不让requestClose重入门禁吞掉接续。公共保存错误入口清除应用退出的queued/background/deferred请求，但保留实际保存任务及单标签请求，避免关闭错误后自动恢复旧退出。现有chooser错误诊断增加残留请求清除检查；仅编译未运行窗口。
+
+正式Release构建退出0，build/application-close-final-barrier-build.log；来源1277、构建编辑器边界及定向diff通过。正式exe SHA256：AC0E9C5D11A8E7056EFDDE06478B9ABAC1C94DC28AC474F9E5EF6F52A5612C18。尚未执行原生窗口与后台交互组合验收，整体迁移未完成。
+
+
+已有模态入口后续：旧workspace-close-coordinator的hasDialog在prepare之前拒绝退出。原生requestClose此前可能覆盖Preferences/OpenError/CloseDocument等pending；现在在加载延后门禁后拒绝已有模态，保留Saving延后与LayerOpacity内联结算。现有诊断核对三类pending/owner/pixels与无批准，窗口诊断仅编译未运行。
+
+正式Release构建退出0，build/application-close-modal-guard-build.log；来源1277、构建编辑器边界及定向diff通过。正式exe SHA256：F8B0BF5CD4B9AEC19DAF0BD7884AEED292A8FE6C662EDB24724C6B9A2D4DDEAF。整体迁移仍未完成，桌面验收仍停止。
+
+
+已就绪恢复清理结果后续：deferred close和最终后台保存等待此前只检查future是否ready，若maintenance尚未消费失败结果，cleanupError仍为空。现在对saved-cleanup先复用RecoverySession.tick消费已就绪结果，再检查cleanupError；本次acknowledgement关闭新autosave admission，不创建额外采样。已有pending-gradient-io诊断补充ready exceptional cleanup分别进入deferred app close与final barrier，检查保留会话且不批准退出。仅编译，未运行窗口。
+
+正式Release构建退出0，build/application-close-ready-cleanup-build.log；来源1277、构建编辑器边界和定向diff通过。正式exe SHA256：498BCAA92BE07300ABC3436DD9D677DC2C11ADD90E4281E3D204874416D5DE0E。整体迁移未完成，桌面验收仍停止。
+
+
+清理确认接续后续：RecoverySession.tick在录像pending时会先返回，已ready的saved-cleanup也可能尚未消费。deferred close和最终后台保存等待现在在tick后检查cleanup仍存在则保持等待，不把未消费结果当作成功。没有改动录像或恢复调度服务本身。
+
+本轮既有editor-recovery及saved-recovery-cleanup后台测试2/2通过，5.26秒；测试产物时间晚于对应源码，覆盖原恢复/保存清理核心，不证明Editor接续窗口行为。正式Release构建退出0，build/application-close-cleanup-ack-build.log；来源1277、构建编辑器边界及定向diff通过。正式exe SHA256：8D451C20F81F78E7DF7C8C386C3DF763CB2E6BC83AF81DB54AD31FE909C42712。未启动桌面程序，整体迁移未完成。
+
+
+应用保存取消后续：旧resolveDocumentClose在save返回false时返回cancel，应用协调器结束本轮退出。原生saveBeforeClose此前一律保留原确认；本轮仅对应用关闭，在保存未派发、未入后台或队列且仍为同一文档关闭提示时resolve(false)。已派发保存继续其原接续，错误提示保留，单标签取消保持原行为。新增实际诊断核对取消位置选择后pending None/关闭标记释放、像素与dirty保留、无窗口批准，再次退出可重新确认；仅编译未运行。
+
+正式Release构建退出0，build/application-close-save-cancel-build.log；来源1277、构建编辑器边界及定向diff通过。正式exe SHA256：4D710D3C14F5FD5489C89EC50821B9B8A287D96774815F6824A736DCC4CD4772。已有旧协调器7测试及后台恢复2测试为其有限范围证据，不替代本轮原生窗口运行。整体迁移未完成，桌面操作仍停止。
+
+
+取消退出后新编辑恢复保护：实际legacy workspace-session.ts::touch/touchMetadata在新内容或元数据编辑时清recoverySuppressed。原生应用退出discard保留会话后此前永久suppressed；本轮仅为app-exit discard记录identity/revision，在后续dirty revision变化时恢复自动采样。显式恢复库删除不设置此基线，原抑制行为保留。新增headless回归分别验证未变化仍抑制、像素编辑及元数据编辑后真实恢复归档及内容一致；editor-recovery与saved-recovery-cleanup2/2通过，4.20秒。来源1277和定向diff通过。正式构建结果待下文补记，桌面仍停止，整体迁移未完成。
+
+正式Release后续构建退出0，build/exit-recovery-resume-build.log；唯一正式exe SHA256：FEEC0EAB55AEB71C9DAF10E5DBB43647CA8DA278F3B45A46A2EB3A23ED850C9F。后台editor-recovery/saved-recovery-cleanup2/2共4.20秒；来源1277、构建编辑器边界及定向diff通过。未运行原生窗口，整体迁移仍未完成。
+
+
+## 当前整模块核对结论（2026-11-27）
+
+本节汇总前面增量记录，作为下一次接续入口；不是运行验收通过或整体功能完成声明。当前正式exe核实SHA256为FEEC0EAB55AEB71C9DAF10E5DBB43647CA8DA278F3B45A46A2EB3A23ED850C9F，与exit-recovery-resume-build.log对应。
+
+| 契约 | 当前源码与证据 | 结论 |
+| --- | --- | --- |
+| 确认期间保留所有会话，后续取消不丢先前标签 | editor_dialogs.cpp::ask/resolve、editor_session.cpp::continueWorkspaceClose；multi-document诊断已编译 | 源码修正，原生运行待验收 |
+| 普通会话discard与恢复来源保护，保存成功不当作discard | continueWorkspaceClose检查dirty/originId；pending-gradient-io新增保存第一份后取消第二份 | 源码修正，原生运行待验收 |
+| prepare、模态门禁、重入、取消保存结束应用退出 | requestClose及saveBeforeClose；旧协调器7测试证明旧契约，新原生诊断仅编译 | 源码修正，原生运行待验收 |
+| 所有pending与录像在dirty确认前处理，批准前再次等保存 | ask准备/批准阶段及backgroundSaveTick接续 | 已接线，但活动会话变化差异见下文 |
+| 保存错误取消自动退出，ready cleanup失败不能误批准 | showSaveError、backgroundSaveTick及现有RecoverySession.tick | 已接线；后台恢复核心2/2通过，不等于Editor接续运行通过 |
+| 取消退出后新像素/元数据编辑重新启用恢复 | discardedRevision及RecoverySession.tick；真实归档回归 | 后台2/2通过4.20秒，桌面组合未验收 |
+| clean标记写入与真正窗口关闭 | main.cpp closeRequested及多文档真实锁定标记诊断 | 新诊断仅编译，不能沿用旧删除标签版本的运行结果 |
+
+明确尚存源码差异：
+
+1. 实际legacy workspace-commands-recovery.ts::discardRecovery会catch删除失败、仅set message，不向workspace-close-coordinator抛错；协调器单测注入拒绝不能代表实际服务会拒绝。当前原生continueWorkspaceClose删除失败会showSaveError并取消退出。需按实际组合语义继续迁移，不能拿协调器mock测试证明等价。
+2. 实际useAppWindowLifecycle.confirm仅在dirty提示时setActive，flushRecordings接收所有sessions并不要求逐标签激活；原生ask准备/最终flush循环调用activateProject，会触发settleProjectGesture并改变活动会话。尤其全clean退出失败/取消后的活动标签与视图副作用仍需处理，不能宣称阶段顺序接线即完全等价。
+3. 物理窗口、多文档异步保存后继续编辑、恢复清理拒绝/重试、窗口关闭与资源释放组合仍未实际运行。用户停止桌面操作约束保持，不以源码或后台核心测试代替。
+
+本轮只完成上述实际组合审计与证据整理，无生产源码修改，未重编或重复绿色测试。全软件目标仍未完成。
+
+
+实际丢弃服务异常组合后续：已按workspace-commands-recovery.ts及recovery-service.ts修正continueWorkspaceClose。等待前驱恢复任务时忽略前驱失败并继续删除；删除失败保留自有记录身份、显示既有workspace.recovery.discardError，不抛至应用退出协调器，因此继续后续确认。单标签关闭未改。取代上节第1项已确认源码差异；实际窗口锁拒绝组合仍未执行。
+
+正式Release构建退出0，build/application-close-discard-service-build.log；来源1277、构建编辑器边界及定向diff通过。唯一正式exe SHA256：C2D19BF6FC102C17B31BD980582C21FD734E31D9AF0F6AF01C47708F74C612A3。没有为此小型组合修正重跑未变化的核心测试，也没有启动桌面。活动会话遍历差异及原生窗口验收仍开放，整体迁移未完成。
+
+
+录像所属文档与活动标签后续：flushTimelapse现接可选Document目标，原有调用默认当前文档，退出前后两轮遍历直接传各projectDocument，不activateProject。等待录像对话框按identity重新resolve所属文档，继续复用既有flush/flushReady和错误界面。pending检查只为实际gradientActive会话激活，clean确认迭代直接标记通过、不切标签；dirty确认仍按旧setActive语义激活。此修正替代整模块核对表第2项录像/clean遍历副作用。非活动pending渐变受原生tab结算约束的既有边界仍保留，不据此声明全状态等价。
+
+新增真实原生诊断构造两份clean会话、第一份活动，批准后检查活动会话仍为第一份且全部会话保留；仅编译未运行。正式Release构建退出0，build/application-close-recording-owner-build.log；来源1277、构建编辑器边界及定向diff通过。唯一正式exe SHA256：1AD1725A64D4343D25F4746479AC7DF3473D3BE079B0D20175546FB7BA1CD0F6。未启动桌面程序，整体迁移未完成。
+
+
+录像错误汇总后续：实际workspace-recording.ts::flushTimelapseCaptures会尝试所有会话，收集文档名称及错误，最后统一拒绝。原生此前在首个失败处返回；现在退出准备和最终录像阶段均遍历所有会话后汇总错误并取消退出，不改变活动标签或单文档保存的flush语义。
+
+实际旧workspace-recording.test.ts的persistent failures/other documents定向用例1通过、9项因定向过滤跳过，6.19秒（测试体29ms），build/application-close-recording-errors-legacy.log；它证明旧契约，不证明原生Editor执行。正式Release构建退出0，build/application-close-recording-errors-build.log；来源1277、构建编辑器边界及定向diff通过。正式exe SHA256：7DE97F39F768913CE9F20F3467C604AED945EC46A88C6B7AC9AEEAFAA3B6501B。未启动桌面，原生多会话失败组合运行仍待验收，整体迁移未完成。
+
+
+录像核心后台核对与浮动候选排除：现有timelapse及timelapse-restore CTest2/2通过，2.38秒（分别1.35/0.95秒）。已核对测试产物晚于对应测试/Session源码；其证据覆盖录像Session、恢复等核心，不证明Editor按所属文档刷新及错误汇总的窗口接线已执行。当前正式exe SHA256再次核实为7DE97F39F768913CE9F20F3467C604AED945EC46A88C6B7AC9AEEAFAA3B6501B，与最近成功构建一致。
+
+本轮检查clean会话跳过是否应因浮动粘贴改为dirty：实际legacy workspace-commands-clipboard.ts::pasteSelection使用mutateActive(..., false)，设置pendingPaste并markFloatingPreviewChanged/markFloatingOverlayChanged，不通过touch标dirty；应用关闭协调器仅按document.dirty确认。原生beginFloatingPaste也仅建立预览。不能根据常见软件习惯自行新增退出前提交浮动的产品行为，因此本候选不作源码修改。单标签关闭与保存的既有commitFloatingPaste边界保持原有范围，未由本核对扩大为所有浮动语义等价。
+
+本轮只补充实际后台检查及来源核对，没有生产源码修改，不重复正式构建；未运行桌面、未操作用户工程/剪贴板。退出模块原生交互验收及整体迁移仍未完成。
+
+
+后台保存后补存结果接续：backgroundSaveTick的deferred dirty-generation分支此前直接saveProject(false)并忽略同步返回。现复用已有saveBeforeClose按钮动作，使同步成功进入resolve(true)、应用保存取消进入既有resolve(false)，已派发异步保存继续由原任务接续。没有新增按钮或改变单标签取消规则。新增原生诊断模拟第一份deferred补存，同步实际写盘/重开像素检查后要求进入第二份dirty提示；仅编译，未运行窗口。
+
+正式Release构建退出0，build/deferred-close-save-result-build.log；来源1277、构建编辑器边界及定向diff通过。唯一正式exe SHA256：2B0F8C9C76AFE3DA757B5DE28ADA2A46A4B823E3CA8B0DA2BB0BD171B9D55A4D。未启动桌面程序，未将编译当作原生交互验收；整体迁移未完成。
+
+
+保存核心测试产物更新核对：发现save-task-tests.exe早于save_task.h，未沿用旧二进制结果。重新构建save-task-tests与captured-save-tests退出0（build/save-core-current-build.log），随后CTest两项2/2通过，1.69秒（captured-save1.60秒、save-task0.03秒）。captured-save现有测试执行256项实际捕获worker故障/重试矩阵及便携/PNG模式检查；save-task覆盖保存代次/身份/前后台转移/失败重试。故障注入的disk-full不等于真实隔离卷满盘验收。这两项不执行Editor窗口退出接续，不能证明新增窗口诊断通过。
+
+本轮无生产源码修改、未重编正式程序、未启动桌面；正式exe仍以上一成功Release构建为准。此检查纠正测试产物新鲜度证据，不关闭整体迁移或桌面验收。
+
+
+干净会话迭代后续：按旧workspace-close-coordinator的循环确认语义，原生ask在同一循环中跳过clean/已确认会话，不再为每个clean标签递归调用ask；顺序、dirty提示和活动标签保持规则不变。此改动消除clean文档数量带来的调用栈增长，现有多文档窗口诊断仅编译，未执行大数量或桌面验收。
+
+正式Release构建退出0，build/application-close-clean-iteration-build.log；来源1277、构建编辑器边界及定向diff通过。唯一正式exe SHA256：F229DD58CD67AF8D677F6C6DABE202BDC45BF88C37DA6C8201CEF4B070B64309。未启动桌面，整体迁移仍未完成。
+
+
+显式丢弃替换退出标记后续：dispatchRecoveryDiscard对匹配会话设置suppressed时清除旧discardedRevision，避免先前应用退出留下的重新启用条件干扰后续显式丢弃。派发拒绝仍保持既有抑制及前驱future归还策略。现有discardDispatchCheck在两个匹配会话播种旧标记，四类拒绝均检查清除；显式删除的既有行为范围保持，未声称全部恢复语义等价。
+
+editor-recovery-tests及唯一正式Release构建退出0，build/explicit-discard-exit-baseline-build.log；editor-recovery/saved-recovery-cleanup2/2通过4.27秒（4.05/0.14秒）。来源1277、构建编辑器边界及定向diff通过。正式exe SHA256：8DDF559A2DD4148363A965D65EE60BF8C4F1CCFD04CF34007C322BCFD3C79CAE。未启动桌面，整体迁移未完成。

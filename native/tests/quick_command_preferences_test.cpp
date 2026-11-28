@@ -1,6 +1,8 @@
 #include "quick_command_preferences.h"
 #include "fixtures/quick_command_legacy.h"
 #include <winrt/base.h>
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <iostream>
 #include <stdexcept>
 using namespace moon::quick;
@@ -8,7 +10,7 @@ void require(bool b,const char* message){if(!b)throw std::runtime_error(message)
 void sameCommands(const std::vector<Command>& a,const std::vector<Command>& b){require(a.size()==b.size(),"command size");for(unsigned i=0;i<a.size();++i)require(a[i].id==b[i].id&&a[i].enabled==b[i].enabled,"command order/enabled");}
 void sameBars(const std::vector<Bar>& a,const std::vector<Bar>& b){require(a.size()==b.size(),"bar size");for(unsigned i=0;i<a.size();++i){require(a[i].id==b[i].id&&a[i].name==b[i].name&&a[i].edge==b[i].edge&&a[i].position==b[i].position&&a[i].expanded==b[i].expanded,"bar fields");sameCommands(a[i].commands,b[i].commands);}}
 int main(){try{winrt::init_apartment();unsigned n=0;
- for(auto& c:quickBarOracle){try{auto bars=parseBars(c.input);sameBars(bars,parseBars(c.expected));sameBars(bars,parseBars(encodeBars(bars)));}catch(...){std::cerr<<"bar fixture "<<n<<'\n';throw;}++n;}
+ for(auto& c:quickBarOracle){try{auto bars=parseBars(c.input);sameBars(bars,parseBars(c.expected));{const auto actual=winrt::Windows::Data::Json::JsonArray::Parse(winrt::to_hstring(encodeBars(bars))),expected=winrt::Windows::Data::Json::JsonArray::Parse(winrt::to_hstring(c.expected));require(actual.Size()==expected.Size(),"Raw legacy bar count");for(unsigned i=0;i<actual.Size();++i){const auto a=actual.GetObjectAt(i),e=expected.GetObjectAt(i);require(a.GetNamedString(L"id")==e.GetNamedString(L"id")&&a.GetNamedString(L"name")==e.GetNamedString(L"name"),"Exact legacy UTF16 id/name");}}sameBars(bars,parseBars(encodeBars(bars)));}catch(...){std::cerr<<"bar fixture "<<n<<'\n';throw;}++n;}
  for(auto& c:quickCommandOracle)sameCommands(parseCommands(c.input),parseCommands(c.expected));
  for(auto& c:reorderOracle){std::vector<Command> commands{{"cut",true},{"copy",false},{"paste",true}};reorderCommands(commands,c.source,c.target,c.after);auto expected=parseCommands(c.expected);expected.resize(3);sameCommands(commands,expected);}
  auto fallback=defaultCommands(1);auto b=parseBars("[{\"name\":\"custom\"}]",fallback);sameCommands(b[0].commands,fallback);

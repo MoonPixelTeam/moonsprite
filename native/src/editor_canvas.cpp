@@ -1,4 +1,11 @@
+#include "editor_key_display.h"
+#include "editor_touch.h"
 #include "editor.h"
+#include "modifier_brush_preview.h"
+#include "legacy_tools.h"
+#include "basic_brush_stamp.h"
+#include "native_ui_motion_layers.h"
+#include "native_tool_rail_grip.h"
 #include "native_extension_bridge.h"
 #include "editor_canvas_references.h"
 #include "native_global_color_drag.h"
@@ -6,10 +13,13 @@
 #include "image_decode.h"
 #include "ui/move_region.h"
 #include "legacy_cursors.h"
+#include "painting_cursor_materials.h"
 #include "pixel_grid.h"
 #include "sheet_import_preview.h"
 #include "free_tile_selection_target.h"
 #include "canvas_feedback_composite.h"
+#include "canvas_adaptive_contrast.h"
+#include "canvas_gradient_guide.h"
 #include "raster_geometry.h"
 #include "layer_label_separator.h"
 #include "preview_panel.h"
@@ -19,12 +29,33 @@
 #include "interaction_profile.h"
 #include "pending_gradient_dialog.h"
 #include "free_tile_instances_panel.h"
+#include "include/core/SkImage.h"
+#include "include/core/SkData.h"
+#include "os/skia/skia_surface.h"
+#include "canvas_reference_image.h"
+#include "include/core/SkSamplingOptions.h"
+#include "include/core/SkTileMode.h"
 
 namespace moon::editor {
-std::string textBoxPointerHit(const Document&,const Skin&,const gfx::Rect&,double,Point,gfx::Point);
+namespace {struct BrushOutlineAngle final:ui::Property {double angle=0;bool optimized=true;BrushOutlineAngle():ui::Property("moonsprite.brush-outline-angle"){} };}
+
+bool textBoxGuideVisible(const Document&);
+namespace {
+struct PaintingPointerDamage final:ui::Property {gfx::Rect box;PaintingPointerDamage():ui::Property("moonsprite.painting-pointer-damage"){} };
+struct PaintingPointerImages final:ui::Property {sk_sp<SkImage> cross,dot,pixel;int dotSize=0;PaintingPointerImages():ui::Property("moonsprite.painting-pointer-images"){} };
+struct WandMaskImage final:ui::Property {
+ WandMaskImage():ui::Property("moonsprite.wand-preview-image"){}std::uint64_t identity=0,revision=0;int x=0,y=0,width=0,height=0;sk_sp<SkImage> image;
+};
+std::u32string canvasDimensionsText(const Document& document){return unicodeText(std::to_string(document.width())+" x "+std::to_string(document.height()));}
+gfx::Rect canvasDimensionsBounds(const PixelFont& font,const Document& document,gfx::Rect viewport){
+  const auto ink=font.inkBounds(canvasDimensionsText(document));
+  return {viewport.x+UiSpacing::group*uiScale,viewport.y2()-(UiSpacing::group+ink.h)*uiScale,ink.w*uiScale,ink.h*uiScale};
+}
+}
+std::string textBoxPointerHit(const Document&,const Skin&,const VirtualCanvasRect&,double,Point,gfx::Point);
 std::string textLayerAtPoint(const Document&,Point);
 // Legacy canvas-brush-coverage-overlay.ts: canonical coverage in every copy.
-void drawSelectionBrushCoverage(ui::Graphics& g,const SelectionBrushStroke& coverage,int width,int height,repeat::Mode mode,const gfx::Rect& canvas,double scale){
+void drawSelectionBrushCoverage(ui::Graphics& g,const SelectionBrushStroke& coverage,int width,int height,repeat::Mode mode,const VirtualCanvasRect& canvas,double scale){
  auto draw=[&](int x,int y){const int left=int(std::round(canvas.x+x*scale)),top=int(std::round(canvas.y+y*scale)),right=int(std::round(canvas.x+(x+1)*scale)),bottom=int(std::round(canvas.y+(y+1)*scale));g.fillRect(gfx::rgba(41,121,255,89),gfx::Rect(left,top,std::max(1,right-left),std::max(1,bottom-top)));};
  for(const auto copy:repeat::offsets(mode))for(auto key:coverage.visited)draw(int(key%width)+copy.x*width,int(key/width)+copy.y*height);
  if(mode==repeat::Mode::Off)for(auto point:coverage.outsidePreview)draw(point.first,point.second);
@@ -51,7 +82,7 @@ bool Editor::processAirbrushInput(ui::Message* msg){
  if(airbrushDragging_&&msg->type()==ui::kMouseMoveMessage&&!mapped)return true;
  if(airbrushDragging_){if(!hasCapture()||!currentDocument().strokeActive()){cancelStroke();return true;}if(msg->type()==ui::kMouseMoveMessage){const auto snapped=gridSnapPoint(p);airbrushCenter_={snapped.x,snapped.y};invalidateRect(canvasViewport());return true;}if(msg->type()==ui::kMouseUpMessage&&m->button()==strokeButton_){airbrushDragging_=false;airbrushTimer_.stop();Document::HistoryLabelScope label(currentDocument(),U"喷枪");const bool changed=currentDocument().commitStroke();if(changed){publishNativeStroke(*this,currentDocument().identity(),activeRailTool());usageStatistics_.recordDrawing(true,std::max<usage::Milliseconds>(1,usage::now()-usageStrokeStarted_));}usageStrokeStarted_=0;if(hasCapture())releaseMouse();refresh();return true;}return true;}
  if(spaceHeld_||currentTools().handTool||eyedropperHeld_||eyedropperGesture_.active())return false;
- if(msg->type()==ui::kMouseDownMessage&&canvasViewport().contains(m->position())){if(!(m->left()||m->right())||currentDocument().active()||!canvasDocumentContains(m->position())||!(currentDocument().rasterToolsAvailable()||(currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="free-tile"&&!currentDocument().freeTilePaintMode())))return true;hideTimelineSelectionGuides();paletteFocused_=false;currentDocument().clearPaletteSelection();requestFocus();currentPlayback().playing=false;const auto snapped=gridSnapPoint(p);airbrushCenter_={snapped.x,snapped.y};strokeButton_=m->button();strokeColor_=m->right()?currentDocument().palette().secondary:ink_;usageStrokeStarted_=usage::now();currentDocument().beginStroke({snapped.x,snapped.y},strokeColor_,{},nullptr,0,nullptr,false,false,false,repeatMode);if(!currentDocument().strokeActive())return true;captureMouse();airbrushDragging_=true;try{sprayAirbrush();nextAirbrushAt_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count()+currentTools().airbrushSettings.intervalMs;airbrushTimer_.start();}catch(...){cancelStroke();throw;}return true;}
+ if(msg->type()==ui::kMouseDownMessage&&canvasViewport().contains(m->position())){if(!(m->left()||m->right())||currentDocument().active()||!canvasDocumentContains(m->position())||!(currentDocument().rasterToolsAvailable()||(currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="free-tile"&&!currentDocument().freeTilePaintMode())))return true;hideTimelineSelectionGuides();paletteFocused_=false;currentDocument().clearPaletteSelection();requestFocus();currentPlayback().playing=false;const auto snapped=gridSnapPoint(p);airbrushCenter_={snapped.x,snapped.y};strokeButton_=m->button();recentDrag_.reset();strokeColor_=m->right()?currentDocument().palette().secondary:ink_;usageStrokeStarted_=usage::now();currentDocument().beginStroke({snapped.x,snapped.y},strokeColor_,{},nullptr,0,nullptr,false,false,false,repeatMode);if(!currentDocument().strokeActive())return true;captureMouse();airbrushDragging_=true;try{sprayAirbrush();nextAirbrushAt_=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count()+currentTools().airbrushSettings.intervalMs;airbrushTimer_.start();}catch(...){cancelStroke();throw;}return true;}
  return canvasViewport().contains(m->position());
 }
 
@@ -78,7 +109,7 @@ bool Editor::gridSnapActive()const{return !currentView().isoViewEnabled&&current
 
 Point Editor::gridSnapPoint(Point p,int ax,int ay)const{if(!gridSnapActive())return p;const auto q=snapPointToGrid({double(p.x-ax),double(p.y-ay)},currentDocument().customGrid());if(!std::isfinite(q.x)||!std::isfinite(q.y)||std::abs(q.x)>1000000||std::abs(q.y)>1000000)return p;return {int(q.x)+ax,int(q.y)+ay};}
 
-Point Editor::gridSnapBrush(Point p)const{int w=currentTools().brushProfiles[currentTools().eraser?1:0].size,h=w;if(currentTools().pencilImageBrush){const double radians=std::fmod(currentTools().pencilImageBrushAngle,360)*3.14159265358979323846/180,c=std::abs(std::cos(radians)),v=std::abs(std::sin(radians));w=std::max(1,int(std::ceil(currentTools().pencilImageBrush->width*c+currentTools().pencilImageBrush->height*v-1e-9)));h=std::max(1,int(std::ceil(currentTools().pencilImageBrush->width*v+currentTools().pencilImageBrush->height*c-1e-9)));}return gridSnapPoint(p,w/2,h/2);}
+Point Editor::gridSnapBrush(Point p)const{int w=currentTools().brushProfiles[currentTools().eraser?1:0].size,h=w;if(currentTools().pencilImageBrush){const double radians=std::fmod(currentTools().pencilImageBrushAngle,360)*3.14159265358979323846/180,c=std::abs(std::cos(radians)),v=std::abs(std::sin(radians));w=std::max(1,int(std::ceil(currentTools().pencilImageBrush->width*c+currentTools().pencilImageBrush->height*v-1e-9)));h=std::max(1,int(std::ceil(currentTools().pencilImageBrush->width*v+currentTools().pencilImageBrush->height*c-1e-9)));}else{const auto footprint=selectionBrushFootprint(activeStrokeBrush(),currentTools().pencilImageBrushAngle);w=footprint.width;h=footprint.height;}return gridSnapPoint(p,w/2,h/2);}
 
 void Editor::beginAlignmentMove(bool content){
  alignmentGuides_.clear();smartMoveEnabled_=runtimePreferences_.flag("tools.smartAlignmentEnabled");moveAlignmentThreshold_=runtimePreferences_.index("tools.alignmentThreshold.Number");
@@ -89,7 +120,7 @@ void Editor::beginAlignmentMove(bool content){
   if(excluded.empty()&&currentView().frameSelection){for(const auto& layer:currentDocument().timeline().state().layers)if(timeline::isLayerEffectivelyVisible(currentDocument().timeline().state(),layer)&&!timeline::isLayerEffectivelyLocked(currentDocument().timeline().state(),layer))excluded.push_back(layer.id);}
   if(excluded.empty())excluded.push_back(currentDocument().layer().id);
  }
- moveAlignmentTargets_=smartMoveEnabled_?alignmentLayerTargets(currentDocument().timeline(),currentDocument().frame().id,excluded,&alignmentBoundsCache_):std::vector<GridRect>{};
+ const RasterColorContext colors(currentDocument().palette().entries,currentDocument().palette().order(),currentDocument().colorMode(),currentDocument().pixelFormat());moveAlignmentTargets_=smartMoveEnabled_?alignmentLayerTargets(currentDocument().timeline(),currentDocument().frame().id,excluded,&alignmentBoundsCache_,&colors):std::vector<GridRect>{};
 }
 Point Editor::gridSnapMove(Point p,GridRect b){
  alignmentGuides_.clear();
@@ -109,7 +140,7 @@ void Editor::updateSelectionCreation(Point p,bool constrain,bool center,bool rot
 
     if(currentTools().selectionKind==4){requestWand(p);return;}
 
-    if(currentTools().selectionKind==5){selectionBrushStroke_.collect(currentDocument().width(),currentDocument().height(),selectionBrushLast_,{p.x,p.y},currentTools().brushProfiles[0],currentTools().selectionBrushAngle,tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);selectionBrushLast_={p.x,p.y};return;}
+    if(currentTools().selectionKind==5){selectionBrushStroke_.collect(currentDocument().width(),currentDocument().height(),selectionBrushLast_,{p.x,p.y},withOptimizedBrushRotation(currentTools().brushProfiles[0],runtimePreferences_.flag("tools.optimizedRotationEnabled")),int(currentTools().pencilImageBrushAngle),tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);selectionBrushLast_={p.x,p.y};return;}
 
     const auto repeatMode=tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off;
     auto marquee=[&](SelectionTransform target)->std::optional<SelectionMask>{
@@ -154,10 +185,10 @@ void Editor::polygonShapePreview(){
  if(!path.empty()){const SelectionPoint pointer{int(shapePointer_.x),int(shapePointer_.y)};auto append=[&](SelectionPoint a,SelectionPoint b){auto edge=selectionLine(a,b,shapeSpec_.polygonBalanced);shapeSpec_.polygonContour.insert(shapeSpec_.polygonContour.end(),edge.begin(),edge.end());};append(path.back(),pointer);if(path.size()>1&&currentTools().shapeKind==ShapeKind::Polygon)append(pointer,path.front());}
  shapeRequest_=true;shapeTick();
 }
-void Editor::polygonShapeStep(bool redo){auto& path=shapeSpec_.polygonPath;if(redo){if(polygonShapeRedo_.empty())return;path.push_back(polygonShapeRedo_.back());polygonShapeRedo_.pop_back();}else{if(path.empty())return;polygonShapeRedo_.push_back(path.back());path.pop_back();}polygonShapePreview();refresh();}
+void Editor::polygonShapeStep(bool redo){auto& path=shapeSpec_.polygonPath;if(redo){if(polygonShapeRedo_.empty())return;path.push_back(polygonShapeRedo_.back());polygonShapeRedo_.pop_back();}else{if(path.empty()){cancelStroke();refresh();return;}polygonShapeRedo_.push_back(path.back());path.pop_back();if(path.empty()){cancelStroke();refresh();return;}}polygonShapePreview();refresh();}
 void Editor::finishPolygonShape(){
  if(!shapeDragging_||(currentTools().shapeKind!=ShapeKind::Polygon&&currentTools().shapeKind!=ShapeKind::Freeform))return;
- try{shapeSpec_.polygonFilled=true;shapeSpec_.polygonBalanced=currentTools().shapeKind==ShapeKind::Polygon&&runtimePreferences_.flag("tools.balancedShiftLineEnabled");shapeRequest_=true;shapeTick();if(currentDocument().shapeActive()){Document::HistoryLabelScope label(currentDocument(),currentTools().shapeKind==ShapeKind::Freeform?U"绘制自由形状":U"绘制多边形");currentDocument().commitShapePreview();}}
+ try{shapeSpec_.polygonFilled=true;shapeSpec_.polygonBalanced=currentTools().shapeKind==ShapeKind::Polygon&&runtimePreferences_.flag("tools.balancedShiftLineEnabled");shapeRequest_=true;shapeTick();if(currentDocument().shapeActive()){Document::HistoryLabelScope label(currentDocument(),currentTools().shapeKind==ShapeKind::Freeform?U"绘制自由形状":U"绘制多边形");if(currentDocument().commitShapePreview()&&currentDocument().layer().kind=="free-tile"&&currentDocument().activeMaskId().empty())publishNativeStroke(*this,currentDocument().identity(),activeRailTool());}}
  catch(const std::exception& e){currentDocument().cancelShapePreview();status_=U"多边形失败："+unicodeText(e.what());}
  shapeDragging_=shapeRequest_=false;shapeSpec_.polygonPath.clear();shapeSpec_.polygonContour.clear();polygonShapeRedo_.clear();polygonShapeCachePath_.clear();polygonShapeCache_.clear();if(hasCapture())releaseMouse();refresh();
 }
@@ -165,27 +196,27 @@ void Editor::curveTick(){
  if(!shapeDragging_||currentTools().shapeKind!=ShapeKind::Curve)return;
  if(shapeIdentity_!=currentDocument().identity()||!currentDocument().shapeActive()){cancelStroke();return;}
  const auto controls=curveEndpoint_?curveDefaultControls(shapeSpec_.start,shapeSpec_.end,currentTools().curveAnchorCount):curveControls_;
- const auto points=bezierCurvePixelPoints(shapeSpec_.start,controls,shapeSpec_.end,currentTools().brushProfiles[0].perfectPixels);auto brush=currentTools().brushProfiles[0];brush.ink=currentInkMode();
+ const auto points=bezierCurvePixelPoints(shapeSpec_.start,controls,shapeSpec_.end,currentTools().brushProfiles[0].perfectPixels);auto brush=withOptimizedBrushRotation(currentTools().brushProfiles[0],runtimePreferences_.flag("tools.optimizedRotationEnabled"));brush.ink=currentInkMode();
  currentDocument().updateGeometricBrushPreview(points,shapeColor_,brush,currentTools().pencilImageBrush?&*currentTools().pencilImageBrush:nullptr,currentTools().pencilImageBrushAngle,true,tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);invalidateRect(canvasViewport());
 }
 void Editor::finishCurveShape(){
  if(!shapeDragging_||currentTools().shapeKind!=ShapeKind::Curve||curveEndpoint_)return;
- try{const auto points=bezierCurvePixelPoints(shapeSpec_.start,curveControls_,shapeSpec_.end,currentTools().brushProfiles[0].perfectPixels);auto brush=currentTools().brushProfiles[0];brush.ink=currentInkMode();Document::HistoryLabelScope label(currentDocument(),U"绘制曲线");
+ try{const auto points=bezierCurvePixelPoints(shapeSpec_.start,curveControls_,shapeSpec_.end,currentTools().brushProfiles[0].perfectPixels);auto brush=withOptimizedBrushRotation(currentTools().brushProfiles[0],runtimePreferences_.flag("tools.optimizedRotationEnabled"));brush.ink=currentInkMode();Document::HistoryLabelScope label(currentDocument(),U"绘制曲线");
  if(currentDocument().layer().kind=="free-tile"&&currentDocument().activeMaskId().empty()){
   // Keep the source target captured on initial press and commit the same
   // source-local brush path used by preview (legacy commitBrushPath).
-  if(currentDocument().updateGeometricBrushPreview(points,shapeColor_,brush,currentTools().pencilImageBrush?&*currentTools().pencilImageBrush:nullptr,currentTools().pencilImageBrushAngle))currentDocument().commitShapePreview();else currentDocument().cancelShapePreview();
+  if(currentDocument().updateGeometricBrushPreview(points,shapeColor_,brush,currentTools().pencilImageBrush?&*currentTools().pencilImageBrush:nullptr,currentTools().pencilImageBrushAngle)){if(currentDocument().commitShapePreview())publishNativeStroke(*this,currentDocument().identity(),activeRailTool());}else currentDocument().cancelShapePreview();
  }else{currentDocument().cancelShapePreview();currentDocument().paintGeometricBrushPath(points,shapeColor_,brush,currentTools().pencilImageBrush?&*currentTools().pencilImageBrush:nullptr,currentTools().pencilImageBrushAngle,{},tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);}shapeDragging_=shapeRequest_=false;}
  catch(const std::exception& e){currentDocument().cancelStroke();status_=U"曲线失败："+unicodeText(e.what());}
  shapeDragging_=shapeRequest_=false;curveControls_.clear();if(hasCapture())releaseMouse();refresh();
 }
-void Editor::shapeTick(){if(shapeDragging_&&shapeDrawingAnchor_)shapeSpec_.bounds=centerDrawingBounds(shapeSpec_.bounds,*shapeDrawingAnchor_);if(shapeDragging_&&currentTools().shapeKind==ShapeKind::Curve){try{shapeRequest_=false;curveTick();}catch(const std::exception& e){currentDocument().cancelShapePreview();shapeDragging_=shapeRequest_=false;if(hasCapture())releaseMouse();status_=U"曲线失败："+unicodeText(e.what());refresh();}return;}if(!shapeDragging_)return;if(currentDocument().identity()!=shapeIdentity_ || !currentDocument().shapeActive()){shapeDragging_=shapeRequest_=false;if(hasCapture())releaseMouse();refresh();return;}if(shapeRequest_){shapeRequest_=false;shapeSpec_.brush=currentTools().brushProfiles[0];shapeSpec_.brush.ink=(currentTools().shapeKind==ShapeKind::Polygon||currentTools().shapeKind==ShapeKind::Freeform)?InkMode::Simple:currentInkMode();shapeSpec_.strokeWidth=currentTools().brushProfiles[0].size;shapeSpec_.cornerRadius=currentTools().shapeRounded?currentTools().shapeRadius:0;try{if(currentTools().shapeKind==ShapeKind::Line&&currentDocument().activeMaskId().empty()&&(currentDocument().layer().kind=="free-tile"||(currentDocument().layer().kind.empty()&&currentDocument().colorMode()==color_mode::Mode::Indexed))){
+void Editor::shapeTick(){if(shapeDragging_&&shapeDrawingAnchor_)shapeSpec_.bounds=centerDrawingBounds(shapeSpec_.bounds,*shapeDrawingAnchor_);if(shapeDragging_&&currentTools().shapeKind==ShapeKind::Curve){try{shapeRequest_=false;curveTick();}catch(const std::exception& e){currentDocument().cancelShapePreview();shapeDragging_=shapeRequest_=false;if(hasCapture())releaseMouse();status_=U"曲线失败："+unicodeText(e.what());refresh();}return;}if(!shapeDragging_)return;if(currentDocument().identity()!=shapeIdentity_ || !currentDocument().shapeActive()){shapeDragging_=shapeRequest_=false;if(hasCapture())releaseMouse();refresh();return;}if(shapeRequest_){shapeRequest_=false;shapeSpec_.brush=withOptimizedBrushRotation(currentTools().brushProfiles[0],runtimePreferences_.flag("tools.optimizedRotationEnabled"));shapeSpec_.brush.ink=currentTools().shapeKind==ShapeKind::Line?currentInkMode():InkMode::Simple;shapeSpec_.strokeWidth=currentTools().brushProfiles[0].size;shapeSpec_.cornerRadius=currentTools().shapeRounded?currentTools().shapeRadius:0;try{if(currentTools().shapeKind==ShapeKind::Line){
  auto points=selectionLine({int(shapeSpec_.start.x),int(shapeSpec_.start.y)},{int(shapeSpec_.end.x),int(shapeSpec_.end.y)},runtimePreferences_.flag("tools.balancedShiftLineEnabled")||isoLineAlignmentActive());
  if(shapeSpec_.brush.perfectPixels){std::vector<BrushPathPoint> perfect;for(const auto& point:points)appendPerfectPixelSegment(perfect,{point.x,point.y});points.clear();for(const auto& point:perfect)points.push_back({point.x,point.y});}
  currentDocument().updateGeometricBrushPreview(points,shapeColor_,shapeSpec_.brush,currentTools().pencilImageBrush?&*currentTools().pencilImageBrush:nullptr,currentTools().pencilImageBrushAngle,false,tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);
 }else {shapeSpec_.kind=currentTools().shapeKind;currentDocument().updateShapePreview(shapeSpec_,shapeColor_);}invalidateRect(canvasViewport());}catch(const std::exception& e){currentDocument().cancelShapePreview();shapeDragging_=shapeRequest_=false;if(hasCapture())releaseMouse();status_=U"形状失败："+unicodeText(e.what());refresh();}}}
 
-void Editor::useShapeTool(ShapeKind kind){if(currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="tilemap"&&currentDocument().tilemapMode()==tiles::Mode::Paint){status_=U"瓦片绘制模式不支持此工具，请切换像素模式";refresh();return;}if(gradientPending_ || gradientDragging_ || selectionDragging_ || floatingDragging_ || shapeDragging_)return;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;liquifyResetPosition_.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().shapeKind=kind;currentTools().shapeTool=true;currentTools().eyedropperTool=false;currentTools().zoomTool=false;currentTools().selectionTool=currentTools().gradientTool=currentTools().fillTool=currentTools().handTool=currentTools().eraser=false;currentPlayback().playing=false;toolRowScroll_=0;refresh();}
+void Editor::useShapeTool(ShapeKind kind){if(currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="tilemap"&&currentDocument().tilemapMode()==tiles::Mode::Paint){status_=U"瓦片绘制模式不支持此工具，请切换像素模式";refresh();return;}if(gradientPending_ || gradientDragging_ || selectionDragging_ || floatingDragging_ || shapeDragging_)return;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;currentTools().liquifyReset.position.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().shapeKind=kind;if(kind==ShapeKind::Line||kind==ShapeKind::Curve)currentTools().lineToolKind=kind;else currentTools().shapeToolKind=kind;currentTools().shapeTool=true;currentTools().eyedropperTool=false;currentTools().zoomTool=false;currentTools().selectionTool=currentTools().gradientTool=currentTools().fillTool=currentTools().handTool=currentTools().eraser=false;currentPlayback().playing=false;toolRowScroll_=0;refresh();if(!shortcutTemporaryRestore_)saveBrushPreferences();}
 
 void Editor::gradientColors(){gradientSpec_.first=gradientRight_?currentDocument().palette().secondary:ink_;gradientSpec_.last=gradientRight_?ink_:currentDocument().palette().secondary;gradientSpec_.stops=currentTools().gradientFreeform?currentTools().gradientStops:std::vector<GradientStop>{};if(gradientRight_)for(auto& stop:gradientSpec_.stops)stop.position=1-stop.position;}
 
@@ -216,11 +247,11 @@ void Editor::gradientChanged(){saveBrushPreferences();gradientRequest_=currentDo
 
 void Editor::cancelGradientGesture(){gradientDragging_=gradientPending_=gradientRequest_=false;gradientHandle_=-1;currentDocument().cancelGradient();if(hasCapture())releaseMouse();refresh();}
 
-bool Editor::applyGradientGesture(){gradientRequest_=true;gradientTick();if(!currentDocument().gradientActive())return false;currentDocument().commitGradient();gradientDragging_=gradientPending_=gradientRequest_=false;gradientHandle_=-1;if(hasCapture())releaseMouse();refresh();return true;}
+bool Editor::applyGradientGesture(){gradientRequest_=true;gradientTick();if(!currentDocument().gradientActive())return false;const bool source=currentDocument().layer().kind=="free-tile"&&currentDocument().activeMaskId().empty();if(currentDocument().commitGradient()){if(!source&&(gradientSpec_.start.x!=gradientSpec_.end.x||gradientSpec_.start.y!=gradientSpec_.end.y)&&recentColors_.remember({gradientSpec_.last,gradientSpec_.first})){persistRecentColors();layoutPalette();}if(source)publishNativeStroke(*this,currentDocument().identity(),activeRailTool());}gradientDragging_=gradientPending_=gradientRequest_=false;gradientHandle_=-1;if(hasCapture())releaseMouse();refresh();return true;}
 
-void Editor::useFillTool(){currentTools().magicEraserTool=false;if(currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="tilemap"&&currentDocument().tilemapMode()==tiles::Mode::Paint){status_=U"瓦片绘制模式不支持填充，请切换像素模式";refresh();return;}if(shapeDragging_ || selectionDragging_ || floatingDragging_ || gradientPending_)return;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;liquifyResetPosition_.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().shapeTool=false;currentTools().rememberGradientTool=false;currentTools().gradientTool=false;currentTools().fillTool=true;currentTools().selectionTool=false;currentTools().handTool=currentTools().eraser=false;currentTools().eyedropperTool=false;currentTools().zoomTool=false;refresh();}
+void Editor::useFillTool(){if(currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="tilemap"&&currentDocument().tilemapMode()==tiles::Mode::Paint){status_=U"瓦片绘制模式不支持填充，请切换像素模式";refresh();return;}if(shapeDragging_ || selectionDragging_ || floatingDragging_ || gradientPending_)return;currentDocument().commitFloatingPaste();cancelStroke();currentTools().magicEraserTool=false;currentTools().liquifyTool=false;currentTools().liquifyReset.position.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().shapeTool=false;currentTools().rememberGradientTool=false;currentTools().gradientTool=false;currentTools().fillTool=true;currentTools().selectionTool=false;currentTools().handTool=currentTools().eraser=false;currentTools().eyedropperTool=false;currentTools().zoomTool=false;refresh();}
 
-void Editor::useGradientTool(){if(currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="tilemap"&&currentDocument().tilemapMode()==tiles::Mode::Paint){status_=U"瓦片绘制模式不支持此工具，请切换像素模式";refresh();return;}if(shapeDragging_ || selectionDragging_ || floatingDragging_ || gradientPending_)return;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;liquifyResetPosition_.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().gradientOptions.visibleLayers=currentTools().fillOptions.visibleLayers;currentTools().gradientOptions.connectivity=currentTools().fillOptions.connectivity;currentTools().shapeTool=false;currentTools().rememberGradientTool=true;currentTools().gradientTool=true;currentTools().fillTool=currentTools().selectionTool=currentTools().handTool=currentTools().eraser=false;currentPlayback().playing=false;currentTools().eyedropperTool=false;currentTools().zoomTool=false;refresh();}
+void Editor::useGradientTool(){if(currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="tilemap"&&currentDocument().tilemapMode()==tiles::Mode::Paint){status_=U"瓦片绘制模式不支持此工具，请切换像素模式";refresh();return;}if(shapeDragging_ || selectionDragging_ || floatingDragging_ || gradientPending_)return;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;currentTools().liquifyReset.position.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().gradientOptions.visibleLayers=currentTools().fillOptions.visibleLayers;currentTools().gradientOptions.connectivity=currentTools().fillOptions.connectivity;currentTools().shapeTool=false;currentTools().rememberGradientTool=true;currentTools().gradientTool=true;currentTools().fillTool=currentTools().selectionTool=currentTools().handTool=currentTools().eraser=false;currentPlayback().playing=false;currentTools().eyedropperTool=false;currentTools().zoomTool=false;refresh();}
 
 void Editor::sortGradientStops(GradientStop selected){std::stable_sort(currentTools().gradientStops.begin(),currentTools().gradientStops.end(),[](auto a,auto b){return a.position<b.position;});for(int i=0;i<int(currentTools().gradientStops.size());++i)if(currentTools().gradientStops[i].position==selected.position && currentTools().gradientStops[i].color==selected.color)gradientStop_=i;gradientChanged();}
 
@@ -301,7 +332,7 @@ bool Editor::handleTimelineGifDrag(os::DragEvent& event,bool drop){
 
     // Legacy document-drop-service normalizes/deduplicates before claimPaths;
     // useAppDocumentIO claims the timeline only for a single GIF.
-    const auto paths=data->getPaths();if(paths.empty() || !std::all_of(paths.begin(),paths.end(),[](const auto& path){auto ext=std::filesystem::u8path(path).extension().wstring();std::transform(ext.begin(),ext.end(),ext.begin(),[](wchar_t c){return std::towlower(c);});return ext==L".gif";}) || (drop&&paths.size()!=1)){clearTimelineGifDrop();return false;}
+    const auto paths=data->getPaths();if(paths.empty() || !std::all_of(paths.begin(),paths.end(),[](const auto& path){const auto name=std::filesystem::u8path(path).filename().wstring();return name.size()>=4&&_wcsicmp(name.c_str()+name.size()-4,L".gif")==0;}) || (drop&&paths.size()!=1)){clearTimelineGifDrop();return false;}
 
     if(!event.sourceSupports(os::DropOperation::Copy)){clearTimelineGifDrop();event.dropResult(os::DropOperation::None);return true;}
 
@@ -327,7 +358,7 @@ bool Editor::mixedPixelPasteContext()const{if(currentDocument().hasTilemapConten
 
 void Editor::beginLayerTransform(){if(selectionDragging_ || floatingDragging_)return;if(currentDocument().activeMaskId().empty()&&!currentDocument().hasSelectedGroups()&&currentDocument().layer().kind=="text"){const auto layers=currentDocument().selectedLayerIdsWithGroups();const auto source=currentDocument().timeline().resolveSurface(currentDocument().cel().id);if((layers.empty()||(layers.size()==1&&layers.front()==currentDocument().layer().id))&&source.source&&source.source->text&&source.source->text->boxed)return;}if(!currentDocument().beginLayerTransform()){status_=U"所选图层隐藏、锁定或没有可变换内容";refresh();return;}currentView().pivot.reset();currentView().freeTransform=false;selectionPropertiesActive_=false;useSelectionTool(0);currentTools().selectionMode=0;}
 
-void Editor::useSelectionTool(int kind){if(shapeDragging_ || gradientPending_ || gradientDragging_ || floatingDragging_ || (selectionDragging_ && currentTools().selectionKind==5))return;if(selectionDragging_ || floatingDragging_)endSelectionGesture(!polygonPending_);if(kind>=0)currentTools().selectionKind=kind;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;liquifyResetPosition_.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().selectionTool=true;currentTools().shapeTool=false;currentTools().gradientTool=false;currentTools().fillTool=false;currentTools().handTool=false;currentTools().eraser=false;currentPlayback().playing=false;currentTools().eyedropperTool=false;currentTools().zoomTool=false;refresh();}
+void Editor::useSelectionTool(int kind){if(shapeDragging_ || gradientPending_ || gradientDragging_ || floatingDragging_ || (selectionDragging_ && currentTools().selectionKind==5))return;if(selectionDragging_ || floatingDragging_)endSelectionGesture(!polygonPending_);if(kind>=0)currentTools().selectionKind=kind;currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;currentTools().liquifyReset.position.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=false;currentTools().textTool=false;currentTools().moveTool=false;currentTools().selectionTool=true;currentTools().shapeTool=false;currentTools().gradientTool=false;currentTools().fillTool=false;currentTools().handTool=false;currentTools().eraser=false;currentPlayback().playing=false;currentTools().eyedropperTool=false;currentTools().zoomTool=false;refresh();if(kind>=0&&!shortcutTemporaryRestore_)saveSelectionPreferences();}
 
 void Editor::selectAllPixels(){selectionCommandOverride_=true;currentDocument().commitFloatingPaste();useSelectionTool();currentDocument().selectAllPixels();selectionPropertiesActive_=false;currentView().pivot.reset();currentView().pivotMask=currentDocument().selection();currentView().freeTransform=false;refresh();}
 
@@ -347,7 +378,7 @@ void Editor::pasteSelectionPixels(){
   const int left=int(std::floor((viewport.x-currentView().canvas.x)/scale)),top=int(std::floor((viewport.y-currentView().canvas.y)/scale)),right=int(std::ceil((viewport.x2()-currentView().canvas.x)/scale)),bottom=int(std::ceil((viewport.y2()-currentView().canvas.y)/scale));
   const auto position=PixelClipboard::resolvePlacement(*payload,currentDocument().width(),currentDocument().height(),left,top,right,bottom);
   if(currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="free-tile"){const bool pasted=currentDocument().pasteFreeTilePixels(*payload,position);status_=pasted?U"图像已粘贴到自由瓦片":U"自由瓦片目标不可用或没有可粘贴的变化";if(pasted)tilesetPanelOpen_=true;refresh();return;}
-  if(currentDocument().beginFloatingPaste(*payload,position.x,position.y)){currentPlayback().playing=false;currentTools().liquifyTool=currentTools().smoothTool=currentTools().airbrushTool=currentTools().textTool=currentTools().moveTool=currentTools().shapeTool=currentTools().gradientTool=currentTools().fillTool=currentTools().eraser=false;liquifyResetPosition_.reset();currentTools().selectionTool=true;currentTools().eyedropperTool=false;currentTools().zoomTool=false;currentTools().handTool=false;status_=U"浮动粘贴：拖动移动，Enter 确认，Esc 取消";}
+  if(currentDocument().beginFloatingPaste(*payload,position.x,position.y)){currentPlayback().playing=false;currentTools().liquifyTool=currentTools().smoothTool=currentTools().airbrushTool=currentTools().textTool=currentTools().moveTool=currentTools().shapeTool=currentTools().gradientTool=currentTools().fillTool=currentTools().eraser=false;currentTools().liquifyReset.position.reset();currentTools().selectionTool=true;currentTools().eyedropperTool=false;currentTools().zoomTool=false;currentTools().handTool=false;status_=U"浮动粘贴：拖动移动，Enter 确认，Esc 取消";}
   else status_=U"目标图层锁定或剪贴板没有可粘贴像素";
   refresh();
  }catch(const std::exception& e){status_=U"粘贴失败："+unicodeText(e.what());refresh();}
@@ -374,21 +405,29 @@ bool Editor::ordinaryBrushTool() const {return !currentTools().liquifyTool && !c
 
 const Editor::BrushLineAnchor* Editor::brushLineAnchor() const {if(currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="free-tile"&&(currentDocument().freeTilePaintMode()||!currentDocument().layer().freeTiles||currentDocument().layer().freeTiles->sources.empty()))return nullptr;const auto& a=brushFeedback_.brushLineAnchors_[currentTools().eraser?1:0];return a && a->identity==currentDocument().identity() && a->frame==currentDocument().frame().id?&*a:nullptr;}
 
-void Editor::flushBrushSizePreferences(){if(brushFeedback_.brushPreferencesPending_)saveBrushPreferences();}
+void Editor::flushBrushSizePreferences(){
+ if(auto preview=modifierBrushPreview(*this);preview&&preview->rollback){if(!preview->valid(currentDocument().identity(),activeRailTool())){preview->discard();brushFeedback_.brushPreferencesPending_=false;return;}preview->commit();}
+ if(!brushFeedback_.brushPreferencesPending_)return;
+ brushFeedback_.brushPreferencesPending_=false;
+ if(currentTools().airbrushTool)saveAirbrushPreferences();else if(currentTools().smoothTool)saveSmoothPreferences();else if(currentTools().liquifyTool)saveLiquifyPreferences();else saveBrushPreferences();
+}
 
 bool Editor::modifierBrushSupported() const {
- if(currentTools().liquifyTool||currentTools().airbrushTool||currentTools().smoothTool)return true;
-
-    return (!currentTools().pencilImageBrush || !currentTools().pencilImageBrush->intrinsicSize || (currentTools().selectionTool && currentTools().selectionKind==5)) && ((!currentTools().moveTool && !currentTools().shapeTool && !currentTools().selectionTool && !currentTools().fillTool && !currentTools().gradientTool && !currentTools().handTool && !currentTools().zoomTool && !currentTools().eyedropperTool) ||
-
-      (currentTools().shapeTool && currentTools().shapeKind==ShapeKind::Line) || (currentTools().selectionTool && currentTools().selectionKind==5 && !selectionPropertiesActive_));
-
-  }
+ if(!legacyToolHasBrushSizing(activeRailTool()))return false;
+ // Independent tool sizes and the native tilemap brush do not use image size.
+ return !currentTools().pencilImageBrush||!currentTools().pencilImageBrush->intrinsicSize||currentTools().smoothTool||currentTools().airbrushTool||currentTools().liquifyTool||(currentTools().selectionTool&&currentTools().selectionKind==5)||currentDocument().layer().kind=="tilemap";
+}
 
 void Editor::setModifierBrushSize(int value) {
  value=std::clamp(value,1,64);
- if(currentTools().airbrushTool){if(currentTools().airbrushSettings.scatterRadius==value)return;currentTools().airbrushSettings.scatterRadius=value;saveAirbrushPreferences();layoutToolOptions();invalidateRect(canvasViewport());return;}if(currentTools().smoothTool){if(currentTools().smoothBrush.size==value)return;currentTools().smoothBrush.size=value;saveSmoothPreferences();layoutToolOptions();invalidateRect(canvasViewport());return;}
- if(currentTools().liquifyTool){if(currentTools().liquifyOptions.radius==value)return;currentTools().liquifyOptions.radius=value;saveLiquifyPreferences();layoutToolOptions();invalidateRect(canvasViewport());return;}
+ const auto sizingTool=activeRailTool();
+ const bool overlayPreview=!currentPlayback().playing&&isToolAvailableForSession(sizingTool.c_str())&&(currentTools().smoothTool||(currentTools().selectionTool&&currentTools().selectionKind==5&&!currentView().freeTransform)||(currentTools().liquifyTool&&runtimePreferences_.index("cursor.brushPreviewMode.Select")!=0));
+ const bool localPreview=brushFeedback_.modifierBrushSize_&&!brushFeedback_.modifierBrushSize_->pressed&&(sizingTool=="pencil"||sizingTool=="eraser"||sizingTool=="line.line"||sizingTool=="line.curve"||overlayPreview);
+ if(auto preview=modifierBrushPreview(*this);preview&&preview->rollback&&!localPreview)flushBrushSizePreferences();
+ if(localPreview){auto preview=modifierBrushPreview(*this,true);if(!preview->rollback){if(brushFeedback_.brushPreferencesPending_)flushBrushSizePreferences();const auto owner=std::weak_ptr<ProjectSession>(activeSession_);const auto identity=currentDocument().identity();const int kind=currentTools().smoothTool?1:currentTools().liquifyTool?2:currentTools().eraser?3:0;const int before=kind==1?currentTools().smoothBrush.size:kind==2?currentTools().liquifyOptions.radius:currentTools().brushProfiles[kind==3?1:0].size;preview->identity=identity;preview->tool=activeRailTool();preview->rollback=[owner,identity,kind,before]{const auto session=owner.lock();if(!session||!session->value||session->value->identity()!=identity)return;auto& tools=session->tools;if(kind==1)tools.smoothBrush.size=before;else if(kind==2)tools.liquifyOptions.radius=before;else tools.brushProfiles[kind==3?1:0].size=before;};}}
+ auto persist=[&](auto save){if(localPreview){brushFeedback_.brushPreferencesPending_=true;brushFeedback_.brushPreferencesDue_=std::chrono::steady_clock::now()+std::chrono::milliseconds(250);}else save();};
+ if(currentTools().airbrushTool){if(currentTools().airbrushSettings.scatterRadius==value)return;currentTools().airbrushSettings.scatterRadius=value;saveAirbrushPreferences();layoutToolOptions();invalidateRect(canvasViewport());return;}if(currentTools().smoothTool){if(currentTools().smoothBrush.size==value)return;currentTools().smoothBrush.size=value;persist([this]{saveSmoothPreferences();});layoutToolOptions();invalidateRect(canvasViewport());return;}
+ if(currentTools().liquifyTool){if(currentTools().liquifyOptions.radius==value)return;currentTools().liquifyOptions.radius=value;persist([this]{saveLiquifyPreferences();});layoutToolOptions();invalidateRect(canvasViewport());return;}
 
     auto& brush=currentTools().brushProfiles[currentTools().eraser?1:0];value=std::clamp(value,1,64);
 
@@ -418,7 +457,7 @@ void Editor::setModifierBrushSize(int value) {
 
   }
 
-void Editor::finishModifierBrushSize(){if(!brushFeedback_.modifierBrushSize_)return;const bool pressed=brushFeedback_.modifierBrushSize_->pressed;brushFeedback_.modifierBrushSize_.reset();if(pressed && hasCapture())releaseMouse();flushBrushSizePreferences();updateNavigationCursor();}
+void Editor::finishModifierBrushSize(){if(!brushFeedback_.modifierBrushSize_)return;flushBrushSizePreferences();const bool pressed=brushFeedback_.modifierBrushSize_->pressed;brushFeedback_.modifierBrushSize_.reset();if(pressed && hasCapture())releaseMouse();updateNavigationCursor();}
 
 void Editor::invalidatePanMovement(gfx::Point delta) {if(currentView().rotation.active()){invalidateRect(canvasViewport());return;}
 
@@ -429,6 +468,10 @@ void Editor::invalidatePanMovement(gfx::Point delta) {if(currentView().rotation.
     drawable&=gfx::Region(viewport);
 
     gfx::Region valid=drawable;valid-=getUpdateRegion();
+    // Fixed pane text belongs to neither scroll source nor destination. The
+    // existing source/destination intersection then repaints both its stationary
+    // bounds and every exposed position that would otherwise contain a copy.
+    valid-=gfx::Region(canvasDimensionsBounds(font_,currentDocument(),viewport));
 
     if(display())valid-=display()->getInvalidRegion();
 
@@ -480,10 +523,10 @@ void Editor::constrainCanvas() {
 
     const auto viewport=canvasViewport();
 
-    if(currentView().rotation.active()){const auto center=canvasDocumentToDisplay({currentDocument().width()/2.,currentDocument().height()/2.});const double rad=currentView().rotation.degrees*3.14159265358979323846/180;const int w=int(std::ceil(std::abs(std::cos(rad))*currentView().canvas.w+std::abs(std::sin(rad))*currentView().canvas.h)),h=int(std::ceil(std::abs(std::sin(rad))*currentView().canvas.w+std::abs(std::cos(rad))*currentView().canvas.h));const int x=clampCanvasAxis(center.x-w/2,viewport.x,viewport.w,w)+w/2,y=clampCanvasAxis(center.y-h/2,viewport.y,viewport.h,h)+h/2;const auto d=runtimePreferences_.index("editing.rotationIndicatorPosition.Select")==1?view::Point{double(x-center.x),double(y-center.y)}:currentView().rotation.inverse({double(x-center.x),double(y-center.y)},{0,0});currentView().canvas.x+=int(std::lround(d.x));currentView().canvas.y+=int(std::lround(d.y));layoutCanvasScrollBars();return;}
-    currentView().canvas.x=clampCanvasAxis(currentView().canvas.x,viewport.x,viewport.w,currentView().canvas.w);
+    if(currentView().rotation.active()){const auto center=currentView().rotation.forward({currentView().canvas.x+currentView().canvas.w/2.,currentView().canvas.y+currentView().canvas.h/2.},canvasRotationPivot());const double rad=currentView().rotation.degrees*3.14159265358979323846/180;const double w=std::ceil(std::abs(std::cos(rad))*currentView().canvas.w+std::abs(std::sin(rad))*currentView().canvas.h),h=std::ceil(std::abs(std::sin(rad))*currentView().canvas.w+std::abs(std::cos(rad))*currentView().canvas.h);const double x=clampVirtualCanvasAxis(center.x-w/2,viewport.x,viewport.w,w)+w/2,y=clampVirtualCanvasAxis(center.y-h/2,viewport.y,viewport.h,h)+h/2;const auto d=runtimePreferences_.index("editing.rotationIndicatorPosition.Select")==1?view::Point{double(x-center.x),double(y-center.y)}:currentView().rotation.inverse({double(x-center.x),double(y-center.y)},{0,0});currentView().canvas.x+=std::round(d.x);currentView().canvas.y+=std::round(d.y);layoutCanvasScrollBars();return;}
+    currentView().canvas.x=clampVirtualCanvasAxis(currentView().canvas.x,viewport.x,viewport.w,currentView().canvas.w);
 
-    currentView().canvas.y=clampCanvasAxis(currentView().canvas.y,viewport.y,viewport.h,currentView().canvas.h);layoutCanvasScrollBars();
+    currentView().canvas.y=clampVirtualCanvasAxis(currentView().canvas.y,viewport.y,viewport.h,currentView().canvas.h);layoutCanvasScrollBars();
 
   }
 
@@ -544,7 +587,7 @@ bool Editor::canvasOwnsPointer(gfx::Point position) const {InteractionScope inte
 
     if(capture && capture!=this)return false;
 
-    if(capture==this)return smoothDragging_||selectionDragging_||floatingDragging_||selectionPivotDragging_||navigation_.pan_.active||eyedropperGesture_.active()||navigation_.zoomDragging_||shapeDragging_||gradientDragging_||fillDragging_||currentDocument().active();
+    if(capture==this)return touchInputActive(*this)||smoothDragging_||selectionDragging_||floatingDragging_||selectionPivotDragging_||navigation_.pan_.active||eyedropperGesture_.active()||navigation_.zoomDragging_||shapeDragging_||gradientDragging_||fillDragging_||currentDocument().active();
 
     if(!canvasViewport().contains(position) || const_cast<Editor*>(this)->frontWidgetAt(position,false)!=this)return false;
 
@@ -568,7 +611,9 @@ bool Editor::selectionPointerVisible(gfx::Point position) const {
 
   }
 
-void Editor::refreshCanvasPointerFeedback() {if(currentView().rotation.active()){invalidateRect(canvasViewport());return;}
+void Editor::refreshCanvasPointerFeedback() {
+    auto damage=std::dynamic_pointer_cast<PaintingPointerDamage>(getProperty("moonsprite.painting-pointer-damage"));if(!damage){damage=std::make_shared<PaintingPointerDamage>();setProperty(damage);}gfx::Rect box;if(paletteMousePosition_){const auto plan=paintingPointerPlan(*paletteMousePosition_,cursorAt(*paletteMousePosition_));if(plan.visible){box={int(std::floor(plan.target.x))-2,int(std::floor(plan.target.y))-2,int(std::ceil(plan.target.w))+4,int(std::ceil(plan.target.h))+4};box&=canvasViewport();}}if(box!=damage->box){if(!damage->box.isEmpty())invalidateRect(damage->box);if(!box.isEmpty())invalidateRect(box);damage->box=box;}
+    if(currentView().rotation.active()){invalidateRect(canvasViewport());return;}
 
     gfx::Rect next;
 
@@ -771,7 +816,7 @@ const char* Editor::selectionCursorAt(gfx::Point position) const {
 
     if(selectionBoxDragging_)return "selection-move";
 
-    if(selectionDragging_ && currentTools().selectionKind!=5)return "none";
+    if(selectionDragging_ && currentTools().selectionKind!=5)return runtimePreferences_.flag("cursor.selectionCrosshair")?"crosshair":"none";
 
     if(selectionDragging_ && currentTools().selectionKind==5)return legacyPaintCursor(ink_&255,(ink_>>8)&255,(ink_>>16)&255);
 
@@ -803,11 +848,14 @@ const char* Editor::selectionCursorAt(gfx::Point position) const {
 
     if(insideCanvas && !(currentDocument().rasterToolsAvailable()||currentDocument().maskBrushAvailable()||freeSelection))return "unavailable";
 
-    return "none";
+    return runtimePreferences_.flag("cursor.selectionCrosshair")?"crosshair":preferredLocalCursors()?"system-crosshair":"none";
 
   }
 
 const char* Editor::cursorAt(gfx::Point position) const {InteractionScope interactionScope(6,"cursor");
+ if(auto grip=toolRailGrip(*this);grip&&(grip->dragging()||(grip->isVisible()&&grip->isEnabled()&&grip->bounds().contains(position))))return "swatch-edge";
+    auto crosshair=[&]()->const char*{Pixel color;if(runtimePreferences_.index("cursor.cursorColorMode.Select")==1&&parsePaletteHex(runtimePreferences_.get("cursor.cursorColor.Color"),color))return legacyCustomCrosshairId(color);return "crosshair";};
+    auto creationCursor=[&](bool creating=false)->const char*{return runtimePreferences_.flag("cursor.selectionCrosshair")?crosshair():creating?"none":preferredLocalCursors()?"system-crosshair":"none";};
     const auto textResizeCursor=[&](const std::string& hit){
       if(hit.empty()||hit=="inside")return "move";
       const auto direction=currentView().rotation.forward({hit.find('w')!=std::string::npos?-1.:hit.find('e')!=std::string::npos?1.:0.,hit.find('n')!=std::string::npos?-1.:hit.find('s')!=std::string::npos?1.:0.},{0,0});
@@ -838,7 +886,7 @@ const char* Editor::cursorAt(gfx::Point position) const {InteractionScope intera
       if(position.y<frame.y+FloatingColumnChrome::headerHeight*uiScale)return "default";
       break;
     }
-    if(sliceDrag_)return sliceDrag_==3?textResizeCursor(sliceHandle_):sliceDrag_==2?(sliceCopy_?"copy":"move"):"crosshair";
+    if(sliceDrag_)return sliceDrag_==3?textResizeCursor(sliceHandle_):sliceDrag_==2?(sliceCopy_?"copy":"move"):creationCursor(true);
     if(textTransforming_)return textResizeCursor(textHandle_);
     if(textCreating_)return "text";
     if(panelScrollDrag_.active())return "grabbing";
@@ -866,7 +914,7 @@ const char* Editor::cursorAt(gfx::Point position) const {InteractionScope intera
     if(const auto cursor=CanvasReferenceController::cursor(*this,position))return cursor;
     if(navigation_.zoomDragging_)return "zoom";
 
-    if(navigation_.pan_.active)return "grabbing";
+    if(navigation_.pan_.active||touchNavigationActive(*this))return "grabbing";
 
     if(drawingAnchorDragging_)return "move";
     if(symmetryDragging_)return "move";
@@ -878,7 +926,7 @@ const char* Editor::cursorAt(gfx::Point position) const {InteractionScope intera
     if(brushFeedback_.modifierBrushSize_)return brushFeedback_.modifierBrushSize_->pressed?"ew-resize":legacyPaintCursor(ink_&255,(ink_>>8)&255,(ink_>>16)&255);
 
     if(moveDragging_||currentDocument().freeTileInstanceMoving())return "move";
-    if(shapeDragging_ || gradientDragging_)return "crosshair";
+    if(shapeDragging_ || gradientDragging_)return crosshair();
 
     if(pending_==Pending::None && (fillDragging_ || (currentDocument().active() && !currentDocument().floating())))return legacyPaintCursor(ink_&255,(ink_>>8)&255,(ink_>>16)&255);
 
@@ -905,7 +953,7 @@ const char* Editor::cursorAt(gfx::Point position) const {InteractionScope intera
     if(currentTools().rotateTool&&canvasViewport().contains(position))return "rotate";
     if(replaceSampling_>=0 && canvasViewport().contains(position))return "eyedropper";if(pending_!=Pending::None) return "default";
 
-    if(navigation_.pan_.active) return "grabbing";
+    if(navigation_.pan_.active||touchNavigationActive(*this)) return "grabbing";
 
     // A captured drawing gesture owns the cursor for its entire lifetime.
 
@@ -918,7 +966,7 @@ const char* Editor::cursorAt(gfx::Point position) const {InteractionScope intera
     if(brushFeedback_.modifierBrushSize_)return brushFeedback_.modifierBrushSize_->pressed?"ew-resize":legacyPaintCursor(ink_&255,(ink_>>8)&255,(ink_>>16)&255);
 
     if(moveDragging_)return "move";
-    if(shapeDragging_ || gradientDragging_)return "crosshair";
+    if(shapeDragging_ || gradientDragging_)return crosshair();
 
     if(fillDragging_)return legacyPaintCursor(ink_&255,(ink_>>8)&255,(ink_>>16)&255);
 
@@ -964,12 +1012,13 @@ const char* Editor::cursorAt(gfx::Point position) const {InteractionScope intera
 
     if(currentTools().selectionTool && !selectionShift_ && !selectionCtrl_ && selectionPivotHit(position))return "default";
 
-    if(sliceTool()){if(currentDocument().selectedSliceIds().size()==1&&!selectionShift_&&!sliceAlt_){const auto it=std::find_if(currentDocument().slices().begin(),currentDocument().slices().end(),[&](const auto& value){return value.id==currentDocument().selectedSliceId();});if(it!=currentDocument().slices().end()){const auto handle=sliceHandleAt(position,it->rect);if(!handle.empty())return textResizeCursor(handle);}}auto p=canvasPoint(position);if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);if(!mapped)return "crosshair";p={int(mapped->local.x),int(mapped->local.y)};}if(sliceAtPoint(currentDocument().slices(),p.x,p.y))return "move";return "crosshair";}
+    if(sliceTool()){if(currentDocument().selectedSliceIds().size()==1&&!selectionShift_&&!sliceAlt_){const auto it=std::find_if(currentDocument().slices().begin(),currentDocument().slices().end(),[&](const auto& value){return value.id==currentDocument().selectedSliceId();});if(it!=currentDocument().slices().end()){const auto handle=sliceHandleAt(position,it->rect);if(!handle.empty())return textResizeCursor(handle);}}auto p=canvasPoint(position);if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);if(!mapped)return creationCursor();p={int(mapped->local.x),int(mapped->local.y)};}if(sliceAtPoint(currentDocument().slices(),p.x,p.y))return "move";return creationCursor();}
     if(currentTools().moveTool)return "move";
     if(currentTools().selectionTool || currentDocument().floating())return selectionCursorAt(position);
 
-    const auto point=canvasPoint(position);
+    auto point=canvasPoint(position);
 
+    if(ordinaryBrushTool()&&tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({double(point.x),double(point.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);if(mapped)point={int(mapped->local.x),int(mapped->local.y)};}
     const bool inDocument=point.x>=0 && point.y>=0 && point.x<currentDocument().width() && point.y<currentDocument().height();
 
     if(currentTools().textTool){
@@ -984,7 +1033,10 @@ const char* Editor::cursorAt(gfx::Point position) const {InteractionScope intera
       if(!hit.empty())return textResizeCursor(hit);
       return "text";
     }
-    if(inDocument && !(currentDocument().rasterToolsAvailable()||currentDocument().maskBrushAvailable()))return "unavailable";
+    // workspace-session FREE_TILE_EDIT_ALLOWED_TOOLS and actual native source
+    // editing entry points: a source-edit brush is not an ordinary raster Cel.
+    const bool freeSourceCursor=currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="free-tile"&&!currentDocument().freeTilePaintMode()&&!currentDocument().hasSelectedGroups()&&!currentDocument().layerEffectivelyLocked(currentDocument().layer())&&currentDocument().layerEffectivelyVisible(currentDocument().layer())&&(ordinaryBrushTool()||currentTools().airbrushTool||currentTools().fillTool||currentTools().gradientTool||currentTools().shapeTool);
+    if(inDocument && !(currentDocument().rasterToolsAvailable()||currentDocument().maskBrushAvailable()||freeSourceCursor))return "unavailable";
 
     // Current cursor color feedback follows the active ordinary layer; legacy's
 
@@ -1000,9 +1052,9 @@ const char* Editor::cursorAt(gfx::Point position) const {InteractionScope intera
 
     if(currentTools().shapeTool || currentTools().gradientTool || currentTools().fillTool) {
 
-      if(inDocument && !(currentDocument().rasterToolsAvailable()||currentDocument().maskBrushAvailable()))return "unavailable";
+      if(inDocument && !(currentDocument().rasterToolsAvailable()||currentDocument().maskBrushAvailable()||freeSourceCursor))return "unavailable";
 
-      if(currentTools().shapeTool || currentTools().gradientTool)return "crosshair";
+      if(currentTools().shapeTool || currentTools().gradientTool)return crosshair();
 
       return legacyPaintCursor(ink_&255,(ink_>>8)&255,(ink_>>16)&255);
 
@@ -1011,6 +1063,25 @@ const char* Editor::cursorAt(gfx::Point position) const {InteractionScope intera
     return legacyPaintCursor(ink_&255,(ink_>>8)&255,(ink_>>16)&255);
 
   }
+
+PaintingCursorPlan Editor::paintingPointerPlan(gfx::Point point,const char* role)const {
+ if(!paletteMousePosition_||homeOpen_||!documentOpen_||pending_!=Pending::None||!canvasViewport().contains(point)||!canvasOwnsPointer(point))return {};
+ auto at=gfx::PointF(float(point.x),float(point.y));if(runtimePreferences_.flag("cursor.paintingCursorAlignToPixel")){const auto local=canvasDocumentPoint(point);const auto center=currentView().rotation.forward({currentView().canvas.x+(std::floor(local.x)+.5)*canvasScale(),currentView().canvas.y+(std::floor(local.y)+.5)*canvasScale()},canvasRotationPivot());at={float(center.x),float(center.y)};}
+ auto plan=paintingCursorPlan(role,runtimePreferences_.index("cursor.paintingCursorShape.Select"),preferredCursorScale(),preferredLocalCursors(),runtimePreferences_.flag("cursor.selectionCrosshair"),at.x,at.y,uiScale);if(plan.visible&&plan.shape!=PaintingCursorPlan::Dot)if(auto materials=std::dynamic_pointer_cast<PaintingCursorMaterials>(getProperty("moonsprite.painting-cursor-materials"))){const auto focus=plan.shape==PaintingCursorPlan::PixelCross?materials->pixelFocus:materials->crossFocus;plan.target.x-=(focus.x-15)*preferredCursorScale();plan.target.y-=(focus.y-15)*preferredCursorScale();}return plan;
+}
+void Editor::paintPaintingPointer(ui::Graphics& g){
+ if(!paletteMousePosition_)return;auto plan=paintingPointerPlan(*paletteMousePosition_,cursorAt(*paletteMousePosition_));if(!plan.visible)return;plan.target.x-=bounds().x;plan.target.y-=bounds().y;
+ auto images=std::dynamic_pointer_cast<PaintingPointerImages>(getProperty("moonsprite.painting-pointer-images"));if(!images){images=std::make_shared<PaintingPointerImages>();setProperty(images);}
+ auto& image=plan.shape==PaintingCursorPlan::Dot?images->dot:plan.shape==PaintingCursorPlan::PixelCross?images->pixel:images->cross;
+ if(plan.shape==PaintingCursorPlan::Dot&&images->dotSize!=int(plan.target.w)){images->dotSize=int(plan.target.w);image.reset();}
+ if(!image){SkinBitmap bitmap;auto materials=std::dynamic_pointer_cast<PaintingCursorMaterials>(getProperty("moonsprite.painting-cursor-materials"));auto source=materials?(plan.shape==PaintingCursorPlan::PixelCross?materials->pixel:materials->cross):os::SurfaceRef{};
+ if(plan.shape!=PaintingCursorPlan::Dot&&source){bitmap.width=source->width();bitmap.height=source->height();bitmap.pixels.resize(std::size_t(bitmap.width)*bitmap.height);os::SurfaceLock lock(source.get());for(int y=0;y<bitmap.height;++y)for(int x=0;x<bitmap.width;++x){const auto p=source->getPixel(x,y);bitmap.pixels[std::size_t(y)*bitmap.width+x]=gfx::getr(p)|(gfx::getg(p)<<8)|(gfx::getb(p)<<16)|(unsigned(gfx::geta(p))<<24);}}
+ else if(plan.shape==PaintingCursorPlan::Dot){const std::string svg="<svg xmlns=\"http://www.w3.org/2000/svg\" width=\""+std::to_string(images->dotSize)+"\" height=\""+std::to_string(images->dotSize)+"\" viewBox=\"0 0 3 3\"><circle fill=\"white\" cx=\"1.5\" cy=\"1.5\" r=\"1.5\"/></svg>";auto decoded=decodeCanvasReferenceImage(canvasReferenceDataUrl({svg.begin(),svg.end()},"image/svg+xml"));bitmap={decoded.width,decoded.height,std::move(decoded.pixels)};}else {const auto name=plan.shape==PaintingCursorPlan::PixelCross?"pixel-cross-cursor":"02-slice-2";const auto patch=skin_.assets.patches.find(std::string("cursor.")+name);bitmap=*(patch!=skin_.assets.patches.end()?patch->second:importSkinPng(assets_/"cursors"/(plan.shape==PaintingCursorPlan::PixelCross?"pixel-cross-cursor.png":"02-Slice-2.png"),32)).bitmap;}
+  if(plan.shape==PaintingCursorPlan::PixelCross){const auto info=SkImageInfo::Make(bitmap.width,bitmap.height,kRGBA_8888_SkColorType,kUnpremul_SkAlphaType);image=SkImages::RasterFromData(info,SkData::MakeWithCopy(bitmap.pixels.data(),bitmap.pixels.size()*4),bitmap.width*4);}else{auto data=SkData::MakeUninitialized(bitmap.pixels.size());auto* alpha=static_cast<std::uint8_t*>(data->writable_data());for(std::size_t i=0;i<bitmap.pixels.size();++i)alpha[i]=bitmap.pixels[i]>>24;image=SkImages::RasterFromData(SkImageInfo::MakeA8(bitmap.width,bitmap.height),data,bitmap.width);}
+ }
+ if(plan.shape==PaintingCursorPlan::PixelCross){const auto local=SkMatrix::MakeAll(plan.target.w/image->width(),0,plan.target.x,0,plan.target.h/image->height(),plan.target.y,0,0,1);ui::Paint paint;paint.style(ui::Paint::Fill);paint.antialias(true);paint.skPaint().setShader(image->makeShader(SkTileMode::kClamp,SkTileMode::kClamp,SkSamplingOptions(SkFilterMode::kNearest),&local));gfx::Path path;path.skPath().addRect(SkRect::MakeXYWH(plan.target.x,plan.target.y,plan.target.w,plan.target.h));g.drawPath(path,paint);}
+ else {Pixel color;std::optional<gfx::Color> custom;if(runtimePreferences_.index("cursor.cursorColorMode.Select")==1&&parsePaletteHex(runtimePreferences_.get("cursor.cursorColor.Color"),color))custom=gfx::rgba(color&255,(color>>8)&255,(color>>16)&255,color>>24);drawCanvasAdaptiveMask(g,image,plan.target,custom);}
+}
 
 bool Editor::panelHasCapture() const {return hasCapture() || (previewPanel_ && previewPanel_->hasCapture());}
 
@@ -1026,7 +1097,7 @@ void Editor::flushPanelGeometry() {
 
 void Editor::ensureContentCache() {InteractionScope interactionScope(7,"content-cache");auto displayedOnion=onion_;if(timelineHidden_)displayedOnion.enabled=false;renderer_.setOnionSkin(displayedOnion,currentPlayback().playing);renderer_.sync(currentDocument());}
 
-void Editor::paintSelectionAnts(ui::Graphics& g,gfx::Rect cv,gfx::Rect viewport,int phase) {
+void Editor::paintSelectionAnts(ui::Graphics& g,VirtualCanvasRect cv,gfx::Rect viewport,int phase) {
 
     if(!currentView().showSelectionOutline || !currentDocument().selection())return;
 
@@ -1084,9 +1155,9 @@ gfx::Color Editor::selectionPreviewColor(int x,int y,bool selection) const {
 
     if(!selection&&currentDocument().maskIsolated())if(const auto* mask=currentDocument().activeMask()){const auto gray=timeline::maskCoverage(raster::readWorld(mask->surface,x,y));return gray>145?gfx::rgba(0,0,0,255):gfx::rgba(255,255,255,255);}
 
-    if(selection && runtimePreferences_.index("cursor.selectionPreviewColorMode.Select")==1){Pixel c;if(parsePaletteHex(runtimePreferences_.get("cursor.selectionPreviewColor.Color"),c))return gfx::rgba(c&255,(c>>8)&255,(c>>16)&255,255);}
+    if(selection && runtimePreferences_.index("cursor.selectionPreviewColorMode.Select")==1){Pixel c;if(parsePaletteHex(runtimePreferences_.get("cursor.selectionPreviewColor.Color"),c))return gfx::rgba(c&255,(c>>8)&255,(c>>16)&255,c>>24);}
 
-    Pixel pixel=0;if(selectionColorIdentity_!=currentDocument().identity() || selectionColorRevision_!=currentDocument().contentRevision() || selectionColorFrame_!=currentDocument().frame().id||selectionColorFloatingRevision_!=currentDocument().floatingOverlayRevision()){selectionColorFloatingRevision_=currentDocument().floatingOverlayRevision();selectionColorTiles_.clear();selectionColorIdentity_=currentDocument().identity();selectionColorRevision_=currentDocument().contentRevision();selectionColorFrame_=currentDocument().frame().id;}
+    Pixel pixel=0;if(selectionColorIdentity_!=currentDocument().identity() || selectionColorRevision_!=currentDocument().contentRevision() || selectionColorDocumentRevision_!=currentDocument().revision() || selectionColorFrame_!=currentDocument().frame().id||selectionColorFloatingRevision_!=currentDocument().floatingOverlayRevision()){selectionColorFloatingRevision_=currentDocument().floatingOverlayRevision();selectionColorTiles_.clear();selectionColorIdentity_=currentDocument().identity();selectionColorRevision_=currentDocument().contentRevision();selectionColorDocumentRevision_=currentDocument().revision();selectionColorFrame_=currentDocument().frame().id;}
 
     if(x>=0 && y>=0 && x<currentDocument().width() && y<currentDocument().height()){const auto key=std::make_pair(x/64,y/64);auto it=selectionColorTiles_.find(key);const int left=key.first*64,top=key.second*64,width=std::min(64,currentDocument().width()-left);if(it==selectionColorTiles_.end()){if(selectionColorTiles_.size()>=32)selectionColorTiles_.erase(selectionColorTiles_.begin());const PixelRegion region{left,top,width,std::min(64,currentDocument().height()-top)};auto composed=selectionFeedbackComposite(currentDocument(),region);it=selectionColorTiles_.emplace(key,std::move(composed)).first;}pixel=it->second[(y-top)*width+x-left];}
 
@@ -1096,7 +1167,7 @@ gfx::Color Editor::selectionPreviewColor(int x,int y,bool selection) const {
 
   }
 
-void Editor::paintSelectionFeedback(ui::Graphics& g,const gfx::Rect& cv,const gfx::Rect& viewport) {
+void Editor::paintSelectionFeedback(ui::Graphics& g,const VirtualCanvasRect& cv,const gfx::Rect& viewport) {
 
     if(!currentTools().selectionTool || currentTools().handTool || spaceHeld_)return;
 
@@ -1104,6 +1175,7 @@ void Editor::paintSelectionFeedback(ui::Graphics& g,const gfx::Rect& cv,const gf
 
     auto pixelBox=[&](int x,int y){const int left=int(std::round(cv.x+x*scale)),top=int(std::round(cv.y+y*scale));return gfx::Rect(left,top,std::max(1,int(std::round(cv.x+(x+1)*scale))-left),std::max(1,int(std::round(cv.y+(y+1)*scale))-top));};
 
+    const bool automatic=runtimePreferences_.index("cursor.selectionPreviewColorMode.Select")==0;
     const bool unboundedMarquee=currentTools().selectionKind<=1&&!quickSelection_&&marqueeTarget_&&(tileRepeatIdentity_!=currentDocument().identity()||currentView().tileRepeat==repeat::Mode::Off)&&!(currentDocument().layer().kind=="tilemap"&&currentDocument().tilemapMode()==tiles::Mode::Paint);
     auto pixel=[&](int x,int y){const bool repeatedPath=currentTools().selectionKind==2&&tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off;if(!repeatedPath&&!unboundedMarquee&&(x<0 || y<0 || x>=currentDocument().width() || y>=currentDocument().height()))return;const auto box=pixelBox(x,y);if(box.intersects(viewport)){const auto sample=repeatedPath?repeat::wrap({double(x),double(y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat):repeat::Point{double(x),double(y)};g.fillRect(selectionPreviewColor(int(sample.x),int(sample.y)),box);}};
 
@@ -1113,10 +1185,18 @@ void Editor::paintSelectionFeedback(ui::Graphics& g,const gfx::Rect& cv,const gf
     if(creating&&unboundedMarquee){unbounded=transformBounds(*marqueeTarget_);displayPreview=&unbounded;}
     if(creating && *displayPreview){const auto& mask=**displayPreview;
 
-      if(unboundedMarquee){for(auto at:marqueeContour(*marqueeTarget_,currentTools().selectionKind==1,currentTools().selectionRounded?currentTools().selectionCornerRadius:0))for(auto point:symmetryPoints({at.x,at.y},currentDocument().width(),currentDocument().height(),currentDocument().symmetryAxes,currentDocument().symmetryCenter(),false))pixel(point.x,point.y);}
+      if(currentTools().selectionKind==4){
+       auto cache=std::dynamic_pointer_cast<WandMaskImage>(getProperty("moonsprite.wand-preview-image"));if(!cache){cache=std::make_shared<WandMaskImage>();setProperty(cache);}
+       if(!cache->image||cache->identity!=currentDocument().identity()||cache->revision!=wand_.previewRevision()||cache->x!=mask.x||cache->y!=mask.y||cache->width!=mask.width||cache->height!=mask.height){
+        const int w=mask.mask.empty()?1:mask.width,h=mask.mask.empty()?1:mask.height;const auto count=std::uint64_t(w)*h;if(w<1||h<1||count>64ull*1024*1024||(!mask.mask.empty()&&mask.mask.size()!=count))throw std::length_error("Invalid wand preview mask budget");const std::uint8_t full=255;auto data=SkData::MakeUninitialized(std::size_t(count));if(!data)throw std::bad_alloc();auto* alpha=static_cast<std::uint8_t*>(data->writable_data());for(std::size_t i=0;i<count;++i)alpha[i]=mask.mask.empty()?full:mask.mask[i]?255:0;cache->image=SkImages::RasterFromData(SkImageInfo::MakeA8(w,h),data,w);if(!cache->image)throw std::bad_alloc();cache->identity=currentDocument().identity();cache->revision=wand_.previewRevision();cache->x=mask.x;cache->y=mask.y;cache->width=mask.width;cache->height=mask.height;
+       }
+       const gfx::RectF target(float(cv.x+mask.x*scale),float(cv.y+mask.y*scale),float(mask.width*scale),float(mask.height*scale));drawCanvasAdaptiveMask(g,cache->image,target,automatic?std::optional<gfx::Color>{}:std::optional<gfx::Color>{selectionPreviewColor(mask.x,mask.y)});
+      }else if(unboundedMarquee){for(auto at:marqueeContour(*marqueeTarget_,currentTools().selectionKind==1,currentTools().selectionRounded?currentTools().selectionCornerRadius:0))for(auto point:symmetryPoints({at.x,at.y},currentDocument().width(),currentDocument().height(),currentDocument().symmetryAxes,currentDocument().symmetryCenter(),false))pixel(point.x,point.y);}
       else if(currentTools().selectionKind==2 || currentTools().selectionKind==3){auto pathPixel=[&](SelectionPoint at){for(auto point:symmetryPoints({at.x,at.y},currentDocument().width(),currentDocument().height(),currentDocument().symmetryAxes,currentDocument().symmetryCenter(),false))pixel(point.x,point.y);};auto path=selectionPath_;if(currentTools().selectionKind==3 && (path.empty() || path.back().x!=selectionLast_.x || path.back().y!=selectionLast_.y))path.push_back({selectionLast_.x,selectionLast_.y});for(std::size_t i=1;i<path.size();++i)for(auto at:selectionLine(path[i-1],path[i],currentTools().selectionKind==3&&runtimePreferences_.flag("tools.balancedShiftLineEnabled")))pathPixel(at);if(path.size()>1 && (currentTools().selectionKind==3 || runtimePreferences_.flag("tools.lassoPreviewClosed")))for(auto at:selectionLine(path.back(),path.front(),currentTools().selectionKind==3&&runtimePreferences_.flag("tools.balancedShiftLineEnabled")))pathPixel(at);}
 
       else {const int left=std::max(mask.x,int(std::floor((viewport.x-cv.x)/scale))),top=std::max(mask.y,int(std::floor((viewport.y-cv.y)/scale))),right=std::min(mask.x+mask.width,int(std::ceil((viewport.x2()-cv.x)/scale))),bottom=std::min(mask.y+mask.height,int(std::ceil((viewport.y2()-cv.y)/scale)));for(int y=top;y<bottom;++y)for(int x=left;x<right;++x)if(selectionContains(*displayPreview,x,y) && (currentTools().selectionKind==4 || !selectionContains(*displayPreview,x-1,y) || !selectionContains(*displayPreview,x+1,y) || !selectionContains(*displayPreview,x,y-1) || !selectionContains(*displayPreview,x,y+1))){const bool symmetricMarquee=currentTools().selectionKind<=1&&!quickSelection_&&(tileRepeatIdentity_!=currentDocument().identity()||currentView().tileRepeat==repeat::Mode::Off)&&!(currentDocument().layer().kind=="tilemap"&&currentDocument().tilemapMode()==tiles::Mode::Paint);if(symmetricMarquee)for(auto point:symmetryPoints({x,y},currentDocument().width(),currentDocument().height(),currentDocument().symmetryAxes,currentDocument().symmetryCenter(),false))pixel(point.x,point.y);else pixel(x,y);}}
+
+
 
       if(currentTools().selectionKind<=1 && runtimePreferences_.flag("cursor.selectionSizeVisible")){const auto target=marqueeTarget_.value_or(SelectionTransform{double(mask.x),double(mask.y),double(mask.width),double(mask.height)});const int l=int(std::floor(target.x)),t=int(std::floor(target.y)),r=l+int(target.width)-1,b=t+int(target.height)-1;
 
@@ -1138,15 +1218,17 @@ void Editor::paintSelectionFeedback(ui::Graphics& g,const gfx::Rect& cv,const gf
 
     if(!creating && !selectionShift_ && (!hit.empty() || content==1 || (content==2 && (currentTools().selectionMode<2 || selectionCtrl_))))return;
 
-    const auto p=canvasPoint(point);auto box=pixelBox(p.x,p.y);const int w=std::max(2,box.w),h=std::max(2,box.h);box.x-=(w-box.w)/2;box.y-=(h-box.h)/2;box.w=w;box.h=h;const auto color=selectionPreviewColor(p.x,p.y);
+    const auto p=canvasPoint(point);auto box=pixelBox(p.x,p.y);const int w=std::max(2,box.w),h=std::max(2,box.h);box.x-=(w-box.w)/2;box.y-=(h-box.h)/2;box.w=w;box.h=h;const auto color=selectionPreviewColor(p.x,p.y);std::vector<gfx::Rect> corners;
 
-    for(int sx:{-1,1})for(int sy:{-1,1}){const int x=sx<0?box.x:box.x2(),y=sy<0?box.y:box.y2();g.fillRect(color,gfx::Rect(sx<0?x-6:x,sy<0?y-2:y,6,2));g.fillRect(color,gfx::Rect(sx<0?x-2:x,sy<0?y-6:y,2,6));}
+    for(int sx:{-1,1})for(int sy:{-1,1}){const int x=sx<0?box.x:box.x2(),y=sy<0?box.y:box.y2();corners.emplace_back(sx<0?x-6:x,sy<0?y-2:y,6,2);corners.emplace_back(sx<0?x-2:x,sy<0?y-6:y,2,6);}
+
+    if(automatic)fillCanvasAdaptiveContrast(g,corners);else {ui::Paint paint(color);paint.style(ui::Paint::Fill);paint.antialias(true);for(const auto& rect:corners){gfx::Path path;path.rect(rect);g.drawPath(path,paint);}}
 
   }
 
-void Editor::paintBrushPreview(ui::Graphics& g,const gfx::Rect& cv,bool outlinePass) {InteractionScope interactionScope(8,"brush-preview");
+void Editor::paintBrushPreview(ui::Graphics& g,const VirtualCanvasRect& cv,bool outlinePass) {InteractionScope interactionScope(8,"brush-preview");
 
-    const int configured=runtimePreferences_.index("cursor.brushPreviewMode.Select");const int previewMode=(outlinePass || currentDocument().active())?1:configured==3?2:configured;if(previewMode==0)return;
+    const int configured=runtimePreferences_.index("cursor.brushPreviewMode.Select");if(configured==0||(currentDocument().active()&&configured==2&&!currentTools().eraser))return;const int previewMode=(outlinePass || currentDocument().active())?1:configured==3?2:configured;
 
     // Legacy renderCanvasBrush and renderCanvasConnectedLine include free-tile
     // edit mode. Their preview replaces local layer pixels; source publication
@@ -1169,7 +1251,7 @@ void Editor::paintBrushPreview(ui::Graphics& g,const gfx::Rect& cv,bool outlineP
 
     const auto anchor=runtimePreferences_.flag("tools.shiftLinePreviewEnabled") && brushFeedback_.brushPreviewShift_ && !currentDocument().active() && ordinaryBrushTool()?brushLineAnchor():nullptr;
 
-    Point target=p,lineStart=target;if(anchor){const auto pointer=canvasPoint(*paletteMousePosition_);const auto nearest=repeat::nearestEquivalent({double(anchor->point.x),double(anchor->point.y)},{double(pointer.x),double(pointer.y)},currentDocument().width(),currentDocument().height(),tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);const auto line=resolveBrushLine({int(nearest.x),int(nearest.y)},pointer,brushFeedback_.modifierCtrl_);lineStart=line.first;target=line.second;}
+    Point target=p,lineStart=target;if(anchor){const auto pointer=canvasPoint(*paletteMousePosition_);const auto nearest=repeat::nearestEquivalent({double(anchor->point.x),double(anchor->point.y)},{double(pointer.x),double(pointer.y)},currentDocument().width(),currentDocument().height(),tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);const auto line=resolveBrushLine({int(nearest.x),int(nearest.y)},pointer,bool(getProperty("moonsprite.line-direction-constraint")));lineStart=line.first;target=line.second;}
 
     const double scale=canvasScale();
 
@@ -1177,49 +1259,56 @@ void Editor::paintBrushPreview(ui::Graphics& g,const gfx::Rect& cv,bool outlineP
 
     if((currentTools().eraser || previewMode==1 || previewMode==3) && !anchor){
 
-      // Complete outline includes the portion outside the document.
+      // Legacy edge clips its footprint before extracting boundaries;
+      // full-edge retains the complete footprint outside the document.
+      const bool fullEdge=configured==3;
 
-      auto edge=[&](int x,int y,unsigned edges){const auto r=box(x,y);if(!r.intersects(canvasPaintViewport(g.getClipBounds())))return;const auto color=selectionPreviewColor(x,y,false);const int thickness=runtimePreferences_.index("cursor.brushEdgeThickness.Number");
+      gfx::Path outline;
+      auto edge=[&](int x,int y,unsigned edges){const auto r=box(x,y);if(!r.intersects(canvasPaintViewport(g.getClipBounds())))return;
+        if(edges&1)outline.moveTo(float(r.x),float(r.y)).lineTo(float(r.x),float(r.y2()));
+        if(edges&2)outline.moveTo(float(r.x2()),float(r.y)).lineTo(float(r.x2()),float(r.y2()));
+        if(edges&4)outline.moveTo(float(r.x),float(r.y)).lineTo(float(r.x2()),float(r.y));
+        if(edges&8)outline.moveTo(float(r.x),float(r.y2())).lineTo(float(r.x2()),float(r.y2()));};
+      auto stroke=[&]{if(outline.isEmpty())return;const float width=float(runtimePreferences_.index("cursor.brushEdgeThickness.Number"));const auto matrix=g.matrix();const float sx=std::hypot(matrix.getScaleX(),matrix.getSkewY()),sy=std::hypot(matrix.getSkewX(),matrix.getScaleY());
+        // canvas-adaptive-outline alignCanvasStrokePath, in physical units.
+        outline.offset(sx>0&&int(std::floor(width*sx+.5))%2?.5f/sx:0,sy>0&&int(std::floor(width*sy+.5))%2?.5f/sy:0);
+        Pixel color;if(runtimePreferences_.index("cursor.cursorColorMode.Select")==1&&parsePaletteHex(runtimePreferences_.get("cursor.cursorColor.Color"),color)){ui::Paint paint(gfx::rgba(color&255,(color>>8)&255,(color>>16)&255,color>>24));paint.style(ui::Paint::Stroke);paint.strokeWidth(width);paint.antialias(true);g.drawPath(outline,paint);}else drawCanvasAdaptiveContrast(g,outline,width);
+      };
 
-        if(edges&1)g.fillRect(color,gfx::Rect(r.x,r.y,thickness,r.h));
-
-        if(edges&2)g.fillRect(color,gfx::Rect(r.x2()-thickness,r.y,thickness,r.h));
-
-        if(edges&4)g.fillRect(color,gfx::Rect(r.x,r.y,r.w,thickness));
-
-        if(edges&8)g.fillRect(color,gfx::Rect(r.x,r.y2()-thickness,r.w,thickness));};
-
-      if(!currentTools().pencilImageBrush && brushFeedback_.brushPreviewBatch_ && !(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off)){
+      const auto footprint=selectionBrushFootprint(brush,currentTools().pencilImageBrushAngle);const bool inside=p.x-footprint.width/2>=0&&p.y-footprint.height/2>=0&&p.x-footprint.width/2+footprint.width<=currentDocument().width()&&p.y-footprint.height/2+footprint.height<=currentDocument().height();
+      if(!currentTools().pencilImageBrush && brushFeedback_.brushPreviewBatch_ && (fullEdge||inside) && !(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off)){
 
         // Reuse legacy row-span geometry. Cache only boundary samples, rather
 
         // than rebuilding a tree for every interior pixel on every mouse move.
 
-        if(brushFeedback_.eraserOutlineSize_!=brush.size || brushFeedback_.eraserOutlineShape_!=brush.shape){
+        auto key=std::dynamic_pointer_cast<BrushOutlineAngle>(getProperty("moonsprite.brush-outline-angle"));if(!key){key=std::make_shared<BrushOutlineAngle>();setProperty(key);}
+        const double angle=basicBrushGeometryAngle(brush,currentTools().pencilImageBrushAngle);
+        if(brushFeedback_.eraserOutlineSize_!=brush.size || brushFeedback_.eraserOutlineShape_!=brush.shape||key->angle!=angle||key->optimized!=brush.optimizedRotation){
 
-          brushFeedback_.eraserOutline_.clear();const auto rows=brushSpans(brush);
+          brushFeedback_.eraserOutline_.clear();const auto& rows=footprint.spans;
 
-          std::array<unsigned char,64*64> mask{};
+          std::array<unsigned char,92*92> mask{};
 
-          for(const auto& row:rows)for(int x=row.left;x<=row.right;++x)mask[row.y*64+x]=1;
+          for(const auto& row:rows)for(int x=row.left;x<=row.right;++x)mask[row.y*92+x]=1;
 
-          auto contains=[&](int x,int y){return x>=0 && y>=0 && x<brush.size && y<brush.size && mask[y*64+x]!=0;};
+          auto contains=[&](int x,int y){return x>=0 && y>=0 && x<footprint.width && y<footprint.height && mask[y*92+x]!=0;};
 
-          for(int x=0;x<brush.size;++x)for(int y=0;y<brush.size;++y)if(contains(x,y)){
+          for(int x=0;x<footprint.width;++x)for(int y=0;y<footprint.height;++y)if(contains(x,y)){
 
             const unsigned edges=(!contains(x-1,y)?1:0)|(!contains(x+1,y)?2:0)|(!contains(x,y-1)?4:0)|(!contains(x,y+1)?8:0);
 
-            if(edges)brushFeedback_.eraserOutline_.push_back({x-brush.size/2,y-brush.size/2,edges});
+            if(edges)brushFeedback_.eraserOutline_.push_back({x-footprint.width/2,y-footprint.height/2,edges});
 
           }
 
-          brushFeedback_.eraserOutlineSize_=brush.size;brushFeedback_.eraserOutlineShape_=brush.shape;
+          brushFeedback_.eraserOutlineSize_=brush.size;brushFeedback_.eraserOutlineShape_=brush.shape;key->angle=angle;key->optimized=brush.optimizedRotation;
 
         }
 
         for(const auto& sample:brushFeedback_.eraserOutline_)edge(p.x+sample.x,p.y+sample.y,sample.edges);
 
-        if(currentTools().eraser || previewMode==1)return;
+        if(currentTools().eraser || previewMode==1){stroke();return;}
 
       }
 
@@ -1227,18 +1316,20 @@ void Editor::paintBrushPreview(ui::Graphics& g,const gfx::Rect& cv,bool outlineP
 
       if(currentTools().pencilImageBrush){const auto stamp=prepareImageBrushStamp(*currentTools().pencilImageBrush,brush.size,currentTools().pencilImageBrushAngle,brush.imagePaintMode,p.x,p.y,p.x-(currentTools().pencilImageBrush->intrinsicSize?currentTools().pencilImageBrush->width:brush.size)/2,p.y-(currentTools().pencilImageBrush->intrinsicSize?currentTools().pencilImageBrush->height:brush.size)/2);for(auto sample:stamp.samples)mask.emplace(p.x-stamp.width/2+sample.x,p.y-stamp.height/2+sample.y);}
 
-      else for(auto span:brushSpans(brush))for(int x=span.left;x<=span.right;++x)mask.emplace(p.x-brush.size/2+x,p.y-brush.size/2+span.y);
+      else {const auto footprint=selectionBrushFootprint(brush,currentTools().pencilImageBrushAngle);for(auto span:footprint.spans)for(int x=span.left;x<=span.right;++x)mask.emplace(p.x-footprint.width/2+x,p.y-footprint.height/2+span.y);}
 
+      if(!fullEdge&&!(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off))for(auto it=mask.begin();it!=mask.end();){const auto [x,y]=*it;if(x<0||y<0||x>=currentDocument().width()||y>=currentDocument().height())it=mask.erase(it);else ++it;}
       if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){std::set<std::pair<int,int>> wrapped;for(auto [x,y]:mask){const auto local=repeat::wrap({double(x),double(y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);if(local.x>=0&&local.y>=0&&local.x<currentDocument().width()&&local.y<currentDocument().height())wrapped.emplace(int(local.x),int(local.y));}mask=std::move(wrapped);}
-      for(auto [x,y]:mask)edge(x,y,(!mask.count({x-1,y})?1:0)|(!mask.count({x+1,y})?2:0)|(!mask.count({x,y-1})?4:0)|(!mask.count({x,y+1})?8:0));
+      auto contains=[&](int x,int y){if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto local=repeat::wrap({double(x),double(y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);x=int(local.x);y=int(local.y);}return mask.count({x,y})!=0;};
+      for(auto [x,y]:mask)edge(x,y,(!contains(x-1,y)?1:0)|(!contains(x+1,y)?2:0)|(!contains(x,y-1)?4:0)|(!contains(x,y+1)?8:0));
 
-      if(currentTools().eraser || previewMode==1)return;
+      if(currentTools().eraser || previewMode==1){stroke();return;}
 
     }
 
     const auto replacements=currentDocument().brushPreview(lineStart,target,currentTools().eraser?0:ink_,brush,currentTools().pencilImageBrush?&*currentTools().pencilImageBrush:nullptr,currentTools().pencilImageBrushAngle,brushLineBaseline(anchor),bool(anchor),tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off,bool(anchor)&&isoLineAlignmentActive());
 
-    if(replacements.empty())return;
+    if(replacements.empty()){if(configured==3&&!outlinePass)paintBrushPreview(g,cv,true);return;}
 
     PixelRegion region;for(auto [i,value]:replacements)region.include(int(i%currentDocument().width()),int(i/currentDocument().width()));
 
@@ -1353,13 +1444,10 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
 
       // Decoration remains 2x, but its origin can move by one device pixel.
 
-      UiPaintScale scale(g,cv.origin());
+      const auto frame=projectCanvasDrawingBounds(cv);UiPaintScale scale(g,frame.origin());
 
-      skin_.draw(g,"document_frame",gfx::Rect(-3,-3,cv.w/uiScale+6,cv.h/uiScale+6));
+      skin_.draw(g,"document_frame",gfx::Rect(-1,-1,frame.w/uiScale+2,frame.h/uiScale+2));
 
-      const auto dimensions=std::to_string(currentDocument().width())+" x "+std::to_string(currentDocument().height());
-
-      font_.draw(g,std::u32string(dimensions.begin(),dimensions.end()),0,-15,skin_["muted"]);
 
     }
 
@@ -1369,7 +1457,7 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
     ensureContentCache();
     // Composite/upload once. Repeated copies share the immutable renderer cache.
     const auto repeated=repeat::offsets(tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);
-    for(const auto copy:repeated){const gfx::Rect target(cv.x+copy.x*cv.w,cv.y+copy.y*cv.h,cv.w,cv.h);if(target.intersects(viewport))renderer_.draw(g,target,canvasScale(),checkerboard_.light,checkerboard_.dark,checkerboard_.size);}
+    for(const auto copy:repeated){const gfx::RectT<double> target(cv.x+copy.x*cv.w,cv.y+copy.y*cv.h,cv.w,cv.h);if(target.intersects(gfx::RectT<double>(viewport)))renderer_.draw(g,target,canvasScale(),checkerboard_.light,checkerboard_.dark,checkerboard_.size);}
 
     phase.next(3);
     if(!documentPanePainting_||activeSession_==projects_[activeProject_])paintFreeTileInstanceFeedback(g,cv);
@@ -1382,8 +1470,8 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
       for(auto area:exposed){area&=viewport;if(area.isEmpty())continue;g.saveClip();g.clipRect(area);g.fillRect(checkerboard_.light,area);if(cell>=2){const int firstX=int(std::floor((area.x-cv.x)/cell)),lastX=int(std::ceil((area.x2()-cv.x)/cell)),firstY=int(std::floor((area.y-cv.y)/cell)),lastY=int(std::ceil((area.y2()-cv.y)/cell));for(int y=firstY;y<lastY;++y)for(int x=firstX;x<lastX;++x)if((x+y)%2){const int x0=coord(cv.x+x*cell),y0=coord(cv.y+y*cell),x1=coord(cv.x+(x+1)*cell),y1=coord(cv.y+(y+1)*cell);g.fillRect(checkerboard_.dark,{x0,y0,x1-x0,y1-y0});}}g.restoreClip();}
       for(const auto& areas:{exposed,clipped})for(auto area:areas){area&=viewport;if(!area.isEmpty())g.fillRect(gfx::rgba(0,0,0,115),area);}
       Pixel packed=0xffff0000;parsePaletteHex(runtimePreferences_.get("appearance.canvasResizeColor"),packed);const auto color=gfx::rgba(packed&255,(packed>>8)&255,(packed>>16)&255,packed>>24);
-      g.fillRect(color,{cv.x,cv.y,cv.w,1});g.fillRect(color,{cv.x,cv.y2()-1,cv.w,1});g.fillRect(color,{cv.x,cv.y,1,cv.h});g.fillRect(color,{cv.x2()-1,cv.y,1,cv.h});
-      for(int x:{proposed.x,proposed.x2()})g.fillRect(color,{x,viewport.y,2*uiScale,viewport.h});for(int y:{proposed.y,proposed.y2()})g.fillRect(color,{viewport.x,y,viewport.w,2*uiScale});
+      g.fillRect(color,projectCanvasDrawingBounds({cv.x,cv.y,cv.w,1.}));g.fillRect(color,projectCanvasDrawingBounds({cv.x,cv.y2()-1,cv.w,1.}));g.fillRect(color,projectCanvasDrawingBounds({cv.x,cv.y,1.,cv.h}));g.fillRect(color,projectCanvasDrawingBounds({cv.x2()-1,cv.y,1.,cv.h}));
+      gfx::Path guides;for(int x:{proposed.x,proposed.x2()})guides.moveTo(float(x)+.5f,float(viewport.y)).lineTo(float(x)+.5f,float(viewport.y2()));for(int y:{proposed.y,proposed.y2()})guides.moveTo(float(viewport.x),float(y)+.5f).lineTo(float(viewport.x2()),float(y)+.5f);ui::Paint paint(color);paint.style(ui::Paint::Stroke);paint.strokeWidth(2);paint.antialias(true);g.drawPath(guides,paint);
     }
 
     if(tweenEndpointImage_&&tweenEndpointIdentity_==currentDocument().identity()&&tweenEndpointRevision_==currentDocument().revision()){
@@ -1391,7 +1479,7 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
     }
 
 
-    const auto baseCanvas=cv;
+    const auto baseCanvas=cv;const bool textGuide=textCreating_||textBoxGuideVisible(currentDocument());
     for(const auto copy:repeated){
     cv=baseCanvas;cv.offset(copy.x*baseCanvas.w,copy.y*baseCanvas.h);
     if(!cv.intersects(viewport))continue;
@@ -1400,7 +1488,7 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
 
       Pixel packed=0xffff0000;parsePaletteHex(runtimePreferences_.get("appearance.gridColor"),packed);const auto color=gfx::rgba(packed&255,(packed>>8)&255,(packed>>16)&255,packed>>24);const auto settings=currentDocument().customGrid();
 
-      auto clip=canvasPaintViewport(g.getClipBounds());clip&=gfx::Rect(cv.x,cv.y,int(std::ceil(currentDocument().width()*canvasScale())),int(std::ceil(currentDocument().height()*canvasScale())));g.saveClip();g.clipRect(clip);
+      auto clip=canvasPaintViewport(g.getClipBounds());clip&=projectCanvasDrawingBounds(cv);g.saveClip();g.clipRect(clip);
 
       for(double x:gridLinePositions(settings.x,settings.width,std::max(0.,(clip.x-cv.x)/canvasScale()),std::min(double(currentDocument().width()),(clip.x2()-cv.x)/canvasScale()),currentView().zoom))g.fillRect(color,gfx::Rect(int(std::floor(cv.x+x*canvasScale()+.5)),clip.y,1,clip.h));
 
@@ -1412,7 +1500,7 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
 
       Pixel packed=0x8f5c4d45;parsePaletteHex(runtimePreferences_.get("appearance.pixelGridColor"),packed);const auto color=gfx::rgba(packed&255,(packed>>8)&255,(packed>>16)&255,packed>>24);
 
-      const auto clip=canvasPaintViewport(g.getClipBounds()).createIntersection(cv);g.saveClip();g.clipRect(cv);
+      const auto clip=canvasPaintViewport(g.getClipBounds()).createIntersection(projectCanvasDrawingBounds(cv));g.saveClip();g.clipRect(projectCanvasDrawingBounds(cv));
 
       for(int x:pixelGridLines(cv.x,canvasScale(),currentDocument().width(),clip.x,clip.x2()))g.fillRect(color,gfx::Rect(x,clip.y,1,clip.h));
 
@@ -1427,7 +1515,7 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
       // The legacy preview placements render the same local replacement in
       // every visible repeat copy without changing shared source resources.
       // cv is already the current repeat copy in the enclosing overlay loop.
-      g.saveClip();g.clipRect(cv);if(currentDocument().freeTilePaintMode())paintFreeTilePlacementPreview(g,cv);else paintBrushPreview(g,cv);g.restoreClip();
+      g.saveClip();g.clipRect(projectCanvasDrawingBounds(cv));if(currentDocument().freeTilePaintMode())paintFreeTilePlacementPreview(g,cv);else paintBrushPreview(g,cv);g.restoreClip();
     }else paintBrushPreview(g,cv);
     }
     phase.next(6);
@@ -1446,9 +1534,9 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
 
       // Preserve original sample coordinates/order; skip only invisible samples.
 
-      const int firstX=symmetryClip_?std::max(0,clip.x-cv.x-symmetryThickness_):0,lastX=symmetryClip_?std::min(cv.w,clip.x2()-cv.x):cv.w;
+      const int firstX=symmetryClip_?std::max(0.,clip.x-cv.x-symmetryThickness_):0,lastX=symmetryClip_?std::min(cv.w,clip.x2()-cv.x):cv.w;
 
-      const int firstY=symmetryClip_?std::max(0,clip.y-cv.y-symmetryThickness_):0,lastY=symmetryClip_?std::min(cv.h,clip.y2()-cv.y):cv.h;
+      const int firstY=symmetryClip_?std::max(0.,clip.y-cv.y-symmetryThickness_):0,lastY=symmetryClip_?std::min(cv.h,clip.y2()-cv.y):cv.h;
 
       if(a.horizontal||a.rotational||a.diagonalDown||a.diagonalUp)for(int x=firstX;x<=lastX;++x){const double px=x/scale;if(a.horizontal||a.rotational)draw(px,c.y);if(a.diagonalDown)draw(px,px+c.y-c.x);if(a.diagonalUp)draw(px,c.x+c.y-px);}
 
@@ -1456,12 +1544,13 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
 
     }
 
-    if((!documentPanePainting_||activeSession_==projects_[activeProject_]) && currentTools().selectionTool && currentTools().selectionKind==5 && selectionBrushPointer_ && canvasOwnsPointer(*selectionBrushPointer_) && !currentTools().eyedropperTool && !eyedropperHeld_ && !eyedropperGesture_.active() && !spaceHeld_ && !currentTools().handTool && ((selectionDragging_ && !selectionBoxDragging_) || transformHit(*selectionBrushPointer_).empty())){const auto pointer=*selectionBrushPointer_;if((selectionDragging_ && !selectionBoxDragging_) || selectionHit(pointer)==0){auto coverage=selectionBrushStroke_;const auto p=canvasPoint(pointer);coverage.collect(currentDocument().width(),currentDocument().height(),{p.x,p.y},{p.x,p.y},currentTools().brushProfiles[0],currentTools().selectionBrushAngle,tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);drawSelectionBrushCoverage(g,coverage,currentDocument().width(),currentDocument().height(),tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off,cv,canvasScale());}}
+    if((!documentPanePainting_||activeSession_==projects_[activeProject_]) && currentTools().selectionTool && currentTools().selectionKind==5 && selectionBrushPointer_ && canvasOwnsPointer(*selectionBrushPointer_) && !currentTools().eyedropperTool && !eyedropperHeld_ && !eyedropperGesture_.active() && !spaceHeld_ && !currentTools().handTool && ((selectionDragging_ && !selectionBoxDragging_) || transformHit(*selectionBrushPointer_).empty())){const auto pointer=*selectionBrushPointer_;if((selectionDragging_ && !selectionBoxDragging_) || selectionHit(pointer)==0){auto coverage=selectionBrushStroke_;const auto p=canvasPoint(pointer);coverage.collect(currentDocument().width(),currentDocument().height(),{p.x,p.y},{p.x,p.y},withOptimizedBrushRotation(currentTools().brushProfiles[0],runtimePreferences_.flag("tools.optimizedRotationEnabled")),int(currentTools().pencilImageBrushAngle),tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);drawSelectionBrushCoverage(g,coverage,currentDocument().width(),currentDocument().height(),tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off,cv,canvasScale());}}
 
     if(!documentPanePainting_||activeSession_==projects_[activeProject_]){
-    for(const auto copy:repeated){const gfx::Rect target(cv.x+copy.x*cv.w,cv.y+copy.y*cv.h,cv.w,cv.h);g.saveClip();g.clipRect(target);paintAirbrushPreview(g,target);g.restoreClip();}paintLiquifyPreview(g,cv);
+    g.saveClip();g.clipRect(projectCanvasDrawingBounds(cv));paintAirbrushPreview(g,cv);g.restoreClip();paintLiquifyPreview(g,cv);
     paintSmoothCoverage(g,cv);
-    if(currentDocument().gradientActive()){auto handle=[&](TransformPoint p){const int x=gradientRound(cv.x+p.x*canvasScale()),y=gradientRound(cv.y+p.y*canvasScale());g.fillRect(gfx::rgba(0,0,0,255),gfx::Rect(x-5,y-5,10,10));g.fillRect(gfx::rgba(255,255,255,255),gfx::Rect(x-3,y-3,6,6));};handle(currentTools().gradientRadial?resolveGradientGeometry(gradientSpec_).center:gradientSpec_.start);handle(gradientSpec_.end);}
+    if(currentDocument().gradientActive()){Pixel packed=0xffff0000;parsePaletteHex(runtimePreferences_.get("tools.gradientLineColor.Color"),packed);auto guide=gradientSpec_;guide.radial=currentTools().gradientRadial;g.saveClip();g.clipRect(projectCanvasDrawingBounds(cv));drawGradientGuide(g,guide,cv,canvasScale(),gfx::rgba(packed&255,(packed>>8)&255,(packed>>16)&255,packed>>24),runtimePreferences_.flag("tools.gradientLineVisible"),gradientPending_);g.restoreClip();}
+
 
     if(runtimePreferences_.flag("tools.alignmentGuidesVisible") && (selectionDragging_ || floatingDragging_ || moveDragging_) && !alignmentGuides_.empty()){
       const gfx::Rect boundary(cv.x,cv.y,int(std::ceil(currentDocument().width()*canvasScale())),int(std::ceil(currentDocument().height()*canvasScale())));
@@ -1470,11 +1559,10 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
       g.restoreClip();
     }
     paintMoveFeedback(g,cv);
-    paintTextBox(g,cv);
     paintSelectionFeedback(g,cv,viewport);
     }
 
-    paintSelectionAnts(g,cv,viewport,antsOffset_);
+    if(!textGuide)paintSelectionAnts(g,cv,viewport,antsOffset_);
 
     // Legacy useCanvasSelectionOverlay: one union outline for selected free
     // instances, below an explicit pixel selection and hidden during playback.
@@ -1491,8 +1579,19 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
 
     }
     cv=baseCanvas;
+    if(!documentPanePainting_||activeSession_==projects_[activeProject_])paintTextBox(g,cv);
     g.restore();
-    paintSliceOverlay(g);CanvasReferenceController::paint(*this,g);paintViewRotationIndicator(g);
+    paintSliceOverlay(g);CanvasReferenceController::paint(*this,g);paintViewRotationIndicator(g);paintKeyDisplay(*this,g);
+    // Pane chrome stays fixed while the artwork pans, zooms, or rotates.
+    {
+      const auto dimensions=canvasDimensionsText(currentDocument());
+      const auto ink=font_.inkBounds(dimensions);
+      auto label=canvasDimensionsBounds(font_,currentDocument(),canvasViewport());label.offset(-bounds().origin());
+      UiPaintScale scale(g,label.origin());
+      font_.draw(g,dimensions,-ink.x,-ink.y,skin_["muted"]);
+    }
+
+    if(!documentPanePainting_||activeSession_==projects_[activeProject_])paintPaintingPointer(g);
     g.restoreClip();
 
   }
@@ -1500,6 +1599,14 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
 void Editor::onPaint(ui::PaintEvent& ev) {
 
     auto& g=*ev.graphics();
+    struct CurrentWindowClip{ui::Graphics& graphics;~CurrentWindowClip(){graphics.restoreClip();}} currentClip{g};
+    g.saveClip();
+    if(!ev.isTransparentBg() && g.display()==display() && g.getInternalSurface()==display()->backLayer()->surface().get()){
+      gfx::Region visible;getDrawableRegion(visible,ui::Widget::kCutTopWindowsAndUseChildArea);
+      visible.offset(-bounds().origin());g.clipRegion(visible);
+      if(g.getClipBounds().isEmpty())return;
+    }
+    if(ui_motion::EmbeddedEntranceLayer::partitionSurface(*this,ui_motion::workspaceEntranceKey,g,skin_["background"],[this,&ev](ui::Graphics& target){ui::PaintEvent routed(this,&target);routed.setTransparentBg(ev.isTransparentBg());onPaint(routed);}))return;
     // Bounded opt-in evidence for transparent-child parent background replays.
     struct ReplayTrace {
       std::filesystem::path path;
@@ -1612,7 +1719,7 @@ void Editor::smokeMaskSelectionClipboard(){
 
 void Editor::useSmoothTool(){
  if(currentDocument().active()||selectionDragging_||floatingDragging_)return;
- currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;liquifyResetPosition_.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=currentTools().textTool=currentTools().moveTool=currentTools().selectionTool=currentTools().shapeTool=currentTools().eyedropperTool=currentTools().zoomTool=currentTools().gradientTool=currentTools().fillTool=currentTools().handTool=currentTools().eraser=false;currentTools().smoothTool=true;currentPlayback().playing=false;toolRowScroll_=0;refresh();
+ currentDocument().commitFloatingPaste();cancelStroke();currentTools().liquifyTool=false;currentTools().liquifyReset.position.reset();currentTools().smoothTool=false;currentTools().airbrushTool=false;currentTools().rotateTool=currentTools().textTool=currentTools().moveTool=currentTools().selectionTool=currentTools().shapeTool=currentTools().eyedropperTool=currentTools().zoomTool=currentTools().gradientTool=currentTools().fillTool=currentTools().handTool=currentTools().eraser=false;currentTools().smoothTool=true;currentPlayback().playing=false;toolRowScroll_=0;refresh();
 }
 bool Editor::processSmoothInput(ui::Message* msg){
  if(!currentTools().smoothTool)return false;
@@ -1629,22 +1736,22 @@ bool Editor::processSmoothInput(ui::Message* msg){
  if(smoothDragging_){
   if(!hasCapture()||currentPlayback().playing||currentDocument().active()||!currentDocument().rasterToolsAvailable()||!currentDocument().layer().kind.empty()||!currentDocument().activeMaskId().empty()||!selectionEqual(currentDocument().selection(),smoothSelection_)||currentDocument().identity()!=smoothIdentity_||currentDocument().contentRevision()!=smoothContent_||currentDocument().layer().id!=smoothLayer_||currentDocument().frame().id!=smoothFrame_){smoothDragging_=false;smoothArea_={};if(hasCapture())releaseMouse();refresh();return true;}
   if(msg->type()==ui::kMouseMoveMessage||(msg->type()==ui::kMouseUpMessage&&m->button()==ui::kButtonLeft)){
-   {dynamicsRasterDistance_=std::max(std::abs(point.x-smoothLast_.x),std::abs(point.y-smoothLast_.y));auto b=currentTools().smoothBrush;const auto resolved=resolveDynamics();b.size=resolved.size;smoothArea_.collect(currentDocument().width(),currentDocument().height(),smoothLast_,{point.x,point.y},b,dynamics::rounded(dynamics::wrapAngle(currentTools().smoothAngle+resolved.angle)),currentDocument().selection());}smoothLast_={point.x,point.y};
+   {dynamicsRasterDistance_=std::max(std::abs(point.x-smoothLast_.x),std::abs(point.y-smoothLast_.y));auto b=withOptimizedBrushRotation(currentTools().smoothBrush,runtimePreferences_.flag("tools.optimizedRotationEnabled"));const auto resolved=resolveDynamics();b.size=resolved.size;smoothArea_.collect(currentDocument().width(),currentDocument().height(),smoothLast_,{point.x,point.y},b,dynamics::wrapAngle(currentTools().smoothAngle+resolved.angle),currentDocument().selection());}smoothLast_={point.x,point.y};
    if(msg->type()==ui::kMouseUpMessage){auto visited=std::move(smoothArea_.visited);smoothArea_={};smoothDragging_=false;if(hasCapture())releaseMouse();try{const bool changed=currentDocument().applySmoothBrush(visited,currentTools().smoothStrength,smoothStarted_);if(changed){publishNativeStroke(*this,currentDocument().identity(),activeRailTool());usageStatistics_.recordDrawing(true,std::max<usage::Milliseconds>(1,usage::now()-usageStrokeStarted_));}usageStrokeStarted_=0;}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();}else invalidateRect(canvasViewport());
   }return true;
  }
  if(msg->type()==ui::kMouseDownMessage&&canvasViewport().contains(m->position())){
   if(!m->left()||currentPlayback().playing||currentDocument().active()||!currentDocument().rasterToolsAvailable()||!currentDocument().layer().kind.empty()||!currentDocument().activeMaskId().empty()||!canvasDocumentContains(m->position()))return true;
-  hideTimelineSelectionGuides();paletteFocused_=false;requestFocus();currentPlayback().playing=false;smoothDragging_=true;smoothStarted_=std::chrono::steady_clock::now();usageStrokeStarted_=usage::now();smoothIdentity_=currentDocument().identity();smoothContent_=currentDocument().contentRevision();smoothLayer_=currentDocument().layer().id;smoothFrame_=currentDocument().frame().id;smoothSelection_=currentDocument().selection();smoothLast_={point.x,point.y};smoothArea_={};{auto b=currentTools().smoothBrush;const auto resolved=resolveDynamics(true);b.size=resolved.size;smoothArea_.collect(currentDocument().width(),currentDocument().height(),smoothLast_,smoothLast_,b,dynamics::rounded(dynamics::wrapAngle(currentTools().smoothAngle+resolved.angle)),currentDocument().selection());}captureMouse();invalidateRect(canvasViewport());return true;
+  hideTimelineSelectionGuides();paletteFocused_=false;requestFocus();currentPlayback().playing=false;smoothDragging_=true;smoothStarted_=std::chrono::steady_clock::now();usageStrokeStarted_=usage::now();smoothIdentity_=currentDocument().identity();smoothContent_=currentDocument().contentRevision();smoothLayer_=currentDocument().layer().id;smoothFrame_=currentDocument().frame().id;smoothSelection_=currentDocument().selection();smoothLast_={point.x,point.y};smoothArea_={};{auto b=withOptimizedBrushRotation(currentTools().smoothBrush,runtimePreferences_.flag("tools.optimizedRotationEnabled"));const auto resolved=resolveDynamics(true);b.size=resolved.size;smoothArea_.collect(currentDocument().width(),currentDocument().height(),smoothLast_,smoothLast_,b,dynamics::wrapAngle(currentTools().smoothAngle+resolved.angle),currentDocument().selection());}captureMouse();invalidateRect(canvasViewport());return true;
  }
  if(msg->type()==ui::kMouseMoveMessage){invalidateRect(canvasViewport());return canvasViewport().contains(m->position());}
  return msg->type()==ui::kMouseUpMessage&&canvasViewport().contains(m->position());
 }
-void Editor::paintSmoothCoverage(ui::Graphics& g,const gfx::Rect& cv){
+void Editor::paintSmoothCoverage(ui::Graphics& g,const VirtualCanvasRect& cv){
  if(!currentTools().smoothTool||!smoothPointer_||currentPlayback().playing||currentDocument().active()||!currentDocument().rasterToolsAvailable()||!currentDocument().layer().kind.empty()||!currentDocument().activeMaskId().empty()||spaceHeld_||currentTools().handTool||eyedropperHeld_||eyedropperGesture_.active()||!canvasOwnsPointer(*smoothPointer_))return;
  auto coverage=smoothArea_;auto p=canvasPoint(*smoothPointer_);const auto mode=tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off;
  if(mode!=repeat::Mode::Off){const auto mapped=repeat::map({double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),mode);if(!mapped)return;p={int(mapped->local.x),int(mapped->local.y)};}
- coverage.collect(currentDocument().width(),currentDocument().height(),{p.x,p.y},{p.x,p.y},currentTools().smoothBrush,currentTools().smoothAngle,currentDocument().selection(),true);const double scale=canvasScale();
+ coverage.collect(currentDocument().width(),currentDocument().height(),{p.x,p.y},{p.x,p.y},withOptimizedBrushRotation(currentTools().smoothBrush,runtimePreferences_.flag("tools.optimizedRotationEnabled")),currentTools().smoothAngle,currentDocument().selection(),true);const double scale=canvasScale();
  auto draw=[&](int x,int y){const int l=int(std::round(cv.x+x*scale)),t=int(std::round(cv.y+y*scale)),r=int(std::round(cv.x+(x+1)*scale)),b=int(std::round(cv.y+(y+1)*scale));g.fillRect(gfx::rgba(230,0,255,89),gfx::Rect(l,t,std::max(1,r-l),std::max(1,b-t)));};
  for(const auto copy:repeat::offsets(mode)){
   g.saveClip();if(mode!=repeat::Mode::Off)g.clipRect(gfx::Rect(cv.x+copy.x*cv.w,cv.y+copy.y*cv.h,cv.w,cv.h));
@@ -1655,16 +1762,39 @@ void Editor::paintSmoothCoverage(ui::Graphics& g,const gfx::Rect& cv){
 }
 
 
-void Editor::paintAirbrushPreview(ui::Graphics& g,const gfx::Rect& cv){
+void Editor::paintAirbrushPreview(ui::Graphics& g,const VirtualCanvasRect& cv){
  if(!currentTools().airbrushTool||!paletteMousePosition_||spaceHeld_||eyedropperHeld_||!canvasOwnsPointer(*paletteMousePosition_)||!canvasViewport().contains(*paletteMousePosition_)||(airbrushDragging_&&!runtimePreferences_.flag("cursor.drawingBrushPreviewEnabled")))return;
- const auto* previewSource=currentDocument().activeSurfaceIfPresent();
+ const auto* mask=currentDocument().activeMask();const auto* previewSource=mask?&mask->surface:currentDocument().activeSurfaceIfPresent();const RasterColorContext colors(currentDocument().palette().entries,currentDocument().palette().order(),currentDocument().colorMode(),currentDocument().pixelFormat());
  const auto axes=currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="free-tile"?SymmetryAxes{}:currentDocument().symmetryAxes;
  auto pointer=canvasPoint(*paletteMousePosition_);const auto mode=tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off;const auto mapped=repeat::map({double(pointer.x),double(pointer.y)},currentDocument().width(),currentDocument().height(),mode);if(!mapped)return;pointer={int(mapped->local.x),int(mapped->local.y)};
  auto previewPoints=[&](SymmetryPixel p){auto points=symmetryPoints(p,currentDocument().width(),currentDocument().height(),axes,currentDocument().symmetryCenter(),mode==repeat::Mode::Off);if(mode!=repeat::Mode::Off)for(auto& q:points){const auto local=repeat::wrap({double(q.x),double(q.y)},currentDocument().width(),currentDocument().height(),mode);q={int(local.x),int(local.y)};}points.erase(std::remove_if(points.begin(),points.end(),[&](auto q){return q.x<0||q.y<0||q.x>=currentDocument().width()||q.y>=currentDocument().height();}),points.end());return points;};
- auto center=gridSnapPoint(pointer);BrushOptions scatter;scatter.size=currentTools().airbrushSettings.scatterRadius*2+1;std::unordered_set<std::size_t> area;for(auto row:brushSpans(scatter,129))for(int x=row.left;x<=row.right;++x)for(auto p:previewPoints({center.x-scatter.size/2+x,center.y-scatter.size/2+row.y}))if(!airbrushDragging_||!currentDocument().selection()||selectionContains(currentDocument().selection(),p.x,p.y))area.insert(std::size_t(p.y)*currentDocument().width()+p.x);
+ auto center=gridSnapPoint(pointer);
+ const float lineWidth=float(std::max(1.,std::min(2.,canvasScale()/4.)));
+ if(!airbrushDragging_&&currentTools().airbrushSettings.scatterRadius*2+1>160){
+  // Legacy large idle preview skips mask and particle work and uses the first
+  // placement only. Stroke previews continue through the exact mask path.
+  if(cv!=currentView().canvas)return;const auto radius=currentTools().airbrushSettings.scatterRadius;const double scale=canvasScale();
+  const float left=float(std::round(cv.x+(center.x-radius)*scale)),top=float(std::round(cv.y+(center.y-radius)*scale));const float right=float(std::round(cv.x+(center.x+radius+1)*scale)),bottom=float(std::round(cv.y+(center.y+radius+1)*scale));
+  gfx::Path box;box.moveTo(left,top).lineTo(right,top).lineTo(right,bottom).lineTo(left,bottom).lineTo(left,top);ui::Paint paint(gfx::rgba(255,255,255,255));paint.style(ui::Paint::Stroke);paint.strokeWidth(lineWidth);paint.antialias(true);g.drawPath(box,paint);return;
+ }
+ BrushOptions scatter;scatter.size=currentTools().airbrushSettings.scatterRadius*2+1;std::unordered_set<std::size_t> area;for(auto row:brushSpans(scatter,129))for(int x=row.left;x<=row.right;++x)for(auto p:previewPoints({center.x-scatter.size/2+x,center.y-scatter.size/2+row.y}))if(!airbrushDragging_||!currentDocument().selection()||selectionContains(currentDocument().selection(),p.x,p.y))area.insert(std::size_t(p.y)*currentDocument().width()+p.x);
  const double z=canvasScale();auto box=[&](int x,int y){int l=int(std::round(cv.x+x*z)),t=int(std::round(cv.y+y*z));return gfx::Rect(l,t,std::max(1,int(std::round(cv.x+(x+1)*z))-l),std::max(1,int(std::round(cv.y+(y+1)*z))-t));};auto inside=[&](int x,int y){return x>=0&&y>=0&&x<currentDocument().width()&&y<currentDocument().height()&&area.count(std::size_t(y)*currentDocument().width()+x);};
- for(auto key:area){int x=int(key%currentDocument().width()),y=int(key/currentDocument().width());auto r=box(x,y);auto pixel=(previewSource?raster::readWorld(*previewSource,x,y):Pixel(0));const auto color=(299*(pixel&255)+587*((pixel>>8)&255)+114*((pixel>>16)&255))/1000>145?gfx::rgba(0,0,0,255):gfx::rgba(255,255,255,255);if(!inside(x-1,y))g.fillRect(color,{r.x,r.y,1,r.h});if(!inside(x+1,y))g.fillRect(color,{r.x2()-1,r.y,1,r.h});if(!inside(x,y-1))g.fillRect(color,{r.x,r.y,r.w,1});if(!inside(x,y+1))g.fillRect(color,{r.x,r.y2()-1,r.w,1});}
- BrushOptions particle;particle.size=currentTools().airbrushSettings.particleRadius*2-1;particle.shape=currentTools().airbrushSettings.shape;const auto footprint=selectionBrushFootprint(particle,particle.shape==BrushShape::Round?0:currentTools().airbrushSettings.angle);for(auto row:footprint.spans)for(int x=row.left;x<=row.right;++x)for(auto p:previewPoints({center.x-footprint.width/2+x,center.y-footprint.height/2+row.y}))if(!airbrushDragging_||!currentDocument().selection()||selectionContains(currentDocument().selection(),p.x,p.y)){auto value=brushComposite((previewSource?raster::readWorld(*previewSource,p.x,p.y):Pixel(0)),strokeColor_?strokeColor_:ink_,100);g.fillRect(gfx::rgba(value&255,(value>>8)&255,(value>>16)&255,value>>24),box(p.x,p.y));}
+ gfx::Path outline;
+ for(auto key:area){const int x=int(key%currentDocument().width()),y=int(key/currentDocument().width());const auto r=box(x,y);
+  // Missing neighbours are tested in canonical document space; wrapped
+  // neighbours share an edge and must not produce an internal repeat seam.
+  auto neighbour=[&](int nx,int ny){if(mode!=repeat::Mode::Off){const auto local=repeat::wrap({double(nx),double(ny)},currentDocument().width(),currentDocument().height(),mode);nx=int(local.x);ny=int(local.y);}return inside(nx,ny);};
+  if(!neighbour(x-1,y))outline.moveTo(float(r.x),float(r.y)).lineTo(float(r.x),float(r.y2()));
+  if(!neighbour(x+1,y))outline.moveTo(float(r.x2()),float(r.y)).lineTo(float(r.x2()),float(r.y2()));
+  if(!neighbour(x,y-1))outline.moveTo(float(r.x),float(r.y)).lineTo(float(r.x2()),float(r.y));
+  if(!neighbour(x,y+1))outline.moveTo(float(r.x),float(r.y2())).lineTo(float(r.x2()),float(r.y2()));
+ }
+ std::unordered_map<std::size_t,Pixel> replacements;PixelRegion region;BrushOptions particle;particle.size=currentTools().airbrushSettings.particleRadius*2-1;particle.shape=currentTools().airbrushSettings.shape;const auto footprint=selectionBrushFootprint(particle,particle.shape==BrushShape::Round?0:currentTools().airbrushSettings.angle);for(auto row:footprint.spans)for(int x=row.left;x<=row.right;++x)for(auto p:previewPoints({pointer.x-footprint.width/2+x,pointer.y-footprint.height/2+row.y}))if(!airbrushDragging_||!currentDocument().selection()||selectionContains(currentDocument().selection(),p.x,p.y)){const auto at=previewSource?raster::worldIndex(*previewSource,p.x,p.y):std::optional<std::size_t>{};const auto base=at?(mask?previewSource->pixels[*at]:colors.toolColor(previewSource->format,previewSource->pixels[*at])):Pixel(0);const auto format=previewSource?previewSource->format:currentDocument().colorMode()==color_mode::Mode::Indexed?timeline::RasterFormat::Indexed:timeline::RasterFormat::Rgba;const auto replacement=colors.colorValue(format,brushComposite(base,airbrushDragging_?strokeColor_:ink_,currentTools().brushProfiles[0].opacity),mask!=nullptr);replacements[std::size_t(p.y)*currentDocument().width()+p.x]=replacement;region.include(p.x,p.y);}
+ if(!replacements.empty()){const auto composite=brushFeedbackComposite(currentDocument(),region,replacements);for(const auto& [index,replacement]:replacements){const int x=int(index%currentDocument().width()),y=int(index/currentDocument().width());auto value=composite[std::size_t(y-region.y)*region.w+x-region.x];if(currentView().relativeLuminance)value=relativeLuminancePixel(value);const auto rect=box(x,y);g.fillRect(checkerboard_.at(x,y),rect);g.fillRect(gfx::rgba(value&255,(value>>8)&255,(value>>16)&255,value>>24),rect);}}
+
+ // Legacy paints particles first, then filters the rendered backdrop.
+ drawCanvasAdaptiveContrast(g,outline,lineWidth);
+
 }
 
 }

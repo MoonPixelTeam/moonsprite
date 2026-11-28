@@ -1,10 +1,18 @@
 #include "recovery_catalog.h"
 #include <algorithm>
 #include <utility>
+#include <exception>
 namespace moon::recovery {
 bool RecoveryCatalog::beginLoad(bool startupOnly) {
  if(status_==CatalogStatus::Loading || (startupOnly && startupAttempted_)) return false;
  startupAttempted_=true; status_=CatalogStatus::Loading; error_.clear(); return true;
+}
+bool RecoveryCatalog::dispatchLoad(bool startupOnly,const std::function<void()>& dispatch) {
+ if(!beginLoad(startupOnly))return false;
+ try{dispatch();return true;}
+ catch(const std::exception& error){loadFailed(error.what());}
+ catch(...){loadFailed("Cannot start recovery listing");}
+ return false;
 }
 bool RecoveryCatalog::loaded(std::vector<project::RecoveryRecord> records) {
  if(status_!=CatalogStatus::Loading) return false;

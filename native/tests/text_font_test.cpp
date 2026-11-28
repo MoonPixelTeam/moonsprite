@@ -1,4 +1,5 @@
 #include "text_font_service.h"
+#include "legacy_data_handoff.h"
 #include <chrono>
 #include <cmath>
 #include <algorithm>
@@ -41,5 +42,22 @@ int wmain(int argc,wchar_t** argv){try{
  CHECK(counts[u8"\u00e9cole"]==2&&counts.count(u8"\u00a0\u00c9COLE\u3000")==0);preferenceFile.close();
  TextFontService unicodeReload(library,bundled,settings);unicodeReload.recordUsage(u8"\u00c9cole");
  std::ifstream reloadedPreferences(settings);std::getline(reloadedPreferences,header);reloadedPreferences>>lastSize;counts.clear();while(reloadedPreferences>>std::quoted(key)>>count)counts[key]=count;CHECK(counts[u8"\u00e9cole"]==3);
+ // Imported usage keeps raw keys and counts beyond the old native int limit.
+ {const auto pref=run/"large-usage.txt";{std::ofstream out(pref);out<<"MoonSprite text-font-usage 1\n23\n\"Tiny5\" 1e308\n\"tiny5\" 2147483648\n\"silkscreen\" 2147483649\n";}TextFontService large(run/"large-usage-fonts",bundled,pref);CHECK(large.lastSize()==23&&large.catalog().front().family=="Silkscreen");large.recordUsage("Tiny5");large.recordUsage("Tiny5");TextFontService reload(run/"large-usage-fonts",bundled,pref);CHECK(reload.catalog().front().family=="Tiny5");}
+ // Old Font and pre-rename fonts libraries enter the real native catalog.
+ {const auto oldProgram=run/"old-program",target=run/"migrated-fonts",ledger=run/"handoff-settings";
+  std::filesystem::create_directories(oldProgram/"Font");std::filesystem::create_directories(oldProgram/"fonts");std::filesystem::create_directories(target);
+  const auto sample=bundled/"moonsprite-builtin-silkscreen-regular.ttf";
+  std::filesystem::copy_file(sample,oldProgram/"Font/aaa-user.TTF");std::filesystem::copy_file(sample,oldProgram/"Font/conflict.ttf");std::filesystem::copy_file(sample,oldProgram/"fonts/older.otf");
+  {std::ofstream(target/"conflict.ttf")<<"native";std::ofstream(oldProgram/"Font/empty.woff");std::ofstream(oldProgram/"Font/bad.woff2")<<"invalid";std::ofstream(oldProgram/"Font/ignore.txt")<<"ignored";}
+  migration::Options handoff{ledger,{}};handoff.fontSources={oldProgram/"Font",oldProgram/"fonts",oldProgram/"Font"};handoff.fontDestination=target;auto result=migration::importLegacyData(handoff);if(!result.errors.empty())std::cerr<<migration::describe(result);CHECK(result.errors.empty()&&result.fonts==5);
+  auto read=[](const std::filesystem::path& file){std::ifstream in(file,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};CHECK(read(target/"conflict.ttf")=="native"&&read(target/"aaa-user.TTF")==read(sample)&&std::filesystem::exists(target/"older.otf")&&!std::filesystem::exists(target/"ignore.txt"));
+  TextFontService migrated(target,bundled,run/"migrated-usage.txt");const auto catalog=migrated.catalog();auto selected=std::find_if(catalog.begin(),catalog.end(),[](const auto& f){return f.family=="Silkscreen";});CHECK(selected!=catalog.end()&&selected->id=="aaa-user.TTF"&&selected->imported);CHECK(migrated.provider()("Silkscreen",10,U'A',192));
+  std::filesystem::path conflict;for(const auto& entry:std::filesystem::directory_iterator(target))if(entry.path().filename().u8string().rfind("legacy-",0)==0)conflict=entry.path();CHECK(!conflict.empty()&&read(conflict)==read(sample));std::filesystem::remove(conflict);result=migration::importLegacyData(handoff);CHECK(result.errors.empty()&&!result.fonts&&!std::filesystem::exists(conflict));
+  std::filesystem::copy_file(sample,oldProgram/"Font/retry.ttf");handoff.checkpoint=[](const char* phase){if(std::string(phase)=="font-published")throw std::runtime_error("Owned font interruption");};result=migration::importLegacyData(handoff);CHECK(result.errors.size()==1&&!result.fonts);handoff.checkpoint={};result=migration::importLegacyData(handoff);CHECK(result.errors.empty()&&result.fonts==1);
+  std::filesystem::copy_file(sample,oldProgram/"Font/locked.ttf");auto held=CreateFileW((oldProgram/"Font/locked.ttf").c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);CHECK(held!=INVALID_HANDLE_VALUE);result=migration::importLegacyData(handoff);CloseHandle(held);CHECK(result.errors.size()==1&&!std::filesystem::exists(target/"locked.ttf"));result=migration::importLegacyData(handoff);CHECK(result.errors.empty()&&result.fonts==1);
+  handoff.fontSources={target};result=migration::importLegacyData(handoff);CHECK(result.errors.size()==1&&!result.fonts);
+  const auto exe=oldProgram/"moonsprite.exe";std::ofstream(exe)<<"owned fixture";migration::configureLegacyExecutable(ledger,exe);const auto discovered=migration::legacyDataOptions(ledger);CHECK(discovered.fontSources.size()==2&&discovered.fontSources[0]==oldProgram/"Font"&&discovered.fontSources[1]==oldProgram/"fonts"&&discovered.fontDestination==ledger/"text-fonts");
+ }
  std::cout<<"Native font decoding/threshold/import/preferences fixtures passed; scratch: "<<run.u8string()<<"\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

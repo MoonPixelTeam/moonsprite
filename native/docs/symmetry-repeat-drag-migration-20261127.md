@@ -1,0 +1,11 @@
+# 对称轴重复画布拖动坐标衔接（2026-11-27）
+
+实际旧canvas-symmetry-move.ts每次移动使用localContinuousPointAt，再基于当前drag.center调用moveSymmetryCenter。useCanvasViewportGeometry.ts的连续点先经过tileRepeatMappedPointForCopies，off保留连续坐标，其余模式只接受相邻副本并按启用轴映回局部；无点时不变更预览。
+
+前一命中模块已采用这条映射，但原生Editor输入的拖动更新仍将未回映canvasDocumentPoint直接交给moveSymmetryCenter。在右侧重复副本上拖中心时，x会变成原中心加画布宽度，再被clamp至右边界；这是实际命中到更新链路缺口，不能用命中绿色证明拖动正确。
+
+本轮共享symmetryDragCenter：现有repeat::map返回局部后复用原moveSymmetryCenter半像素/轴约束算法；无映射则不调用setSymmetryCenter、不刷新预览。Editor保持当前文档repeat identity校验，连续逆坐标只求一次；锁定/Ctrl松开、捕获、Escape/失焦取消、鼠标释放提交仍走既有流程。没有新增状态、历史或偏好格式，没有修改绘制算法。
+
+现有oracle补充实际旧createCanvasSymmetryMove函数，沿用同一实际旧moveSymmetryCenter/tileRepeat映射。测试环境仅提供事件/文档端口、RAF队列、useWorkspace预览记录、cursor字符串；每次事件后排空RAF，捕获预览值及无映射时原中心保持。600步=3种画布/中心×5可拖轴×4重复模式×10连续事件，包含中心/相邻正负副本、超过允许副本、禁用轴外部、返回有效坐标、边界和半像素。生产helper逐步对照600步通过，原69120组命中仍全部通过。两个CTest0.57/0.31秒，总0.96秒，日志build/symmetry-repeat-drag-ctest.log。
+
+此检查覆盖坐标域和旧RAF预览结果，不证明OS捕获、原生输入派发/取消保存/物理缩放与旋转，桌面继续停止。来源1273文件、编辑器753源码依赖及修改差异检查通过。正式Release构建退出0，日志build/symmetry-repeat-drag-build.log；唯一正式exe SHA256为 `B0EAF75FF779B5BCAC2B00A506C2911FFD4DA6CC7CAC5FDFFD6B59EDCC0A2207`，全部迁移保持INCOMPLETE。

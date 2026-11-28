@@ -31,4 +31,7 @@ ImportPalette prepareEditablePalette(const ReadManifest& manifest);
 PreparedImport prepareEditableImport(const ReadManifest& manifest);
 // Shared construction path for project open, backup and history checkpoints.
 Document createEditableDocument(PreparedImport);
+// Interactive file open follows legacy decodeProject: each open gets a new
+// document ID. Recovery/checkpoint restoration keeps createEditableDocument.
+Document createIndependentDocument(PreparedImport);
 }

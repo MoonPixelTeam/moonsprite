@@ -1,10 +1,12 @@
 #include "editor.h"
+#include "native_control_motion.h"
 #include "native_extension_bridge.h"
 #include "native_canvas_color_sampling.h"
 #include "palette_layout.h"
 #include "composite_palette_extraction.h"
 #include "floating_column_surface.h"
 #include "dialog_background.h"
+#include "palette_extraction_language.h"
 
 namespace moon::editor {
 
@@ -393,13 +395,13 @@ void Editor::showRoleColorEditor(bool secondary,PixelButton* trigger){
 
     std::vector<Pixel> colors;for(const auto& entry:currentDocument().palette().entries)if(entry.id)colors.push_back(entry.color);
 
-    colorEditorPopup_->open((trigger?trigger:secondary?secondaryRole_:primaryRole_)->bounds(),bounds(),secondary?currentDocument().palette().secondary:currentDocument().palette().primary,secondary?U"背景色":U"前景色",colors,[this,secondary](Pixel color){setSharedColor(color,secondary);refresh();},[this](bool sampling){setColorEditorSampling(sampling);});
+    colorEditorPopup_->open((trigger?trigger:secondary?secondaryRole_:primaryRole_)->bounds(),bounds(),secondary?currentDocument().palette().secondary:currentDocument().palette().primary,preferenceMessage(*this,secondary?U"toolOptions.eyedropperBackground":U"toolOptions.eyedropperForeground"),colors,[this,secondary](Pixel color){setSharedColor(color,secondary);refresh();},[this](bool sampling){setColorEditorSampling(sampling);});
 
   }
 
 void Editor::openPaletteEditor(int id,bool secondary) {
 
-    paletteInput_->numeric=false;
+    configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));paletteInput_->numeric=false;
 
     for(auto& picker:pickerColumns_)if(picker.picker)picker.picker->finishInteraction();
 
@@ -417,9 +419,9 @@ void Editor::openPaletteEditor(int id,bool secondary) {
 
   }
 
-void Editor::saveReplacePreferences(){if(smoke_)return;try{auto path=palettePreferencePath().parent_path()/"color-replacement.txt";std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<replaceScope_<<' '<<replacePreview_<<' '<<replaceRemember_<<' '<<replaceSource_<<' '<<replaceDestination_;}catch(...) {status_=U"替换颜色偏好保存失败";}}
+void Editor::saveReplacePreferences(){if(smoke_)return;try{auto path=palettePreferencePath().parent_path()/"color-replacement.txt";std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<std::quoted(replaceScope_)<<' '<<replacePreview_<<' '<<replaceRemember_<<' '<<replaceSource_<<' '<<replaceDestination_;}catch(...) {status_=U"替换颜色偏好保存失败";}}
 
-std::u32string Editor::extractionDefaultName()const{return currentDocument().name()+U" 色板";}
+std::u32string Editor::extractionDefaultName()const{return extractionFormat(extractionText(const_cast<Editor&>(*this),"palette.defaultName"),currentDocument().name());}
 
 std::u32string Editor::extractionName()const{const auto input=unicodeText(extractNameInput_->text());const auto name=javascriptTrim(input);return name.empty()?extractionDefaultName():std::u32string(name);}
 
@@ -431,25 +433,25 @@ void Editor::openPaletteSave(){
 
     // Opening Save is not legacy refreshPalettes: preserve a deliberately
     // temporary palette even when its colors match a library file.
-    const auto active=activeStoredPalette_;refreshStoredPalettes();activeStoredPalette_=active;persistStoredPalettePreferences();if(paletteSaveName_.empty())paletteSaveName_=extractionDefaultName();
+    configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));const auto active=activeStoredPalette_;const auto draftName=paletteSaveName_;refreshStoredPalettes();if(active.empty()){activeStoredPalette_.clear();paletteSaveName_=draftName;}persistStoredPalettePreferences();if(paletteSaveName_.empty())paletteSaveName_=extractionDefaultName();
 
-    openPaletteEditor(EmptyPaletteSlot,false);pending_=Pending::PaletteSave;paletteInput_->numeric=false;paletteInput_->suffix.clear();paletteInput_->setText(utf8Text(paletteSaveName_));discard_->caption=U"保存为 PNG";keep_->caption=U"关闭";discard_->setVisible(true);refresh();paletteInput_->requestFocus();paletteInput_->selectAllText();
+    openPaletteEditor(EmptyPaletteSlot,false);pending_=Pending::PaletteSave;ui_motion::markActionContent(*discard_,true);paletteInput_->numeric=false;paletteInput_->suffix.clear();paletteInput_->setText(utf8Text(paletteSaveName_));discard_->caption=U"保存为 PNG";keep_->caption=U"关闭";discard_->setVisible(true);refresh();paletteInput_->requestFocus();paletteInput_->selectAllText();
 
   }
 
 bool Editor::savePalettePng(){
 
-    paletteSaveName_=unicodeText(paletteInput_->text());const auto colors=paletteSaveColors();if(colors.empty()){status_=U"没有可保存的颜色";invalidate();return false;}
+    paletteSaveName_=unicodeText(paletteInput_->text());const auto colors=paletteSaveColors();if(colors.empty()){status_=extractionText(*this,"palette.noColorsToSave");invalidate();return false;}
 
     const auto trimmed=javascriptTrim(paletteSaveName_);std::u32string safe=trimmed.empty()?extractionDefaultName():std::u32string(trimmed);for(auto& c:safe)if(std::u32string_view(U"<>:\"/\\|?*").find(c)!=std::u32string_view::npos)c=U'_';
 
     const auto name=std::filesystem::path(safe+U".png").wstring(),directory=preferredExportDirectory().wstring();wchar_t filename[32768]{};std::copy_n(name.c_str(),std::min<std::size_t>(name.size(),32767),filename);
 
-    OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=GetActiveWindow();dialog.lpstrFile=filename;dialog.nMaxFile=32768;dialog.lpstrFilter=L"PNG 色板\0*.png\0\0";dialog.lpstrDefExt=L"png";dialog.lpstrInitialDir=directory.empty()?nullptr:directory.c_str();dialog.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_OVERWRITEPROMPT;
+    OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=GetActiveWindow();dialog.lpstrFile=filename;dialog.nMaxFile=32768;const auto filterLabel=std::filesystem::path(extractionText(*this,"native.palette.pngFilter")).wstring();std::wstring filter=filterLabel;filter.push_back(0);filter+=L"*.png";filter.push_back(0);filter.push_back(0);dialog.lpstrFilter=filter.c_str();const auto title=std::filesystem::path(extractionText(*this,"palette.savePng")).wstring();dialog.lpstrTitle=title.c_str();dialog.lpstrDefExt=L"png";dialog.lpstrInitialDir=directory.empty()?nullptr:directory.c_str();dialog.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_OVERWRITEPROMPT;
 
     if(!chooseExportFile_(&dialog))return false;
 
-    try{writeStaticImagePngAtomic(filename,encodePaletteImagePng(colors));rememberExportDirectory(filename);recordRecentExportPath(filename);playExportSuccessSound();status_=U"色板 PNG 已保存";return true;}catch(const std::exception& e){status_=U"色板保存失败："+unicodeText(e.what());invalidate();return false;}
+    try{writeStaticImagePngAtomic(filename,encodePaletteImagePng(colors));rememberExportDirectory(filename);recordRecentExportPath(filename);playExportSuccessSound();status_=extractionFormat(extractionText(*this,"palette.imageSaved"),U"");if(const auto at=status_.find(U"{path}");at!=std::u32string::npos)status_.replace(at,6,std::filesystem::path(filename).u32string());return true;}catch(const std::exception& e){status_=extractionText(*this,"palette.imageSaveFailed")+U" "+unicodeText(e.what());invalidate();return false;}
 
   }
 
@@ -457,7 +459,7 @@ void Editor::openPaletteExtraction(){
 
     if(pending_!=Pending::None || currentDocument().active())return;
 
-    openPaletteEditor(EmptyPaletteSlot,false);pending_=Pending::PaletteExtract;extractMode_=0;paletteInput_->numeric=true;paletteInput_->setText(std::to_string(extractLimit_));extractNameInput_->setText(utf8Text(extractionDefaultName()));discard_->caption=U"提取";keep_->caption=U"取消";discard_->setVisible(true);layoutModal();paletteInput_->requestFocus();paletteInput_->selectAllText();invalidate();
+    configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));openPaletteEditor(EmptyPaletteSlot,false);pending_=Pending::PaletteExtract;extractMode_=0;paletteInput_->numeric=true;paletteInput_->setText(std::to_string(extractLimit_));extractNameInput_->setText(utf8Text(extractionDefaultName()));discard_->caption=U"提取";keep_->caption=U"取消";discard_->setVisible(true);layoutModal();paletteInput_->requestFocus();paletteInput_->selectAllText();invalidate();
 
   }
 
@@ -466,11 +468,11 @@ bool Editor::applyPaletteExtraction(){
     try{std::size_t used=0;const double value=std::stod(paletteInput_->text(),&used);if(used!=paletteInput_->text().size() || !std::isfinite(value))throw std::runtime_error("数量需要1–4096");extractLimit_=int(std::clamp(std::floor(value+.5),1.0,4096.0));
 
       const RasterColorContext context(currentDocument().palette().entries,currentDocument().palette().order(),currentDocument().colorMode(),currentDocument().pixelFormat());
-      const auto colors=extractTimelinePalette(currentDocument().timeline(),currentDocument().frame().id,currentDocument().width(),currentDocument().height(),extractLimit_,{},nullptr,0,0,0,{},&context);if(colors.empty())throw std::runtime_error("当前图像没有非透明颜色");
+      const auto colors=extractTimelinePalette(currentDocument().timeline(),currentDocument().frame().id,currentDocument().width(),currentDocument().height(),extractLimit_,{},nullptr,0,0,0,{},&context);if(colors.empty())throw std::runtime_error(utf8Text(extractionText(*this,"palette.noOpaqueColors")));
 
-      const auto beforeVisible=paletteSaveColors().size();currentDocument().applyExtractedPalette(colors,extractMode_==2,paletteColumns_);if(extractMode_==0){paletteSaveName_=extractionName();activeStoredPalette_.clear();persistStoredPalettePreferences();}currentView().paletteScroll=0;status_=extractMode_==0?U"已创建临时调色板："+extractionName():extractMode_==1?U"已替换调色板":U"已追加提取颜色："+unicodeText(std::to_string(paletteSaveColors().size()-beforeVisible));return true;
+      const auto beforeVisible=paletteSaveColors().size();currentDocument().applyExtractedPalette(colors,extractMode_==2,paletteColumns_);if(extractMode_==0){paletteSaveName_=extractionName();activeStoredPalette_.clear();persistStoredPalettePreferences();}currentView().paletteScroll=0;status_=extractionFormat(extractionText(*this,extractMode_==0?"palette.createdTemporary":extractMode_==1?"palette.replaced":"palette.appended"),extractionName(),extractMode_==2?paletteSaveColors().size()-beforeVisible:colors.size());return true;
 
-    }catch(const std::exception& e){status_=U"提取失败："+unicodeText(e.what());invalidate();return false;}
+    }catch(const std::exception& e){status_=extractionText(*this,"palette.extractFailed")+U" "+unicodeText(e.what());invalidate();return false;}
 
   }
 
@@ -488,41 +490,42 @@ void Editor::showPaletteActions() {
 
     if(pending_!=Pending::None) return;
 
-    PixelMenu popup(skin_);
+    configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
+    PixelMenu popup(skin_);ui::TooltipManager tips;std::vector<std::pair<PixelMenuItem*,std::u32string>> translatedItems;
 
     auto add=[&](PixelMenu& menu,const char32_t* text,const char* icon="",std::function<void()> action={},std::function<bool()> checked={}) {
 
-      auto item=new PixelMenuItem(font_,skin_,text);item->iconSkin=&toolIcons_;item->menuMarks=&toolIcons_;item->icon=icon;item->checked=std::move(checked);item->setEnabled(bool(action));if(action)item->Click.connect(std::move(action));menu.addChild(item);return item;
+      const auto label=extractionText(*this,utf8Text(text).c_str());auto item=new PixelMenuItem(font_,skin_,label);translatedItems.emplace_back(item,label);item->iconSkin=&toolIcons_;item->menuMarks=&toolIcons_;item->icon=icon;item->checked=std::move(checked);item->setEnabled(bool(action));if(action)item->Click.connect(std::move(action));menu.addChild(item);return item;
 
     };
 
     auto separator=[&](PixelMenu& menu){menu.addChild(new PixelMenuSeparator(skin_));};
 
-    add(popup,U"自适应布局","",[this]{choosePaletteLayout(false);},[this]{return !paletteManual_;});
+    add(popup,U"palette.layoutAuto","",[this]{choosePaletteLayout(false);},[this]{return !paletteManual_;});
 
-    add(popup,U"自定义布局","",[this]{choosePaletteLayout(true);},[this]{return paletteManual_;});separator(popup);
+    add(popup,U"palette.layoutManual","",[this]{choosePaletteLayout(true);},[this]{return paletteManual_;});separator(popup);
 
-    add(popup,U"提取颜色","extractColors",currentDocument().active()?std::function<void()>{}:std::function<void()>{[this]{openPaletteExtraction();}});
+    add(popup,U"palette.extractColors","extractColors",currentDocument().active()?std::function<void()>{}:std::function<void()>{[this]{openPaletteExtraction();}});
 
-    add(popup,U"显示颜色名称","",[this]{choosePaletteNames(!showPaletteNames_);},[this]{return showPaletteNames_;});
+    add(popup,U"palette.showColorNames","",[this]{choosePaletteNames(!showPaletteNames_);},[this]{return showPaletteNames_;});
 
-    add(popup,U"同步颜色","",[this]{choosePaletteSynchronization(!syncPaletteColors_);},[this]{return syncPaletteColors_;});separator(popup);
+    auto syncItem=add(popup,U"palette.syncColors","",[this]{choosePaletteSynchronization(!syncPaletteColors_);},[this]{return syncPaletteColors_;});tips.addTooltipFor(syncItem,utf8Text(extractionText(*this,"palette.syncColorsHint")));separator(popup);
 
-    auto sort=new PixelMenu(skin_);auto trigger=add(popup,U"排序与渐变","moreLines",[]{});trigger->setSubmenu(sort);
+    auto sort=new PixelMenu(skin_);auto trigger=add(popup,U"palette.sortAndGradients","moreLines",[]{});trigger->setSubmenu(sort);
 
-    add(*sort,U"反向颜色","redo",[this]{currentDocument().reversePaletteColors();refresh();});add(*sort,U"渐变","",paletteGradientSlots().size()>=2?std::function<void()>{[this]{applyPaletteGradient(false);}}:std::function<void()>{});add(*sort,U"色调渐变","",paletteGradientSlots().size()>=2?std::function<void()>{[this]{applyPaletteGradient(true);}}:std::function<void()>{});separator(*sort);
+    add(*sort,U"palette.reverseColors","redo",[this]{currentDocument().reversePaletteColors();refresh();});const bool gradientAvailable=paletteGradientSlots().size()>=2;auto gradientItem=add(*sort,U"palette.gradient","",gradientAvailable?std::function<void()>{[this]{applyPaletteGradient(false);}}:std::function<void()>{});auto hueGradientItem=add(*sort,U"palette.hueGradient","",gradientAvailable?std::function<void()>{[this]{applyPaletteGradient(true);}}:std::function<void()>{});if(!gradientAvailable){const auto hint=utf8Text(extractionText(*this,"palette.gradientSelectionRequired"));tips.addTooltipFor(gradientItem,hint);tips.addTooltipFor(hueGradientItem,hint);}separator(*sort);
 
-    const char32_t* sortNames[]{U"色调排序",U"饱和度排序",U"明度排序",U"亮度排序",U"Red 排序",U"Green 排序",U"Blue 排序",U"Alpha 排序"};for(int i=0;i<8;++i)add(*sort,sortNames[i],"",[this,i]{currentDocument().sortPaletteColors(Document::PaletteSortMode(i),paletteSortDescending_);refresh();});
+    const char32_t* sortNames[]{U"palette.sort.hue",U"palette.sort.saturation",U"palette.sort.brightness",U"palette.sort.luminance",U"palette.sort.red",U"palette.sort.green",U"palette.sort.blue",U"palette.sort.alpha"};for(int i=0;i<8;++i)add(*sort,sortNames[i],"",[this,i]{currentDocument().sortPaletteColors(Document::PaletteSortMode(i),paletteSortDescending_);refresh();});
 
-    separator(*sort);add(*sort,U"升序","",[this]{choosePaletteSortDirection(false);},[this]{return !paletteSortDescending_;});add(*sort,U"降序","",[this]{choosePaletteSortDirection(true);},[this]{return paletteSortDescending_;});separator(popup);
+    separator(*sort);add(*sort,U"palette.sort.ascending","",[this]{choosePaletteSortDirection(false);},[this]{return !paletteSortDescending_;});add(*sort,U"palette.sort.descending","",[this]{choosePaletteSortDirection(true);},[this]{return paletteSortDescending_;});separator(popup);
 
-    const char32_t* names[]={U"较小尺寸",U"小尺寸",U"中尺寸",U"大尺寸",U"较大尺寸"};
+    const char32_t* names[]={U"palette.size.tiny",U"palette.size.small",U"palette.size.medium",U"palette.size.large",U"palette.size.huge"};
 
     for(int i=0;i<5;++i) {
 
       const auto px=std::to_string(swatchPixels_[i]);
 
-      auto item=new PixelMenuItem(font_,skin_,names[i],std::u32string(px.begin(),px.end())+U" px");item->menuMarks=&toolIcons_;
+      auto item=new PixelMenuItem(font_,skin_,extractionText(*this,utf8Text(names[i]).c_str()),std::u32string(px.begin(),px.end())+U" px");item->menuMarks=&toolIcons_;
 
       item->checked=[this,i]{return swatchSize_==i;};
 
@@ -530,7 +533,10 @@ void Editor::showPaletteActions() {
 
     }
 
-    separator(popup);add(popup,U"保存色板","save",[this]{openPaletteSave();});
+    separator(popup);add(popup,U"palette.savePalette","save",[this]{openPaletteSave();});
+
+    if(smoke_){int count=0;std::function<void(PixelMenu*)> inspect=[&](PixelMenu* menu){for(auto child:menu->children())if(auto item=dynamic_cast<PixelMenuItem*>(child)){++count;if(auto sub=dynamic_cast<PixelMenu*>(item->getSubmenu()))inspect(sub);}};inspect(&popup);if(gradientItem->isEnabled()!=gradientAvailable||hueGradientItem->isEnabled()!=gradientAvailable)throw std::runtime_error("Palette gradient availability changed");int checked=0;for(auto child:popup.children())if(auto item=dynamic_cast<PixelMenuItem*>(child);item&&item->checked&&item->checked())++checked;const int expectedChecked=2+int(showPaletteNames_)+int(syncPaletteColors_);if(checked!=expectedChecked)throw std::runtime_error("Palette menu selection state");if(count!=25||translatedItems.size()!=20)throw std::runtime_error("Palette localized menu construction");for(const auto& pair:translatedItems){PixelMenuItem expected(font_,skin_,pair.second);expected.icon=pair.first->icon;expected.iconSkin=pair.first->iconSkin;expected.menuMarks=pair.first->menuMarks;if(pair.first->topMenuSizeHint(0).w!=expected.topMenuSizeHint(0).w)throw std::runtime_error("Palette translated menu metrics");}}
+
 
     const auto anchor=paletteActions_->bounds();
 
@@ -569,7 +575,7 @@ bool Editor::processPaletteInput(ui::Message* msg){
     return false;
 }
 
-std::u32string Editor::storedPaletteError(const std::exception& error)const{if(auto file=dynamic_cast<const std::filesystem::filesystem_error*>(&error))return U"文件系统错误 "+unicodeText(std::to_string(file->code().value()))+U"："+file->path1().u32string();try{return unicodeText(error.what());}catch(const std::range_error&){return U"色板库操作失败（系统错误信息编码无效）";}}
+std::u32string Editor::storedPaletteError(const std::exception& error)const{auto& owner=const_cast<Editor&>(*this);if(auto file=dynamic_cast<const std::filesystem::filesystem_error*>(&error)){auto text=extractionText(owner,"native.palette.filesystemError");if(auto at=text.find(U"{code}");at!=std::u32string::npos)text.replace(at,6,unicodeText(std::to_string(file->code().value())));if(auto at=text.find(U"{path}");at!=std::u32string::npos)text.replace(at,6,file->path1().u32string());return text;}try{return unicodeText(error.what());}catch(const std::range_error&){return extractionText(owner,"native.palette.invalidErrorEncoding");}}
 
 std::filesystem::path Editor::paletteLibraryDirectory()const{return paletteLibraryOverride_.empty()?assets_.parent_path()/"palettes":paletteLibraryOverride_;}
 
@@ -577,29 +583,30 @@ PaletteLibrary Editor::paletteLibraryStore()const{return PaletteLibrary(paletteL
 
 void Editor::persistStoredPalettePreferences(){if(smoke_)return;std::string value=activeStoredPalette_+"\n";for(auto& id:hiddenStoredPalettes_)value+=id+"\n";auto path=palettePreferencePath().parent_path()/"palette-library.txt";std::filesystem::create_directories(path.parent_path());writeExportBytesAtomic(path,{value.begin(),value.end()});}
 
-void Editor::applyStoredPalette(const StoredPalette& p){try{std::vector<std::u32string> names;if(p.names)for(auto& name:*p.names)names.push_back(unicodeText(name));currentDocument().applyStoredPalette(p.colors,p.columns,p.slots,p.names?&names:nullptr);choosePaletteLayout(p.columns!=0);activeStoredPalette_=p.id;paletteSaveName_=unicodeText(p.name);persistStoredPalettePreferences();refresh();}catch(const std::exception& e){status_=U"色板应用失败："+storedPaletteError(e);refresh();}}
+namespace { void applyStoredPaletteDocument(Document& document,const StoredPalette& p){std::vector<std::u32string> names;if(p.names)for(auto& name:*p.names)names.push_back(unicodeText(name));document.applyStoredPalette(p.colors,p.columns,p.slots,p.names?&names:nullptr);} }
+void Editor::applyStoredPalette(const StoredPalette& p){try{applyStoredPaletteDocument(currentDocument(),p);choosePaletteLayout(p.columns!=0);activeStoredPalette_=p.id;paletteSaveName_=unicodeText(p.name);persistStoredPalettePreferences();refresh();}catch(const std::exception& e){status_=extractionText(*this,"palette.readFailed")+U" "+storedPaletteError(e);refresh();}}
 
-void Editor::deleteStoredPalette(const std::string& id){try{auto found=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[&](auto& p){return p.id==id;});if(found==storedPalettes_.end())return;if(found->builtIn)hiddenStoredPalettes_.push_back(id);else paletteLibraryStore().remove(id);if(activeStoredPalette_==id)activeStoredPalette_.clear();persistStoredPalettePreferences();refreshStoredPalettes();}catch(const std::exception& e){status_=U"色板删除失败："+storedPaletteError(e);refresh();}}
+void Editor::deleteStoredPalette(const std::string& id){try{auto found=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[&](auto& p){return p.id==id;});if(found==storedPalettes_.end())return;const auto deletedName=unicodeText(found->name);const bool builtIn=found->builtIn,wasActive=activeStoredPalette_==id;const auto previousStatus=status_;if(builtIn){if(std::find(hiddenStoredPalettes_.begin(),hiddenStoredPalettes_.end(),id)==hiddenStoredPalettes_.end())hiddenStoredPalettes_.push_back(id);}else paletteLibraryStore().remove(id);if(wasActive)activeStoredPalette_.clear();persistStoredPalettePreferences();refreshStoredPalettes();if(wasActive){activeStoredPalette_.clear();persistStoredPalettePreferences();}status_=builtIn?previousStatus:extractionFormat(extractionText(*this,"palette.deleted"),deletedName);}catch(const std::exception& e){status_=extractionText(*this,"palette.deleteFailed")+U" "+storedPaletteError(e);refresh();}}
 
-void Editor::storedPaletteContext(std::string id){PixelMenu menu(skin_);auto remove=new PixelMenuItem(font_,skin_,U"删除色板");remove->Click.connect([this,id]{deleteStoredPalette(id);});menu.addChild(remove);auto at=storedPaletteRows_.empty()?paletteLibrary_->bounds():storedPaletteRows_.front()->bounds();menu.showPopup({at.x,at.y2()},display());}
+void Editor::storedPaletteContext(std::string id){PixelMenu menu(skin_);auto remove=new PixelMenuItem(font_,skin_,extractionText(*this,"palette.deletePalette"));remove->Click.connect([this,id]{deleteStoredPalette(id);});menu.addChild(remove);auto at=storedPaletteRows_.empty()?paletteLibrary_->bounds():storedPaletteRows_.front()->bounds();menu.showPopup({at.x,at.y2()},display());}
 
-void Editor::refreshStoredPalettes(){try{auto palettes=paletteLibraryStore().list();palettes.erase(std::remove_if(palettes.begin(),palettes.end(),[&](auto& p){return std::find(hiddenStoredPalettes_.begin(),hiddenStoredPalettes_.end(),p.id)!=hiddenStoredPalettes_.end();}),palettes.end());for(auto row:storedPaletteRows_)delete row;for(auto& row:storedPaletteSwatches_)for(auto cell:row)delete cell;storedPaletteRows_.clear();storedPaletteSwatches_.clear();storedPalettePreviews_.clear();storedPalettes_=std::move(palettes);if(std::none_of(storedPalettes_.begin(),storedPalettes_.end(),[&](auto& p){return p.id==activeStoredPalette_;})){activeStoredPalette_.clear();const auto currentColors=paletteSaveColors();for(auto& p:storedPalettes_)if(p.colors==currentColors){activeStoredPalette_=p.id;break;}}
- for(std::size_t i=0;i<storedPalettes_.size();++i){auto& p=storedPalettes_[i];auto row=button(unicodeText(p.name),[this,i]{applyStoredPalette(storedPalettes_[i]);});row->context=[this,id=p.id]{storedPaletteContext(id);};row->setVisible(false);storedPaletteRows_.push_back(row);std::vector<Pixel> preview;preview.reserve(p.colors.size());if(p.columns){for(auto cell:p.slots)if(cell)preview.push_back(p.colors[*cell]);}else preview=p.colors;storedPalettePreviews_.push_back(std::move(preview));storedPaletteSwatches_.emplace_back();}persistStoredPalettePreferences();refresh();}catch(const std::exception& e){status_=U"色板库读取失败："+storedPaletteError(e);refresh();}}
+void Editor::refreshStoredPalettes(){try{auto palettes=paletteLibraryStore().list();palettes.erase(std::remove_if(palettes.begin(),palettes.end(),[&](auto& p){return p.builtIn&&std::find(hiddenStoredPalettes_.begin(),hiddenStoredPalettes_.end(),p.id)!=hiddenStoredPalettes_.end();}),palettes.end());for(auto row:storedPaletteRows_)delete row;for(auto& row:storedPaletteSwatches_)for(auto cell:row)delete cell;storedPaletteRows_.clear();storedPaletteSwatches_.clear();storedPalettePreviews_.clear();storedPalettes_=std::move(palettes);const bool hadPreferred=!activeStoredPalette_.empty();auto active=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[&](const auto& p){return p.id==activeStoredPalette_;});if(active==storedPalettes_.end()){activeStoredPalette_.clear();if(!hadPreferred){const auto currentColors=paletteSaveColors();active=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[&](const auto& p){return p.colors==currentColors;});if(active!=storedPalettes_.end())activeStoredPalette_=active->id;}}if(active!=storedPalettes_.end())paletteSaveName_=unicodeText(active->name);
+ for(std::size_t i=0;i<storedPalettes_.size();++i){auto& p=storedPalettes_[i];auto row=button(unicodeText(p.name),[this,i]{applyStoredPalette(storedPalettes_[i]);});row->context=[this,id=p.id]{storedPaletteContext(id);};row->setVisible(false);storedPaletteRows_.push_back(row);std::vector<Pixel> preview;preview.reserve(p.colors.size());if(p.columns){for(auto cell:p.slots)if(cell)preview.push_back(p.colors[*cell]);}else preview=p.colors;storedPalettePreviews_.push_back(std::move(preview));storedPaletteSwatches_.emplace_back();}persistStoredPalettePreferences();refresh();}catch(const std::exception& e){status_=extractionText(*this,"palette.readFailed")+U" "+storedPaletteError(e);refresh();}}
 
-void Editor::importStoredPalette(){wchar_t filename[32768]{};OPENFILENAMEW picker{};picker.lStructSize=sizeof(picker);picker.hwndOwner=GetActiveWindow();picker.lpstrFile=filename;picker.nMaxFile=32768;picker.lpstrFilter=L"支持的色板\0*.json;*.gpl;*.txt;*.hex;*.csv;*.act;*.pal;*.ase;*.aco;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.ico\0MoonSprite JSON\0*.palette.json\0\0";picker.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR;if(!choosePaletteImportFile_(&picker))return;try{auto saved=paletteLibraryStore().importFile(filename);activeStoredPalette_=saved.id;refreshStoredPalettes();applyStoredPalette(saved);}catch(const std::exception& e){status_=U"色板导入失败："+storedPaletteError(e);refresh();}}
+void Editor::importStoredPalette(){wchar_t filename[32768]{};OPENFILENAMEW picker{};picker.lStructSize=sizeof(picker);picker.hwndOwner=GetActiveWindow();picker.lpstrFile=filename;picker.nMaxFile=32768;const auto title=std::filesystem::path(extractionText(*this,"palette.import")).wstring();picker.lpstrTitle=title.c_str();std::wstring filter=std::filesystem::path(extractionText(*this,"native.palette.importFilter")).wstring();filter.push_back(0);filter+=L"*.json;*.gpl;*.txt;*.hex;*.csv;*.act;*.pal;*.ase;*.aco;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.ico";filter.push_back(0);filter+=L"MoonSprite JSON";filter.push_back(0);filter+=L"*.palette.json";filter.push_back(0);filter.push_back(0);picker.lpstrFilter=filter.c_str();picker.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR;if(!choosePaletteImportFile_(&picker))return;try{auto saved=paletteLibraryStore().importFile(filename);refreshStoredPalettes();applyStoredPaletteDocument(currentDocument(),saved);choosePaletteLayout(saved.columns!=0);activeStoredPalette_=saved.id;paletteSaveName_=unicodeText(saved.name);persistStoredPalettePreferences();refresh();status_=extractionFormat(extractionText(*this,"palette.imported"),unicodeText(saved.name));}catch(const std::exception& e){status_=extractionText(*this,"palette.importFailed")+U" "+storedPaletteError(e);refresh();}}
 
-bool Editor::saveStoredPalette(bool current){try{StoredPalette p;const auto name=javascriptTrim(unicodeText(paletteInput_->text()));p.name=utf8Text(name.empty()?extractionDefaultName():std::u32string(name));const auto& state=currentDocument().palette();p.columns=state.columns;p.names.emplace();auto ids=visiblePaletteOrder(state.entries,state.order());for(int id:ids){auto e=currentDocument().paletteEntry(id);p.colors.push_back(e->color);p.names->push_back(utf8Text(e->name));}std::unordered_map<int,std::size_t> index;for(std::size_t i=0;i<ids.size();++i)index[ids[i]]=i;for(int id:normalizePaletteSlots(state.entries,state.order(),state.slots,state.columns)){auto it=index.find(id);p.slots.push_back(id!=EmptyPaletteSlot&&it!=index.end()?std::optional<std::size_t>(it->second):std::nullopt);}auto saved=paletteLibraryStore().save(std::move(p),current?activeStoredPalette_:std::string());activeStoredPalette_=saved.id;paletteSaveName_=unicodeText(saved.name);persistStoredPalettePreferences();status_=U"色板已保存："+unicodeText(saved.name);return true;}catch(const std::exception& e){status_=U"色板保存失败："+storedPaletteError(e);invalidate();return false;}}
+bool Editor::saveStoredPalette(bool current){try{StoredPalette p;const auto name=javascriptTrim(unicodeText(paletteInput_->text()));p.name=utf8Text(name.empty()?extractionDefaultName():std::u32string(name));const auto& state=currentDocument().palette();p.columns=state.columns;p.names.emplace();auto ids=visiblePaletteOrder(state.entries,state.order());for(int id:ids){auto e=currentDocument().paletteEntry(id);p.colors.push_back(e->color);p.names->push_back(utf8Text(e->name));}std::unordered_map<int,std::size_t> index;for(std::size_t i=0;i<ids.size();++i)index[ids[i]]=i;for(int id:normalizePaletteSlots(state.entries,state.order(),state.slots,state.columns)){auto it=index.find(id);p.slots.push_back(id!=EmptyPaletteSlot&&it!=index.end()?std::optional<std::size_t>(it->second):std::nullopt);}auto saved=paletteLibraryStore().save(std::move(p),current?activeStoredPalette_:std::string());activeStoredPalette_=saved.id;paletteSaveName_=unicodeText(saved.name);persistStoredPalettePreferences();status_=extractionFormat(extractionText(*this,"palette.saved"),unicodeText(saved.name));if(const auto at=status_.find(U"{directory}");at!=std::u32string::npos)status_.replace(at,11,paletteLibraryDirectory().u32string());return true;}catch(const std::exception& e){status_=extractionText(*this,"palette.saveFailed")+U" "+storedPaletteError(e);invalidate();return false;}}
 
-void Editor::openStoredPaletteLibrary(){if(pending_!=Pending::None)return;pending_=Pending::PaletteLibrary;menuBar_->setEnabled(false);discard_->setVisible(false);keep_->caption=U"关闭";keep_->setVisible(true);dialogClose_->setVisible(true);refreshStoredPalettes();}
+void Editor::openStoredPaletteLibrary(){if(pending_!=Pending::None)return;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));pending_=Pending::PaletteLibrary;menuBar_->setEnabled(false);discard_->setVisible(false);keep_->caption=U"关闭";keep_->setVisible(true);dialogClose_->setVisible(true);refreshStoredPalettes();}
 
 bool Editor::storedPaletteModalControl(ui::Widget* w)const{if(w==storedPaletteScroll_||w==paletteSaveNew_||w==paletteSaveCurrent_)return true;if(std::find(storedPaletteActions_.begin(),storedPaletteActions_.end(),w)!=storedPaletteActions_.end()||std::find(storedPaletteRows_.begin(),storedPaletteRows_.end(),w)!=storedPaletteRows_.end())return true;for(auto& row:storedPaletteSwatches_)if(std::find(row.begin(),row.end(),w)!=row.end())return true;return false;}
 
-void Editor::createStoredPaletteControls(){try{std::ifstream in(palettePreferencePath().parent_path()/"palette-library.txt");std::getline(in,activeStoredPalette_);std::string id;while(std::getline(in,id))if(!id.empty())hiddenStoredPalettes_.push_back(id);}catch(const std::exception& e){status_=U"色板库偏好读取失败："+storedPaletteError(e);}
+void Editor::createStoredPaletteControls(){try{std::ifstream in(palettePreferencePath().parent_path()/"palette-library.txt");std::getline(in,activeStoredPalette_);std::string id;while(std::getline(in,id))if(!id.empty())hiddenStoredPalettes_.push_back(id);}catch(const std::exception& e){status_=extractionText(*this,"palette.readFailed")+U" "+storedPaletteError(e);}
  auto scroll=new DialogBackground<PixelScrollBar>(skin_,true);configureDialogBackground(scroll);addChild(scroll);storedPaletteScroll_=scroll;scroll->changed=[this](int value){storedPaletteScrollPixels_=value;layoutModal();invalidateRect(dialogDisplayBounds());};scroll->setVisible(false);
- auto action=[this](const std::u32string& label,const std::string& icon,std::function<void()> fn){auto b=button(label,std::move(fn));b->iconSkin=&toolIcons_;b->icon=icon;b->iconWithCaption=true;b->setVisible(false);storedPaletteActions_.push_back(b);};
+ auto action=[this](const std::u32string& label,const std::string& icon,std::function<void()> fn){auto b=button(label,std::move(fn));b->iconSkin=&toolIcons_;b->icon=icon;b->iconWithCaption=true;ui_motion::markActionContent(*b,true);b->setVisible(false);storedPaletteActions_.push_back(b);};
  action(U"打开目录","folderOpen",[this]{try{std::filesystem::create_directories(paletteLibraryDirectory());auto path=paletteLibraryDirectory().wstring();if(reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)throw std::runtime_error("Cannot open palette folder");if(pending_==Pending::PaletteLibrary)resolve(false);}catch(const std::exception& e){status_=storedPaletteError(e);refresh();}});
  action(U"导入","import",[this]{importStoredPalette();});action(U"刷新","refresh",[this]{refreshStoredPalettes();});
- paletteSaveNew_=button(U"另存新建",[this]{if(saveStoredPalette(false))resolve(false);});paletteSaveCurrent_=button(U"保存当前",[this]{if(saveStoredPalette(true))resolve(false);});for(auto b:{paletteSaveNew_,paletteSaveCurrent_}){b->iconSkin=&toolIcons_;b->iconWithCaption=true;b->setVisible(false);}paletteSaveNew_->icon="plus";paletteSaveCurrent_->icon="save";
+ paletteSaveNew_=button(U"另存新建",[this]{if(saveStoredPalette(false))resolve(false);});paletteSaveCurrent_=new PreferenceTextControl<PixelButton>(font_,skin_,U"保存当前",[this]{if(saveStoredPalette(true))resolve(false);});addChild(paletteSaveCurrent_);for(auto b:{paletteSaveNew_,paletteSaveCurrent_}){b->iconSkin=&toolIcons_;b->iconWithCaption=true;ui_motion::markActionContent(*b,true);b->setVisible(false);}paletteSaveNew_->icon="plus";paletteSaveCurrent_->icon="save";
 }
 
 void Editor::layoutStoredPaletteControls(const gfx::Rect& modal){if(!storedPaletteScroll_)return;bool show=pending_==Pending::PaletteLibrary;const auto viewport=toDisplay(gfx::Rect(modal.x+6,modal.y+DialogLayout::bodyTop,std::max(40,modal.w-20),std::max(20,modal.h-85)));int total=0;std::vector<int> heights;for(auto& row:storedPalettePreviews_){int size=row.size()>128?5:row.size()>64?7:row.size()>32?9:12;int columns=std::max(1,viewport.w/uiScale/(size+1));int height=18+(int(row.size())+columns-1)/columns*(size+1)+5;heights.push_back(height);total+=height*uiScale;}storedPaletteScrollPixels_=std::clamp(storedPaletteScrollPixels_,0,std::max(0,total-viewport.h));storedPaletteScroll_->setVisible(show);storedPaletteScroll_->setDockBounds(gfx::Rect(viewport.x2()+uiScale,viewport.y,7*uiScale,viewport.h));storedPaletteScroll_->configure(total,viewport.h,storedPaletteScrollPixels_);storedPaletteScroll_->wheelStep=48*uiScale;int y=viewport.y-storedPaletteScrollPixels_;
@@ -610,7 +617,7 @@ void Editor::layoutStoredPaletteControls(const gfx::Rect& modal){if(!storedPalet
  const auto end=show?std::min(preview.size(),std::size_t(std::max(0,viewport.y2()-top)+step-1)/step*columns):first;
  const auto count=end-first;while(cells.size()>count){delete cells.back();cells.pop_back();}while(cells.size()<count){auto b=button(U"",[this,i]{applyStoredPalette(storedPalettes_[i]);});b->paletteCell=true;b->recentColorSwatch=true;b->context=row->context;cells.push_back(b);}
  for(std::size_t j=0;j<cells.size();++j){const auto logical=first+j;auto b=cells[j];b->swatch=preview[logical];b->setBounds(gfx::Rect(viewport.x+int(logical%columns)*step,top+int(logical/columns)*step,size*uiScale,size*uiScale));b->paletteViewport=[viewport]{return viewport;};b->setVisible(show&&viewport.intersects(b->bounds()));}y+=heights[i]*uiScale;}
- for(std::size_t i=0;i<storedPaletteActions_.size();++i){auto b=storedPaletteActions_[i];b->setVisible(show);b->setBounds(toDisplay(gfx::Rect(modal.x+6+int(i)*84,modal.y2()-52,82,textControlHeight)));}
- bool save=pending_==Pending::PaletteSave;paletteSaveNew_->setVisible(save);const bool hasColors=save&&!paletteSaveColors().empty();paletteSaveNew_->setEnabled(hasColors);auto current=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[this](auto& p){return p.id==activeStoredPalette_;});bool writable=current!=storedPalettes_.end()&&!current->builtIn;paletteSaveCurrent_->setVisible(save&&writable);paletteSaveCurrent_->setEnabled(hasColors);if(save){const int y=modalActionY(modal);discard_->setBounds(toDisplay(gfx::Rect(modal.x+6,y,70,textControlHeight)));paletteSaveNew_->setBounds(toDisplay(gfx::Rect(modal.x+78,y,78,textControlHeight)));paletteSaveCurrent_->setBounds(toDisplay(gfx::Rect(modal.x+158,y,78,textControlHeight)));keep_->setBounds(toDisplay(gfx::Rect(modal.x2()-60,y,54,textControlHeight)));}
+ const char* actionKeys[]{"palette.openUserFolder","palette.import","palette.refresh"};int actionX=modal.x+6;for(std::size_t i=0;i<storedPaletteActions_.size();++i){auto b=storedPaletteActions_[i];b->setVisible(show);if(show)b->caption=extractionText(*this,actionKeys[i]);const int width=std::max(65,font_.measure(b->caption)+32);b->setBounds(toDisplay(gfx::Rect(actionX,modal.y2()-52,width,textControlHeight)));actionX+=width+2;}if(show){keep_->caption=extractionText(*this,"common.close");const int width=std::max(65,font_.measure(keep_->caption)+16);keep_->setBounds(toDisplay({modal.x2()-6-width,modalActionY(modal),width,textControlHeight}));}
+ bool save=pending_==Pending::PaletteSave;paletteSaveNew_->setVisible(save);const bool hasColors=save&&!paletteSaveColors().empty();paletteSaveNew_->setEnabled(hasColors);auto current=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[this](auto& p){return p.id==activeStoredPalette_;});bool writable=current!=storedPalettes_.end()&&!current->builtIn;paletteSaveCurrent_->setVisible(save&&writable);paletteSaveCurrent_->setEnabled(hasColors);if(save){discard_->caption=extractionText(*this,"palette.savePng");paletteSaveNew_->caption=extractionText(*this,"palette.saveAsNew");paletteSaveCurrent_->caption=extractionFormat(extractionText(*this,"palette.saveToCurrent"),writable?unicodeText(current->name):U"");keep_->caption=extractionText(*this,"common.close");int x=modal.x+6,y=modal.y+145,rowHeight=20;for(auto button:{discard_,paletteSaveNew_,paletteSaveCurrent_,keep_}){if(!button->isVisible())continue;int w=std::min(modal.w-12,font_.measure(button->caption)+(button->iconWithCaption?32:16));if(x>modal.x+6&&x+w>modal.x2()-6){x=modal.x+6;y+=rowHeight+4;rowHeight=20;}const int height=button==paletteSaveCurrent_?std::max(20,int(preferenceLines(font_,button->caption,w-28).size())*11+8):20;button->setBounds(toDisplay({x,y,w,height}));rowHeight=std::max(rowHeight,height);x+=w+2;}}
 }
 }

@@ -24,7 +24,7 @@ struct Settings {bool enabled=false,recordUndoSteps=false;Quality quality=Qualit
 inline void normalize(Settings& s){s.fps=std::clamp(s.fps,1,60);s.speed=std::clamp(s.speed,1,64);}
 inline int maximumDimension(Quality q){return q==Quality::Low?640:q==Quality::High?2400:1280;}
 struct Dimensions {int width=0,height=0;};
-inline Dimensions imageOutputDimensions(const std::vector<Frame>& snapshots,int scalePercent){const Frame* largest=nullptr;for(const auto& f:snapshots)if(!largest||std::max(f.width,f.height)>std::max(largest->width,largest->height))largest=&f;if(!largest)return {};const double ratio=std::clamp(scalePercent,1,6400)/100.;return {std::max(1,int(std::floor(largest->width*ratio+.5))),std::max(1,int(std::floor(largest->height*ratio+.5)))};}
+inline Dimensions imageOutputDimensions(const std::vector<Frame>& snapshots,double scalePercent){const Frame* largest=nullptr;for(const auto& f:snapshots)if(!largest||std::max(f.width,f.height)>std::max(largest->width,largest->height))largest=&f;if(!largest)return {};const double ratio=std::clamp(scalePercent,1.,6400.)/100.;return {std::max(1,int(std::floor(largest->width*ratio+.5))),std::max(1,int(std::floor(largest->height*ratio+.5)))};}
 
 inline Dimensions captureDimensions(int w,int h,Quality q){if(w<1||h<1)throw std::invalid_argument("Invalid recording canvas");const double ratio=std::min(1.,double(maximumDimension(q))/std::max(w,h));return {std::max(1,int(std::floor(w*ratio+.5))),std::max(1,int(std::floor(h*ratio+.5)))};}
 inline constexpr std::size_t byteBudget=256ULL*1024*1024,fullFrameLimit=100000,smartTarget=180,smartCompactTarget=120,smartRecent=60;

@@ -20,12 +20,12 @@ namespace {
 // Do not cache live target pointers across the pixel activation boundary.
 template<class Edit> void validateSurfaceReplay(const timeline::Timeline& timeline,const Edit& e,bool forward){
  std::unordered_map<const timeline::Surface*,std::pair<int,int>> proposedOffsets;proposedOffsets.reserve(e.contentHistory.ownerOffsets.size());
- for(const auto& c:e.contentHistory.ownerOffsets){const auto r=history_targets::requireSurfaceOwner(timeline,c.ownerId,true,"Invalid offset history owner");proposedOffsets[r.surface]={forward?c.afterX:c.beforeX,forward?c.afterY:c.beforeY};}
+ for(const auto& c:e.contentHistory.ownerOffsets){if(e.snapshotHistory.beforeDimensions&&!timeline.findCelById(c.ownerId))continue;const auto r=history_targets::requireSurfaceOwner(timeline,c.ownerId,true,"Invalid offset history owner");proposedOffsets[r.surface]={forward?c.afterX:c.beforeX,forward?c.afterY:c.beforeY};}
  if(!e.contentHistory.surfaceChanges.empty()){
   // Observe final proposed offsets in the canonical budget calculation,
   // without publishing intermediate geometry. Repeated owners stay linear.
   std::size_t used=adjustmentStorageBudget(timeline,1,[&](const timeline::Surface& surface){const auto found=proposedOffsets.find(&surface);return found==proposedOffsets.end()?std::pair<int,int>{surface.offsetX,surface.offsetY}:found->second;});
-  for(const auto& change:e.contentHistory.surfaceChanges){history_targets::requireSurfaceOwner(timeline,change.ownerId,true,"Invalid convolution history owner");const auto& desired=forward?change.after:change.before;raster::validate(desired);const auto bytes=convolutionSurfaceBytes(desired);if(bytes>adjustmentByteLimit-used)throw std::length_error("Convolution history restore exceeds pixel budget");used+=bytes;}
+  for(const auto& change:e.contentHistory.surfaceChanges){if(e.snapshotHistory.beforeDimensions&&!timeline.findCelById(change.ownerId))continue;history_targets::requireSurfaceOwner(timeline,change.ownerId,true,"Invalid convolution history owner");const auto& desired=forward?change.after:change.before;raster::validate(desired);const auto bytes=convolutionSurfaceBytes(desired);if(bytes>adjustmentByteLimit-used)throw std::length_error("Convolution history restore exceeds pixel budget");used+=bytes;}
  }
 }
 }
@@ -90,6 +90,11 @@ void Document::prepareHistoryLeafMetadata(const Edit& edit,bool forward,HistoryR
  // Stage only the content metadata used by these existing replay methods.
  // Masks, tilesets, groups and other document resources keep their live owner.
  draft.state_.layers=timeline_.state_.layers;draft.state_.frames=timeline_.state_.frames;draft.state_.groups=timeline_.state_.groups;draft.state_.loopSections=timeline_.state_.loopSections;
+ // Name-only resource draft: never duplicate the tile pixel storage.
+ if(layers.beforeName||layers.afterName){
+  const auto layer=std::find_if(timeline_.state_.layers.begin(),timeline_.state_.layers.end(),[&](const auto& value){return value.id==layers.targetLayerId;});
+  if(layer!=timeline_.state_.layers.end()&&layer->kind=="tilemap")for(const auto& resource:timeline_.state_.tilesets)if(resource.id==layer->tilemapTilesetId){draft.state_.tilesets.emplace_back();draft.state_.tilesets.back().id=resource.id;draft.state_.tilesets.back().name=resource.name;break;}
+ }
  draft.state_.canvasWidth=timeline_.state_.canvasWidth;draft.state_.canvasHeight=timeline_.state_.canvasHeight;
  draft.state_.cels.reserve(timeline_.state_.cels.size());
  for(const auto& source:timeline_.state_.cels){
@@ -100,6 +105,9 @@ void Document::prepareHistoryLeafMetadata(const Edit& edit,bool forward,HistoryR
  // Copy existing indices without an extra synchronization pass. The legacy
  // methods below rebuild at exactly their original layer/frame/cel barriers.
  draft.layers_=timeline_.layers_;draft.frames_=timeline_.frames_;draft.cels_=timeline_.cels_;draft.slots_=timeline_.slots_;draft.resolved_=timeline_.resolved_;draft.linkedDirtyOwner_=timeline_.linkedDirtyOwner_;
+ // Metadata-only replay retains raster thumbnail ownership. Structural and
+ // surface replay below still invalidate stamps at their existing barriers.
+ draft.thumbnailStorage_=timeline_.thumbnailStorage_;
  if(prepared.pixels){const auto target=timeline_.resolveSurface(content.targetCelId);draft.linkedDirtyOwner_=target.source->id;}
  auto exchange=[&]()noexcept{
   std::swap(timeline_,draft);activeLayerId_.swap(prepared.layer);activeFrameId_.swap(prepared.frame);selectedFrames_.swap(prepared.frames);displayedLayerGeometry_.swap(prepared.geometry);std::swap(change_,prepared.damage);
@@ -122,7 +130,11 @@ void Document::exchangeHistoryLeaf(HistoryReplayPlan& plan)noexcept{
   if(leaf.metadata){auto& draft=*leaf.metadata;std::swap(timeline_,draft);
    // The draft deliberately excludes these resource domains. Keep their
    // current owner on both forward publication and inverse compensation.
-   timeline_.state_.masks.swap(draft.state_.masks);timeline_.state_.tilesets.swap(draft.state_.tilesets);timeline_.state_.groups.swap(draft.state_.groups);
+   timeline_.state_.masks.swap(draft.state_.masks);
+   // timeline now holds the small name draft; draft holds the live resources.
+   // Exchange names first, then return the original pixel/resource owners.
+   for(auto& name:timeline_.state_.tilesets)for(auto& resource:draft.state_.tilesets)if(name.id==resource.id){name.name.swap(resource.name);break;}
+   timeline_.state_.tilesets.swap(draft.state_.tilesets);timeline_.state_.groups.swap(draft.state_.groups);
    activeLayerId_.swap(leaf.layer);activeFrameId_.swap(leaf.frame);selectedFrames_.swap(leaf.frames);displayedLayerGeometry_.swap(leaf.geometry);
   }
   std::swap(change_,leaf.damage);
@@ -138,7 +150,7 @@ void Document::exchangeHistoryLeaf(HistoryReplayPlan& plan)noexcept{
  leaf.published=true;leaf.applied=!leaf.applied;plan.contentApplied=leaf.applied;
 }
 
-void Document::applyCelEdit(const Edit& e,bool redo){const auto& values=redo?e.contentHistory.afterCels:e.contentHistory.beforeCels;if(values.empty())return;history_targets::validateCurrentCelTargets(timeline_,values);for(const auto& value:values){auto it=std::find_if(timeline_.state_.cels.begin(),timeline_.state_.cels.end(),[&](const auto& c){return c.id==value.id;});if(it==timeline_.state_.cels.end())throw std::logic_error("Missing history cel");*it=value;}timeline_.buildIndex();if(e.frameHistory.beforeFrames.empty() && !e.beforeFrame.empty())activeFrameId_=redo?e.afterFrame:e.beforeFrame;change_={0,0,width_,height_};}
+void Document::applyCelEdit(const Edit& e,bool redo){const auto& values=redo?e.contentHistory.afterCels:e.contentHistory.beforeCels;if(values.empty())return;history_targets::validateCurrentCelTargets(timeline_,values,bool(e.snapshotHistory.beforeDimensions));for(const auto& value:values){auto it=std::find_if(timeline_.state_.cels.begin(),timeline_.state_.cels.end(),[&](const auto& c){return c.id==value.id;});if(it==timeline_.state_.cels.end()){if(e.snapshotHistory.beforeDimensions)continue;throw std::logic_error("Missing history cel");}*it=value;}timeline_.buildIndex();if(e.frameHistory.beforeFrames.empty() && !e.beforeFrame.empty())activeFrameId_=redo?e.afterFrame:e.beforeFrame;change_={0,0,width_,height_};}
 std::unique_ptr<Document::SurfaceReplay> Document::prepareSurfaceEdit(const Edit& e,bool forward)const{
  validateSurfaceReplay(timeline_,e,forward);
  if(e.contentHistory.textChanges.empty()&&e.contentHistory.ownerOffsets.empty()&&e.contentHistory.surfaceChanges.empty())return {};
@@ -146,8 +158,8 @@ std::unique_ptr<Document::SurfaceReplay> Document::prepareSurfaceEdit(const Edit
  prepared->text.reserve(e.contentHistory.textChanges.size());prepared->offsets.reserve(e.contentHistory.ownerOffsets.size());
  prepared->replacements.reserve(e.contentHistory.surfaceChanges.size());
  for(const auto& value:e.contentHistory.textChanges)if(timeline_.cels_.count(value.id))prepared->text.push_back({value.id,forward?value.after:value.before});
- for(const auto& value:e.contentHistory.ownerOffsets)prepared->offsets.push_back({value.ownerId,forward?value.afterX:value.beforeX,forward?value.afterY:value.beforeY});
- for(const auto& value:e.contentHistory.surfaceChanges)prepared->replacements.push_back({value.ownerId,forward?value.after:value.before});
+ for(const auto& value:e.contentHistory.ownerOffsets)if(timeline_.findCelById(value.ownerId))prepared->offsets.push_back({value.ownerId,forward?value.afterX:value.beforeX,forward?value.afterY:value.beforeY});
+ for(const auto& value:e.contentHistory.surfaceChanges)if(timeline_.findCelById(value.ownerId))prepared->replacements.push_back({value.ownerId,forward?value.after:value.before});
  if(!prepared->replacements.empty()){prepared->active=forward?e.afterActive:e.beforeActive;prepared->frame=forward?e.afterFrame:e.beforeFrame;}
  return prepared;
 }

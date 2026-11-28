@@ -1,10 +1,12 @@
 #include "image_save.h"
+#include "image_file_signature.h"
 #include "aseprite_save_policy.h"
 #include "aseprite_io.h"
 #include "psd_export.h"
 #include "image_export.h"
 #include "image_export_prepare.h"
 #include "gif_export.h"
+#include "raster_color_context.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkPixmap.h"
@@ -13,7 +15,7 @@
 #include <set>
 namespace moon {
 SaveImageFormat saveImageFormat(const std::filesystem::path& path){
- auto ext=path.extension().wstring();for(auto& c:ext)c=std::towlower(c);
+ auto ext=imageFileExtension(path);
  if(ext==L".png")return SaveImageFormat::Png;
  if(ext==L".jpg"||ext==L".jpeg")return SaveImageFormat::Jpeg;
  if(ext==L".webp")return SaveImageFormat::Webp;
@@ -41,8 +43,8 @@ std::u32string saveImageLabel(SaveImageFormat f){switch(f){case SaveImageFormat:
 std::filesystem::path normalizedImageSavePath(std::filesystem::path path,SaveImageFormat f){
  if(saveImageFormat(path)==f&&f!=SaveImageFormat::Native)return path;
  if((f==SaveImageFormat::Ase||f==SaveImageFormat::Aseprite)&&isAsepriteSavePath(path))return path;
- auto ext=path.extension().wstring();for(auto& c:ext)c=std::towlower(c);
- if(ext==L".moonsprite"||saveImageFormat(path)!=SaveImageFormat::Native)path.replace_extension(saveImageExtension(f));
+ auto ext=imageFileExtension(path);
+ if(ext==L".moonsprite"||saveImageFormat(path)!=SaveImageFormat::Native)path=replaceImageFileExtension(path,saveImageExtension(f));
  else path+=saveImageExtension(f);return path;
 }
 std::vector<std::string> imageSaveIssues(const Document& d,SaveImageFormat format){
@@ -60,11 +62,12 @@ std::vector<std::string> imageSaveIssues(const Document& d,SaveImageFormat forma
  if(!d.projectBrushes().empty()||!s.tilesets.empty()||!d.slices().empty())add("resources");
  if(!d.timelapseSettings().snapshots.empty())add("timelapse");
  if(format!=SaveImageFormat::Jpeg&&format!=SaveImageFormat::Gif)return issues;
+ const RasterColorContext palette(d.palette().entries,d.palette().order(),d.colorMode(),d.pixelFormat());
  std::set<Pixel> colors;
  for(const auto& cel:s.cels){
   if(!cel.surface)continue;const auto& surface=*cel.surface;
   if(format==SaveImageFormat::Jpeg&&(surface.offsetX>0||surface.offsetY>0||std::int64_t(surface.offsetX)+surface.width<d.width()||std::int64_t(surface.offsetY)+surface.height<d.height()))add("transparency");
-  for(auto pixel:surface.pixels){const auto alpha=pixel>>24;
+  for(auto packed:surface.pixels){const auto pixel=palette.rgba(surface.format,packed);const auto alpha=pixel>>24;
    if(format==SaveImageFormat::Jpeg&&alpha<255){add("transparency");return issues;}
    if(format==SaveImageFormat::Gif){if(alpha>0&&alpha<255){add("gifColors");return issues;}if(alpha)colors.insert(pixel&0xffffff);if(colors.size()>255){add("gifColors");return issues;}}
   }
@@ -72,8 +75,8 @@ std::vector<std::string> imageSaveIssues(const Document& d,SaveImageFormat forma
  if(std::any_of(s.layers.begin(),s.layers.end(),[](const auto& l){return l.opacity<1;})||std::any_of(s.cels.begin(),s.cels.end(),[](const auto& c){return c.opacity.value_or(1)<1;}))add(format==SaveImageFormat::Gif?"gifColors":"transparency");
  return issues;
 }
-std::vector<std::uint8_t> encodeSaveImage(const Document& d,SaveImageFormat format,int scalePercent){
- StaticImageExportOptions options;options.automatic=true;options.scalePercent=scalePercent;
+std::vector<std::uint8_t> encodeSaveImage(const Document& d,SaveImageFormat format,int scalePercent,bool pngRgba){
+ StaticImageExportOptions options;options.automatic=!pngRgba;options.scalePercent=scalePercent;
  switch(format){
  case SaveImageFormat::Png:return encodeStaticImagePng(d,options).png;
  case SaveImageFormat::Jpeg:return encodeStaticImageJpeg(d,options).bytes;

@@ -1,5 +1,10 @@
 #include "pattern_brush_import.h"
+#include "image_orientation.h"
+#include "png_storage_decode.h"
+#include "browser_raster_pixels.h"
 #include "pattern_webp_import.h"
+#include "image_decode.h"
+#include "image_file_signature.h"
 #include <windows.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -15,9 +20,17 @@ std::vector<std::uint8_t> encodePatternBrushPng(const PatternBrush& brush){
  Microsoft::WRL::ComPtr<IStream> stream;requireImport(CreateStreamOnHGlobal(nullptr,TRUE,&stream),"Cannot create brush PNG stream");Microsoft::WRL::ComPtr<IWICBitmapEncoder> encoder;requireImport(factory->CreateEncoder(GUID_ContainerFormatPng,nullptr,&encoder),"Cannot create brush PNG encoder");requireImport(encoder->Initialize(stream.Get(),WICBitmapEncoderNoCache),"Cannot initialize brush PNG encoder");Microsoft::WRL::ComPtr<IWICBitmapFrameEncode> frame;Microsoft::WRL::ComPtr<IPropertyBag2> properties;requireImport(encoder->CreateNewFrame(&frame,&properties),"Cannot create brush PNG frame");requireImport(frame->Initialize(properties.Get()),"Cannot initialize brush PNG frame");requireImport(frame->SetSize(brush.width,brush.height),"Cannot set brush PNG dimensions");GUID format=GUID_WICPixelFormat32bppBGRA;requireImport(frame->SetPixelFormat(&format),"Cannot set brush PNG RGBA format");if(!IsEqualGUID(format,GUID_WICPixelFormat32bppBGRA))throw std::runtime_error("Brush PNG encoder cannot preserve RGBA");auto bgra=brush.colors;for(auto& pixel:bgra)pixel=(pixel&0xff00ff00)|((pixel&255)<<16)|((pixel>>16)&255);requireImport(frame->WritePixels(brush.height,brush.width*4,UINT(brush.colors.size()*4),(BYTE*)bgra.data()),"Cannot encode brush PNG pixels");requireImport(frame->Commit(),"Cannot commit brush PNG frame");requireImport(encoder->Commit(),"Cannot commit brush PNG");STATSTG stat{};requireImport(stream->Stat(&stat,STATFLAG_NONAME),"Cannot inspect brush PNG stream");if(stat.cbSize.QuadPart>1024*1024)throw std::runtime_error("Brush PNG output too large");LARGE_INTEGER zero{};requireImport(stream->Seek(zero,STREAM_SEEK_SET,nullptr),"Cannot read brush PNG stream");std::vector<std::uint8_t> bytes(std::size_t(stat.cbSize.QuadPart));ULONG read=0;requireImport(stream->Read(bytes.data(),ULONG(bytes.size()),&read),"Cannot read encoded brush PNG");if(read!=bytes.size())throw std::runtime_error("Incomplete brush PNG output");return bytes;
 }
 ImportedPatternBrush importPatternBrush(const std::filesystem::path& path){
- auto extension=path.extension().wstring();std::transform(extension.begin(),extension.end(),extension.begin(),[](wchar_t c){return std::towlower(c);});
+ const auto extension=imageFileExtension(path);
  if(extension!=L".png"&&extension!=L".jpg"&&extension!=L".jpeg"&&extension!=L".bmp"&&extension!=L".gif"&&extension!=L".webp")throw std::runtime_error("Unsupported image brush format");
- if(extension==L".webp"){auto brush=decodeWebpPatternBrush(path);auto name=path.stem().u32string();auto whitespace=[](char32_t c){return c==32||c==9||c==10||c==13;};while(!name.empty()&&whitespace(name.back()))name.pop_back();name.erase(name.begin(),std::find_if_not(name.begin(),name.end(),whitespace));if(name.empty())name=U"笔刷";return {"import:"+utf8Path(path.wstring()),std::move(name),std::move(brush)};}
+ // brush-library-service decodes the entire GIF document before creating its
+ // first-frame brush. Reuse that production decoder, including later-frame
+ // validation, instead of accepting a readable first patch of a broken file.
+ if(extension==L".gif"||(extension==L".png"&&hasGifFileSignature(path))){
+  std::ifstream input(path,std::ios::binary);std::uint8_t header[10]{};if(input.read(reinterpret_cast<char*>(header),10)&&hasGifSignature(header,10)){const unsigned width=header[6]|(unsigned(header[7])<<8),height=header[8]|(unsigned(header[9])<<8);if(width>64||height>64)throw std::runtime_error("Image brushes must be 1..64 pixels");}
+  auto document=openGifAnimation(path);const auto& pixels=document.pixels();std::vector<std::uint8_t> rgba(pixels.size()*4);std::memcpy(rgba.data(),pixels.data(),rgba.size());return {"import:"+utf8Path(path.wstring()),importedBrushName(path),createPatternBrushFromRgba(document.width(),document.height(),rgba)};
+ }
+ if(extension==L".webp"){auto brush=decodeWebpPatternBrush(path);auto name=importedBrushName(path);return {"import:"+utf8Path(path.wstring()),std::move(name),std::move(brush)};}
+ if(extension==L".png"){std::vector<std::uint32_t> pixels;int w=0,h=0;if(readPngStorageRgba(path,pixels,w,h,64)){std::vector<std::uint8_t> rgba(pixels.size()*4);std::memcpy(rgba.data(),pixels.data(),rgba.size());auto name=importedBrushName(path);return {"import:"+utf8Path(path.wstring()),std::move(name),createPatternBrushFromRgba(w,h,rgba)};}}
  ComScope com;Microsoft::WRL::ComPtr<IWICImagingFactory> factory;requireImport(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)),"Cannot create image brush decoder");
  Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;requireImport(factory->CreateDecoderFromFilename(path.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&decoder),"Cannot read image brush file");
  GUID format{};requireImport(decoder->GetContainerFormat(&format),"Cannot inspect image brush format");if(!IsEqualGUID(format,GUID_ContainerFormatPng)&&!IsEqualGUID(format,GUID_ContainerFormatJpeg)&&!IsEqualGUID(format,GUID_ContainerFormatBmp)&&!IsEqualGUID(format,GUID_ContainerFormatGif))throw std::runtime_error("Unsupported image brush container");
@@ -31,7 +44,9 @@ ImportedPatternBrush importPatternBrush(const std::filesystem::path& path){
  }
  std::vector<std::uint8_t> rgba(std::size_t(width)*height*4);requireImport(converter->CopyPixels(nullptr,width*4,UINT(rgba.size()),rgba.data()),"Cannot read image brush pixels");
  if(IsEqualGUID(format,GUID_ContainerFormatGif)){std::vector<std::uint8_t> canvas(std::size_t(canvasWidth)*canvasHeight*4,0);for(UINT y=0;y<height&&top+y<canvasHeight;++y)for(UINT x=0;x<width&&left+x<canvasWidth;++x){auto source=(std::size_t(y)*width+x)*4;if(!rgba[source+3])continue;auto destination=(std::size_t(top+y)*canvasWidth+left+x)*4;std::copy_n(rgba.begin()+source,4,canvas.begin()+destination);}rgba=std::move(canvas);width=canvasWidth;height=canvasHeight;}
- auto name=path.stem().u32string();auto space=[](char32_t c){return c==' '||c=='\t'||c=='\r'||c=='\n';};while(!name.empty()&&space(name.back()))name.pop_back();auto first=std::find_if_not(name.begin(),name.end(),space);name.erase(name.begin(),first);if(name.empty())name=U"笔刷";
+ if(IsEqualGUID(format,GUID_ContainerFormatJpeg)){int w=int(width),h=int(height);orientImageRgba(rgba,w,h,wicImageOrientation(frame.Get()));width=UINT(w);height=UINT(h);}
+ if(extension!=L".png")browserRasterCanvasRgba(rgba,int(width),int(height));
+ auto name=importedBrushName(path);
  return {"import:"+utf8Path(path.wstring()),std::move(name),createPatternBrushFromRgba(int(width),int(height),rgba)};
 }
 }

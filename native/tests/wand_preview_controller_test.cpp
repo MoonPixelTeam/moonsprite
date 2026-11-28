@@ -34,8 +34,8 @@ int main(){try{
   check(controller.poll(true,sample).kind==Controller::Update::None&&executor.jobs.size()==1,"Stale result published or latest not scheduled");
   executor.step();const auto result=controller.poll(true,sample);check(result.kind==Controller::Update::Commit&&result.selection&&result.selection->x==3,"Latest sample not committed");
   check(!controller.release()&&controller.poll(true,sample).kind==Controller::Update::None,"Commit repeated");}
- {ManualExecutor executor;Controller controller(executor.executor());begin(controller);controller.request({7,0});controller.poll(true,sample);executor.step();
-  auto result=controller.poll(true,sample);check(result.kind==Controller::Update::Preview&&result.selection->x==7,"Ready preview missing");check(controller.release()&&!controller.release(),"Ready release was not exactly once");}
+ {ManualExecutor executor;Controller controller(executor.executor());begin(controller);const auto revision=controller.previewRevision();controller.request({7,0});controller.poll(true,sample);check(controller.previewRevision()==revision,"Pending request invalidated published bitmap");executor.step();
+  auto result=controller.poll(true,sample);check(result.kind==Controller::Update::Preview&&result.selection->x==7&&controller.previewRevision()==revision+1,"Ready preview missing or bitmap revision unchanged");check(controller.release()&&!controller.release(),"Ready release was not exactly once");}
  {ManualExecutor executor;Controller controller(executor.executor());begin(controller);controller.request({0,0});
   controller.poll(true,[](auto){return []{return std::optional<SelectionMask>{};};});executor.step();controller.release();
   const auto result=controller.poll(true,sample);check(result.kind==Controller::Update::Commit&&!result.selection,"Empty selection confused with missing completion");}

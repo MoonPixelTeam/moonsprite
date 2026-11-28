@@ -4,6 +4,8 @@
 
 本页细化 FS-002、FS-003、FS-004、FS-005、FS-006、FS-008，不新增或重编号上层需求。表内编号是稳定子项，验收分别归入对应 AC-FS 编号。旧版源码基线仍为 `a5b174a3c0ac8bffaeee035f8af21dfd8c94dd4d`，版本声明为 1.0.0-beta9；使用搬迁后的 legacy 源码执行自动测试，没有启动桌面应用，没有原生版二进制。
 
+> 2026-11-25 范围校正：本页保留2026-10-12旧版行为和运行记录；2026-11-16用户已取消持久化本地编辑历史，其参数及FS-006/H01仅作历史证据，不再作为原生验收条件。自动恢复、备份回溯、普通Undo/Redo及用户已有历史文件仍保留，见[明确移除决定](../feature-removal-20261116.md)。
+
 ## 已核对的参数与对象
 
 | 参数／对象 | 当前语义 | 证据与边界 |
@@ -14,7 +16,7 @@
 | 沿用原格式 | 默认开启；关闭后，普通保存非原生来源需要先确认保存为工程；已有 moonsprite 正常写回 | [默认设置](../../../legacy/src/renderer/src/core/file-preferences.ts)、document-save-format 测试 |
 | 自动恢复 | 默认开启，每 5 分钟；周期允许 0.5–60 分钟；非法或空值回默认，有限数值夹到范围 | [设置解析](../../../legacy/src/renderer/src/core/file-preferences.ts)、[定时入口](../../../legacy/src/renderer/src/components/app/useAppDocumentIO.ts)。前台切换不等于一次自动恢复触发 |
 | 恢复保留 | 默认 7 天；1–365 天，设置端取整并夹到范围，非法值回默认 | 同上；[平台保留清理](../../../legacy/src-tauri/src/platform_recovery.rs)在列举时删除超龄记录，恰好等于期限仍保留 |
-| 本地历史 | 默认关闭，默认步数 50；属于可选的跨重开历史能力 | [设置](../../../legacy/src/renderer/src/core/file-preferences.ts)、[历史服务](../../../legacy/src/renderer/src/store/local-history-service.ts)。步数范围、额度与 UI 操作另核对 |
+| 本地历史（已取消迁移，仅旧版证据） | 旧版默认关闭，默认步数 50；用户于2026-11-16取消此跨重开历史能力 | [设置](../../../legacy/src/renderer/src/core/file-preferences.ts)、[历史服务](../../../legacy/src/renderer/src/store/local-history-service.ts)。不再继续迁移其步数、额度、设置或会话入口；已有测试／数据保留 |
 | 缩时展开限制 | 对 deflate 内嵌录像条目的累计展开量检查 512 MiB 限制，超限抛错 | [storedTimelapseEntryViews](../../../legacy/src/renderer/src/core/project-format-zip.ts)。不是整个工程的统一文件大小上限 |
 
 ## 保存事务与失败边界
@@ -67,10 +69,10 @@ FS-004/F01：提示必须描述当前编码器实际不能保留的内容，提�
 | FS-006/R03 | 明确删除与在途自动恢复串行，删除之后不允许旧队列复活该记录；删除失败不能从 UI 假装移除 | 队列与错误传播测试通过，但平台实际吞删除错误，见 GAP-014。此条新版要求不能标成旧版完整实现 |
 | FS-006/R04 | 完整保存当前代后可清理对应恢复；新编辑未落盘则继续保留；仅打开／恢复不删除。保留期限到期清理是另一独立删除条件 | 内容并发保存测试已通过；期限边界源码已核对，Rust 清理测试未运行。不再使用“仅显式删除或保存才清理”的绝对表述 |
 | FS-006/R05 | 恢复工程与描述成对可发现；任一阶段中断不得使仅存的有效作品不可访问，删除必须反馈非“文件已不存在”的错误 | 旧版两文件分别原子写出，没有跨文件原子提交；需定义孤儿扫描／提交恢复策略，见 GAP-015。本批未注入真实进程中断 |
-| FS-006/H01 | 开启本地历史后，可在重开时恢复历史位置和 Undo/Redo；磁盘工程较新或历史加载期间已有新编辑时，不用旧历史覆盖它 | local-history-service 的并发、过代、加载期间修改及重开历史测试通过；格式和步数额度需独立冻结 |
+| FS-006/H01（已取消） | 旧版开启本地历史后的重开历史及过期拒绝行为，仅保留历史编号与证据 | 2026-11-16用户明确取消，停止会话服务接入及相关验收；已有旧版测试记录不删除，不把此条计为未完成原生功能 |
 | FS-006/H02 | 选择工程备份回溯为一次可撤销编辑，保留当前工程保存身份；Undo 回原作品，Redo 回备份作品；选择备份不是立即写磁盘 | 1×1 红／蓝样本、保存路径与 Undo/Redo 已通过。备份列表、清理政策和真实磁盘副本待平台验收 |
 
-证据：[恢复服务](../../../legacy/src/renderer/src/store/recovery-service.ts)、[恢复命令](../../../legacy/src/renderer/src/store/workspace-commands-recovery.ts)、[恢复平台](../../../legacy/src-tauri/src/platform_recovery.rs)、[本地历史](../../../legacy/src/renderer/src/store/local-history-service.ts)、[备份回溯测试](../../../legacy/src/renderer/src/store/workspace-project-rollback.test.ts)。默认历史关闭不表示可以删除该用户能力。
+证据：[恢复服务](../../../legacy/src/renderer/src/store/recovery-service.ts)、[恢复命令](../../../legacy/src/renderer/src/store/workspace-commands-recovery.ts)、[恢复平台](../../../legacy/src-tauri/src/platform_recovery.rs)、[本地历史](../../../legacy/src/renderer/src/store/local-history-service.ts)、[备份回溯测试](../../../legacy/src/renderer/src/store/workspace-project-rollback.test.ts)。最初提取时默认关闭不等于取消；此后用户2026-11-16已明确取消，当前不再要求承接该持久化服务。取消不授权删除历史文件或普通撤销栈。
 
 ## 本批自动验证记录
 

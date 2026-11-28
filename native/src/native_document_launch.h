@@ -40,7 +40,7 @@ inline std::wstring applicationKey(){
 // Necessary Win32 replacement for Tauri's single-instance plugin and file event.
 // WM_COPYDATA only queues owned strings. Document work runs later on the UI loop.
 class Instance final {
- struct Request{std::vector<std::string> paths;bool activated=false;};
+ struct Request{std::vector<std::string> paths;bool activated=false,startup=false;};
  HANDLE mutex_=nullptr,ready_=nullptr;HWND receiver_=nullptr;bool primary_=false,processing_=false;std::wstring name_;std::deque<Request> requests_;
  static constexpr ULONG_PTR signature=0x4d53464c;static constexpr std::size_t maximumBytes=1024*1024;
  static LRESULT CALLBACK procedure(HWND window,UINT message,WPARAM wparam,LPARAM lparam){
@@ -64,7 +64,7 @@ public:
  }
  ~Instance(){release();}Instance(const Instance&)=delete;Instance& operator=(const Instance&)=delete;
  bool primary()const{return primary_;}HWND handle()const{return receiver_;}
- void enqueue(std::vector<std::string> paths){if(!paths.empty())requests_.push_back({std::move(paths),false});}
+ void enqueue(std::vector<std::string> paths){if(!paths.empty())requests_.push_back({std::move(paths),false,true});}
  void forward(const std::vector<std::string>& paths){
   if(primary_)throw std::logic_error("Cannot forward to own instance");if(WaitForSingleObject(ready_,5000)!=WAIT_OBJECT_0)throw std::runtime_error("MoonSprite is still starting; files were not delivered");
   const HWND target=FindWindowExW(HWND_MESSAGE,nullptr,name_.c_str(),nullptr);if(!target)throw std::runtime_error("Cannot find the existing MoonSprite window");
@@ -75,9 +75,9 @@ public:
   if(!SendMessageTimeoutW(target,WM_COPYDATA,0,reinterpret_cast<LPARAM>(&data),SMTO_ABORTIFHUNG|SMTO_BLOCK,5000,&accepted)||!accepted)throw std::runtime_error("MoonSprite did not accept the file request; no new window was created");
  }
  // False means the editor has a modal operation; retain the request until ready.
- void pump(const std::function<void()>& activate,const std::function<bool(const std::vector<std::string>&)>& open){
+ void pump(const std::function<void()>& activate,const std::function<bool(const std::vector<std::string>&)>& open,const std::function<bool(const std::vector<std::string>&)>& startupOpen={}){
   if(processing_||requests_.empty())return;processing_=true;struct Reset{bool& value;~Reset(){value=false;}}reset{processing_};
-  auto& request=requests_.front();if(!request.activated){activate();request.activated=true;}if(request.paths.empty()||open(request.paths))requests_.pop_front();
+  auto& request=requests_.front();if(!request.activated){activate();request.activated=true;}if(request.paths.empty()||(request.startup&&startupOpen?startupOpen(request.paths):open(request.paths)))requests_.pop_front();
  }
  bool pending()const{return !requests_.empty();}
 };

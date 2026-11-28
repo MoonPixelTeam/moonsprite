@@ -1,25 +1,25 @@
 # 逐条验收用例索引
 
-文件领域进展：FS-002–006、FS-008 的局部语义与自动验证见[文件生命周期专项](file-lifecycle.md)，上层 ID 保持不变；原生状态仍为未实现。
+文件领域进展：FS-002–006、FS-008 的旧版局部语义见[文件生命周期专项](file-lifecycle.md)，原生当前证据见下表和[剩余迁移清单](../remaining-migration-20261125.md)。上层 ID 保持不变；源码已实现、后台通过和桌面验收分别记录。
 
-中文；返回[需求基线](README.md)。按[公共验收协议](acceptance.md)补充取消、失败、撤销、重做、保存重开与目标组合。下表全部为待执行；没有把旧测试文件存在解释为测试通过。
+中文；返回[需求基线](README.md)。按[公共验收协议](acceptance.md)补充取消、失败、撤销、重做、保存重开与目标组合。下表保留原验收配方。未更新的“待运行”表示本索引尚未汇总当前证据，不能据此断言功能未实现，也不能据其它局部绿色结果认定该整条用例已通过。2026-11-27先核对文件领域；没有把旧测试文件存在解释为测试通过。
 
 | 用例 | 需求 | 操作与预期 | 状态 |
 | --- | --- | --- | --- |
-| AC-FS-001 | [FS-001](requirements/files.md#fs-001) | 建立两个不同尺寸工程，切换后内容独立；复制视图编辑只修改同一工程；取消关闭保留会话 | 待运行 |
-| AC-FS-002 | [FS-002](requirements/files.md#fs-002) | 用有偏移 cel 的动画工程和 GIF 打开；重复拖入一次；截断副本必须报错 | 待运行 |
-| AC-FS-003 | [FS-003](requirements/files.md#fs-003) | 阻塞第一次写入后继续编辑并保存，最终包含新修订；注入失败验证旧文件未损坏 | 待运行 |
-| AC-FS-004 | [FS-004](requirements/files.md#fs-004) | 单图绘制保存后新增图层再保存，检查三种选择及来源未被取消流程覆盖 | 待运行 |
-| AC-FS-005 | [FS-005](requirements/files.md#fs-005) | 往返包含共享 cel、组蒙版、Tilemap 和画布外内容的工程，核对像素与共享关系 | 待运行 |
-| AC-FS-006 | [FS-006](requirements/files.md#fs-006) | 从同一草稿连续两次恢复并模拟退出；保存期间再编辑；删除时有在途写入不得复活 | 待运行 |
-| AC-FS-007 | [FS-007](requirements/files.md#fs-007) | 含空帧、重复帧和切片的动画按行列导出，核对布局；取消预览不改变视图与工程 | 待运行 |
-| AC-FS-008 | [FS-008](requirements/files.md#fs-008) | 绘制/平移/撤销混合录制；移走副本录像库测试告警；便携工程离机恢复首尾画面 | 待运行 |
+| AC-FS-001 | [FS-001](requirements/files.md#fs-001) | 建立两个不同尺寸工程，切换后内容独立；复制视图编辑只修改同一工程；取消关闭保留会话 | 部分证据：[独立打开](../independent-document-open-migration-20261126.md)已验证会话身份及独立编辑；[应用退出](../application-close-retention-migration-20261127.md)已修正取消保留，新增窗口诊断仅编译。完整交互待验收 |
+| AC-FS-002 | [FS-002](requirements/files.md#fs-002) | 用有偏移 cel 的动画工程和 GIF 打开；重复拖入一次；截断副本必须报错 | 部分证据：[独立打开](../independent-document-open-migration-20261126.md)含重复读取、资源身份及后台往返。[打开后台检查](../project-resource-background-check-20261127.md)的gif-open/aseprite-io已验证动画、偏移及损坏输入相关路径；实际重复拖入和窗口错误提示仍待验收 |
+| AC-FS-003 | [FS-003](requirements/files.md#fs-003) | 阻塞第一次写入后继续编辑并保存，最终包含新修订；注入失败验证旧文件未损坏 | 部分证据：[保存失败矩阵](../save-lifecycle-failure-matrix.md)覆盖修订接纳、真实提交拒绝与重试；当前[退出接续](../application-close-retention-migration-20261127.md)新增诊断未运行。真实满盘和历史未知错误仍开放 |
+| AC-FS-004 | [FS-004](requirements/files.md#fs-004) | 单图绘制保存后新增图层再保存，检查三种选择及来源未被取消流程覆盖 | 部分证据：[保存失败矩阵](../save-lifecycle-failure-matrix.md)记录格式确认取消、来源保护及真实交互；[另存表单](../save-as-form-module-migration-20261123.md)单独记录。该完整序列当前未重新验收 |
+| AC-FS-005 | [FS-005](requirements/files.md#fs-005) | 往返包含共享 cel、组蒙版、Tilemap 和画布外内容的工程，核对像素与共享关系 | 部分证据：[独立打开/保存](../independent-document-open-migration-20261126.md)覆盖合法资源、透明RGB及链接帧。[组合资源后台检查](../project-resource-background-check-20261127.md)已验证同一工程内共享cel、组蒙版、Tilemap及画布外内容的普通/恢复编码和二次重开；实际桌面及其它兼容边界仍未完成 |
+| AC-FS-006 | [FS-006](requirements/files.md#fs-006) | 从同一草稿连续两次恢复并模拟退出；保存期间再编辑；删除时有在途写入不得复活 | 部分证据：[恢复核心](../recovery-module-acceptance-20261126.md)及[退出/恢复接续](../application-close-retention-migration-20261127.md)已有后台结果；当前双恢复/退出窗口组合待验收 |
+| AC-FS-007 | [FS-007](requirements/files.md#fs-007) | 含空帧、重复帧和切片的动画按行列导出，核对布局；取消预览不改变视图与工程 | 部分证据：[精灵表分页](../sprite-sheet-pages-migration-20261122.md)记录模块范围；[组合布局后台检查](../project-resource-background-check-20261127.md)已验证同一动画含空帧/重复帧/切片的行列输出及源状态不变；取消预览和实际视图恢复仍待桌面验收 |
+| AC-FS-008 | [FS-008](requirements/files.md#fs-008) | 绘制/平移/撤销混合录制；移走副本录像库测试告警；便携工程离机恢复首尾画面 | 部分证据：[便携录像保存](../portable-recording-save-module-migration-20261123.md)与[录像导出](../timelapse-export-module-migration-20261123.md)记录具体范围；[退出记录](../application-close-retention-migration-20261127.md)含后台核心检查。离机及缺库告警完整桌面序列待验收 |
 | AC-DR-001 | [DR-001](requirements/drawing.md#dr-001) | 1px/2px、半透明、自交、快慢事件采样绘制对照；撤销恢复逐像素基线 | 待运行 |
 | AC-DR-002 | [DR-002](requirements/drawing.md#dr-002) | 在不同落点用三种模式绘制；两种来源笔刷换前景色，验证重映射差异 | 待运行 |
 | AC-DR-003 | [DR-003](requirements/drawing.md#dr-003) | 相同路径不同采样密度比较像素；固定图片刷切换动态颜色；撤销无残留 | 待运行 |
 | AC-DR-004 | [DR-004](requirements/drawing.md#dr-004) | 反向直线像素集合相同；绘制中切换中心/比例；多边形撤销顶点后完成再撤销作品 | 待运行 |
 | AC-DR-005 | [DR-005](requirements/drawing.md#dr-005) | 双缺口线稿填充不外泄；关闭智能闭合应与普通填充一致；有蒙版/索引色对照 | 待运行 |
-| AC-DR-006 | [DR-006](requirements/drawing.md#dr-006) | 起终点 (0,0)/(8,4)，中心 (4,2) 为起色，(8,2)/(4,4) 为终色；零宽轴与旋转验证 | 待运行 |
+| AC-DR-006 | [DR-006](requirements/drawing.md#dr-006) | 起终点 (0,0)/(8,4)，中心 (4,2) 为起色，(8,2)/(4,4) 为终色；零宽轴与旋转验证 | 部分证据：[径向几何后台检查](../project-resource-background-check-20261127.md)已通过中心、两轴端点、旋转与退化轴采样；完整工具交互仍待验收 |
 | AC-DR-007 | [DR-007](requirements/drawing.md#dr-007) | 喷枪固定随机种子检验区域及撤销；静止按住仍出点；柔化/液化各保留独立样本 | 待运行 |
 | AC-DR-008 | [DR-008](requirements/drawing.md#dr-008) | 矩形画布组合对称比较像素集合；锁轴+临时解锁；N:1 约束首尾完整阶梯 | 待运行 |
 | AC-DR-009 | [DR-009](requirements/drawing.md#dr-009) | 重排色板后画面不变；半透明 RGBA/索引互转、色板文件往返与一次撤销 | 待运行 |
@@ -61,6 +61,6 @@
 | AC-NX-003 | [NX-003](requirements/product.md#nx-003) | 内置及显式 --theme 加载、损坏主题校验；作品和布局语义不变 | 运行时主题按实际用例验收；皮肤编辑器用例已取消（2026-11-20） |
 | AC-NX-004 | [NX-004](requirements/product.md#nx-004) | 所有入口有需求或分类；所有正式需求有验收；关键缺口关闭才替换旧版 | 待运行 |
 | AC-LA-006 | [LA-006](requirements/layers.md#la-006) | 新建带蒙版调整层，修改参数后复制，独立修改副本；撤销新建同时移除蒙版；普通样式命令不污染目标 | 待运行 |
-| AC-UI-007 | [UI-007](requirements/workspace.md#ui-007) | 粘贴2×1半透明参考并保存重开；确认画面和历史不变；切工程等待旧剪贴板结果，两个库均不新增错误引用 | 待运行 |
+| AC-UI-007 | [UI-007](requirements/workspace.md#ui-007) | 粘贴2×1半透明参考并保存重开；确认画面和历史不变；切工程等待旧剪贴板结果，两个库均不新增错误引用 | 定向自动验收通过：2026-11-24 正式面板目标切换／关闭／异常、实际原子落盘重开、普通导出隔离及删除再保存重开通过；系统文件选择器人工验收未新增。见[记录](../reference-resource-view-migration-20261123.md) |
 | AC-EX-006 | [EX-006](requirements/extensions.md#ex-006) | 导入同一包两次生成独立宠物；动画帧时长/循环保留；超限包拒绝；旧HTML界面迁为原生后重测所有条件 | 待运行 |
 

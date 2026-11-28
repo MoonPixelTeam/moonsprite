@@ -24,4 +24,20 @@ inline const std::vector<std::vector<LegacyTool>>& legacyToolGroups() {
   };
   return groups;
 }
+// Actual EditorToolOptions supportsSymmetry: native subtools map to the old
+// selection/shape/line IDs. Reject unregistered IDs rather than treating every
+// tool not on an exclusion list as symmetry-capable.
+inline bool legacyToolHasSymmetryControls(const std::string& id){
+ if(id=="pencil"||id=="eraser"||id=="smooth"||id=="airbrush"||id=="fill.bucket")return true;
+ for(const auto& group:legacyToolGroups())for(const auto& tool:group)if(id==tool.id)return id.rfind("selection.",0)==0||id.rfind("shape.",0)==0||id.rfind("line.",0)==0;
+ return false;
+}
+
+// canvas-pointer-move/down and useCanvasDeviceRouter positive tool family.
+inline bool legacyToolHasBrushSizing(const std::string& id){
+ return id=="pencil"||id=="eraser"||id=="airbrush"||id=="smooth"||id=="liquify"||id=="selection.brush"||id=="line.line"||id=="line.curve";
+}
+// useCanvasToolSession brushSizingHeld deliberately excludes selection brush.
+inline bool legacyToolHasBrushSizingPriority(const std::string& id){return id!="selection.brush"&&legacyToolHasBrushSizing(id);}
+
 }

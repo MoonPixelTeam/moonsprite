@@ -1,5 +1,8 @@
 # 切片、画布视图旋转、使用帮助：本轮交付记录
 
+2026-11-23更新：本文以下为2026-10-20历史交付状态；切片数字转换缺口已关闭，编辑／属性／自动切片及图像最终证据见[新模块记录](slice-editing-module-migration-20261123.md)。
+
+
 唯一正式入口为 `native/start-native.bat`；唯一正式程序为 `native/build/Release/moonsprite-native.exe`。未创建分支、外部工程、preview程序，未打包或提交。原有用户差异及测试数据均保留。
 
 ## 已写入

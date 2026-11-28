@@ -1,4 +1,7 @@
 #include "recovery_codec.h"
+#include "recovery_store.h"
+#include <filesystem>
+#include <fstream>
 #include <windows.h>
 #include <roapi.h>
 #include <future>
@@ -34,12 +37,30 @@ void concurrent() {
     for (auto& worker : workers) worker.get();
   }
 }
+void discovery(const std::filesystem::path& root) {
+  const auto directory=root/("metadata-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+  std::filesystem::create_directories(directory);
+  const std::string original=R"({"id":"old-record","name":"Original name","updatedAt":"1700000000000","extra":{"version":2,"references":[null,true]}})";
+  const auto metadata=directory/"old-record.json";
+  {std::ofstream file(metadata,std::ios::binary);file<<original;}
+  {std::ofstream file(directory/"old-record.moonsprite",std::ios::binary);file<<"owned opaque payload";}
+  const auto rows=moon::project::listRecoveryRecords(directory);
+  check(rows.size()==1&&rows.front().id=="old-record"&&rows.front().name=="Original name"&&rows.front().updatedAt=="1700000000000","Recovery discovery lost original metadata with extra fields");
+  std::ifstream file(metadata,std::ios::binary);const std::string after(std::istreambuf_iterator<char>(file),{});
+  check(after==original,"Recovery discovery rewrote unknown metadata");
+}
 void compatibility() {
   using namespace moon::project;
   roundtrip({"doc-1", "中文 工程", "1760000000000"});
+  // Serde RecoveryRecord has no deny_unknown_fields: additional metadata
+  // must not hide an otherwise readable legacy recovery description.
+  for(const auto extra:{R"(,"future":true)",R"(,"future":{"nested":[1,null,"value"]})",R"(,"filePath":"C:/old/art.moonsprite","schemaVersion":2)"}){
+    const auto record=decodeRecoveryRecord(std::string(R"({"id":"old-record","name":"Original name","updatedAt":"1700000000000")")+extra+"}");
+    check(record.id=="old-record"&&record.name=="Original name"&&record.updatedAt=="1700000000000","Unknown metadata field changed required recovery fields");
+  }
   for (auto id : {"../x", "a/b", "", "ok_id-1"})
     check(isSafeRecoveryId(id) == (std::string(id) == "ok_id-1"), "Recovery safe ID mismatch");
-  for (auto bad : {"{}", "{broken", "{\"id\":\"../x\",\"name\":\"n\",\"updatedAt\":\"1\"}"}) {
+  for (auto bad : {R"({"id":"ok","name":12,"updatedAt":"1","future":true})",R"({"id":"ok","name":"n","future":true})","{}", "{broken", "{\"id\":\"../x\",\"name\":\"n\",\"updatedAt\":\"1\"}"}) {
     bool rejected = false;
     try { decodeRecoveryRecord(bad); } catch (const Error&) { rejected = true; }
     check(rejected, "Invalid recovery metadata accepted");
@@ -59,6 +80,7 @@ int main(int argc, char** argv) {
       check(SUCCEEDED(status), "Cannot initialize STA regression fixture");
       root.initialized = true;
     }
+    if(argc==3&&std::string(argv[1])=="--discovery"){compatibility();discovery(std::filesystem::u8path(argv[2]));std::cout<<"Recovery extra-field decode and unchanged disk discovery passed\n";return 0;}
     if (argc == 2) {
       check(sta || std::string(argv[1]) == "--parallel", "Unknown recovery codec test mode");
       concurrent();

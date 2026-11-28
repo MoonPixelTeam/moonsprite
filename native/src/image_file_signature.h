@@ -4,6 +4,15 @@
 #include <filesystem>
 #include <fstream>
 namespace moon {
+// document-files.ts uses the final dot even for '.png'. filesystem::extension
+// treats that valid legacy filename as extensionless. Supported suffixes are
+// ASCII, so their locale-independent case fold is sufficient for dispatch.
+inline std::wstring imageFileExtension(const std::filesystem::path& path){
+ auto name=path.filename().wstring();const auto dot=name.rfind(L'.');if(dot==std::wstring::npos)return {};name.erase(0,dot);for(auto& c:name)if(c>=L'A'&&c<=L'Z')c+=L'a'-L'A';return name;
+}
+inline std::filesystem::path replaceImageFileExtension(std::filesystem::path path,const std::wstring& extension){
+ auto name=path.filename().wstring();const auto dot=name.rfind(L'.');if(dot!=std::wstring::npos)name.erase(dot);return path.parent_path()/(name+extension);
+}
 // legacy document-files.ts::hasGifSignature: chat caches can use a static
 // image suffix. Recognize the data before dispatching a static decoder.
 inline bool hasGifSignature(const std::uint8_t* data,std::size_t size){

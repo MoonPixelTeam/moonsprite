@@ -52,6 +52,9 @@ int main(){try{
  check(ops.calls==std::vector<std::string>{"create","write","write","flush","close","verify","backup","replace"}&&chunks==std::vector<std::size_t>{1024*1024,bytes.size()},"Commit/chunk order changed");
  check(ops.replaced&&!ops.removed&&!ops.open,"Successful replacement was cleaned up");
  Operations empty;writeAtomicBytes(empty,target,temporary,nullptr,0);check(empty.calls==std::vector<std::string>{"create","flush","close","replace"},"Empty binary file changed protocol");
+ // Large logical inputs exercise 64-bit offsets while retaining a bounded buffer.
+ {Operations streamed;std::vector<std::uint8_t> buffer(1024*1024);const std::uint64_t size=(std::uint64_t(1)<<32)+17;std::uint64_t next=0;writeAtomicChunks(streamed,target,temporary,[&](std::uint64_t offset,std::size_t count){check(offset==next&&count<=buffer.size(),"Streaming chunk offset/buffer bound");next+=count;return buffer.data();},size);check(next==size&&streamed.writes==4097&&streamed.replaced,"Streaming size truncated at 4GiB");}
+ {Operations interrupted;int reads=0;bool rejected=false;try{writeAtomicChunks(interrupted,target,temporary,[&](std::uint64_t,std::size_t)->const std::uint8_t*{if(++reads==2)throw std::runtime_error("source read failed");return bytes.data();},bytes.size());}catch(const std::runtime_error& error){rejected=std::string(error.what())=="source read failed";}check(rejected&&interrupted.writes==1&&!interrupted.open&&interrupted.removed&&!interrupted.replaced,"Streaming read failure published or leaked temporary");}
  std::cout<<"Atomic create/write/disk-full/short-write/flush/validation/backup/replace failures preserve target ownership, codes and cleanup; bounded writes and success ordering passed without UI or platform IO\n";
  return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

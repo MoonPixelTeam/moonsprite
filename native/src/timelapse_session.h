@@ -10,7 +10,7 @@ namespace moon::timelapse {
 inline std::string recordingUuid(){GUID guid{};if(FAILED(CoCreateGuid(&guid)))throw std::runtime_error("Cannot create recording identifier");wchar_t value[40];if(!StringFromGUID2(guid,value,40))throw std::runtime_error("Cannot format recording identifier");std::string out;for(const auto c:std::wstring(value))if(c!=L'{'&&c!=L'}')out.push_back(char(c));if(!safeId(out))throw std::runtime_error("Invalid generated recording identifier");return out;}
 inline std::filesystem::path legacyLibraryRoot(){wchar_t path[32768]{};const DWORD n=GetEnvironmentVariableW(L"APPDATA",path,32768);if(!n||n>=32768)return {};return std::filesystem::path(path)/L"art.moonpx.moonsprite"/L"timelapse-v1";}
 class Session {
- std::filesystem::path root_,legacy_;std::string store_;CaptureQueue queue_;SmartState smart_;std::uint64_t generation_=0,undoGeneration_=0,lastContent_=(std::numeric_limits<std::uint64_t>::max)();std::string lastFrame_;Mode mode_=Mode::Smart;bool enabled_=false,undo_=false;
+ std::filesystem::path root_,legacy_,oldExecutable_;std::string store_;CaptureQueue queue_;SmartState smart_;std::uint64_t generation_=0,undoGeneration_=0,lastContent_=(std::numeric_limits<std::uint64_t>::max)();std::string lastFrame_;Mode mode_=Mode::Smart;bool enabled_=false,undo_=false;
  std::shared_ptr<const FrozenPixels> previousPixels_;int previousWidth_=0,previousHeight_=0;
  CaptureQueue::Valid valid(){return [this](const Prepared& p){return p.generation==generation_&&(!p.undoStep||p.undoGeneration==undoGeneration_);};}
  CaptureQueue::Commit commit(Document& d){return [this,&d](Frame f,Mode mode){try{append(d.mutableTimelapseSettings(),smart_,std::move(f),mode);}catch(const CapacityError& e){error=e.what();}d.markTimelapseModified();};}
@@ -72,10 +72,10 @@ void pollPersistence(Document& d){
 
 public:
  std::string error;bool playback=false;
- Session(const Settings& s,std::filesystem::path root,std::filesystem::path legacy={}):root_(std::move(root)),legacy_(std::move(legacy)),store_(recordingUuid()),queue_(root_,store_),mode_(s.mode),enabled_(s.enabled),undo_(s.recordUndoSteps){}
+ Session(const Settings& s,std::filesystem::path root,std::filesystem::path legacy={},std::filesystem::path oldExecutable={}):root_(std::move(root)),legacy_(std::move(legacy)),oldExecutable_(std::move(oldExecutable)),store_(recordingUuid()),queue_(root_,store_),mode_(s.mode),enabled_(s.enabled),undo_(s.recordUndoSteps){}
  std::size_t pendingCount()const{const auto active=queue_.pendingCount()+(embeddedTask_.valid()?1:0);return active?active:(!cursorComplete_?1:0);}
- Bytes read(const Frame& f)const{return readRecordingFrame(root_,legacy_,f);}
- Reader reader()const{const auto root=root_,legacy=legacy_;return [root,legacy](const Frame& f){return readRecordingFrame(root,legacy,f);};}
+ Bytes read(const Frame& f)const{return readRecordingFrame(root_,legacy_,f,oldExecutable_);}
+ Reader reader()const{const auto root=root_,legacy=legacy_,oldExecutable=oldExecutable_;return [root,legacy,oldExecutable](const Frame& f){return readRecordingFrame(root,legacy,f,oldExecutable);};}
  void settingsChanged(Document& d){auto& s=d.mutableTimelapseSettings();normalize(s);if(mode_!=s.mode||!s.enabled)smart_.reset();else if(undo_!=s.recordUndoSteps)++undoGeneration_;mode_=s.mode;enabled_=s.enabled;undo_=s.recordUndoSteps;d.markTimelapseModified();}
  void restoreSettings(const Settings& s){++generation_;++undoGeneration_;resetPersistence();smart_.reset();previousPixels_.reset();lastContent_=(std::numeric_limits<std::uint64_t>::max)();lastFrame_.clear();mode_=s.mode;enabled_=s.enabled;undo_=s.recordUndoSteps;error.clear();}
  void clear(Document& d){++generation_;++undoGeneration_;resetPersistence();smart_.reset();d.mutableTimelapseSettings().snapshots.clear();lastContent_=(std::numeric_limits<std::uint64_t>::max)();lastFrame_.clear();previousPixels_.reset();error.clear();d.markTimelapseModified();}
@@ -95,5 +95,5 @@ public:
  void flush(Document& d){beginFlush(d);while(!flushReady(d)){if(embeddedTask_.valid())embeddedTask_.wait_for(std::chrono::milliseconds(1));else Sleep(1);}}
  Settings portable(Document& d){flush(d);auto settings=d.timelapseSettings();for(auto& f:settings.snapshots){f.data=read(f);f.historyDataBacking.reset();f.local.reset();}return settings;}
 };
-inline std::shared_ptr<Session> ensureRecordingSession(Document& d,std::filesystem::path root=executableLibraryRoot(),std::filesystem::path legacy={}){auto session=d.recordingSession();if(!session){session=std::make_shared<Session>(d.timelapseSettings(),std::move(root),std::move(legacy));d.setRecordingSession(session,[session](Document& document,bool undo){session->capture(document,undo);},[session](const Settings& settings){session->restoreSettings(settings);});}return session;}
+inline std::shared_ptr<Session> ensureRecordingSession(Document& d,std::filesystem::path root=executableLibraryRoot(),std::filesystem::path legacy={},std::filesystem::path oldExecutable={}){auto session=d.recordingSession();if(!session){session=std::make_shared<Session>(d.timelapseSettings(),std::move(root),std::move(legacy),std::move(oldExecutable));d.setRecordingSession(session,[session](Document& document,bool undo){session->capture(document,undo);},[session](const Settings& settings){session->restoreSettings(settings);});}return session;}
 }

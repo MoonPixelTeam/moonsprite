@@ -21,6 +21,8 @@ function Checked-Zip($url, $name, $hash, $destination) {
   if (!(Test-Path -LiteralPath $destination)) { Expand-Archive -LiteralPath $zip -DestinationPath $destination }
 }
 $laf = Pinned-Git 'https://github.com/aseprite/laf.git' 'laf' '500768cccc6447e3b7816bedbfcb378a5c5222e5'
+$leveldb = Pinned-Git 'https://github.com/google/leveldb.git' 'leveldb-1.23' '99b3c03b3284f5886f9ef9a4ef703d57373e61be'
+$snappy = Pinned-Git 'https://github.com/google/snappy.git' 'snappy-1.2.2' '6af9287fbdb913f0794d0148c6aa43b58e63c8e3'
 $ase = Pinned-Git 'https://github.com/aseprite/aseprite.git' 'aseprite' '14fe117e853bd642672e72018166239506060cd4'
 & git -C $laf submodule update --init --depth 1 clip
 if ($LASTEXITCODE -ne 0) { throw 'clip fetch failed' }

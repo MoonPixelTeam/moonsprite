@@ -1,5 +1,7 @@
 #include "project_import.h"
 #include "palette_layout.h"
+#include "document.h"
+#include "project_encode.h"
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <roapi.h>
@@ -17,6 +19,17 @@ struct Apartment {
 };
 void check(bool value,const char* message){if(!value)throw std::runtime_error(message);}
 std::shared_ptr<const Bytes> load(const std::filesystem::path& file){std::ifstream in(file,std::ios::binary);if(!in)throw std::runtime_error("Missing indexed fixture");return std::make_shared<const Bytes>(std::istreambuf_iterator<char>(in),std::istreambuf_iterator<char>());}
+void lifecycle(const ReadManifest& manifest){
+ auto document=createEditableDocument(prepareEditableImport(manifest));
+ check(std::string(moon::color_mode::name(document.colorMode()))==manifest.colorMode,"Editable import lost document mode");
+ for(const auto& source:manifest.cels)if(source.surface&&source.linkedCelId.empty()){const auto resolved=document.timeline().resolveSurface(source.id);check(resolved.surface&&((resolved.surface->format==moon::timeline::RasterFormat::Indexed)==(source.surface->format==RasterFormat::Indexed))&&resolved.surface->pixels==source.surface->pixels,"Editable import changed original format or raw IDs");}
+ auto encoded=encodeEditableProject(document);auto reopened=createEditableDocument(prepareEditableImport(readProjectManifest(encoded.bytes)));
+ check(reopened.colorMode()==document.colorMode()&&reopened.wandReferencePixels(true)==document.wandReferencePixels(true),"Indexed save/reopen changed displayed pixels or mode");
+ for(const auto& cel:document.timeline().state().cels){const auto* copy=reopened.timeline().findCel(cel.layerId,cel.frameId);check(copy!=nullptr,"Indexed reopen lost Cel identity");auto before=document.timeline().resolveSurface(cel.id),after=reopened.timeline().resolveSurface(copy->id);check(before.surface&&after.surface&&before.surface->format==after.surface->format&&before.surface->pixels==after.surface->pixels&&before.surface->offsetX==after.surface->offsetX&&before.surface->offsetY==after.surface->offsetY,"Indexed lifecycle changed format/raw IDs/offset");}
+ auto recovered=createEditableDocument(prepareEditableImport(readProjectManifest(encodeRecoveryProject(document).bytes)));
+ check(recovered.colorMode()==document.colorMode()&&recovered.wandReferencePixels(true)==document.wandReferencePixels(true),"Indexed recovery changed visible pixels");
+ check(!document.dirty()&&!reopened.dirty()&&!recovered.dirty(),"Indexed lifecycle created edits");
+}
 template<class F>void rejects(F run,ErrorKind kind){try{run();}catch(const Error& e){check(e.kind==kind,"Wrong indexed diagnostic");return;}throw std::runtime_error("Unmigrated or corrupt indexed input admitted");}
 }
 int wmain(int argc,wchar_t** argv){
@@ -40,7 +53,7 @@ int wmain(int argc,wchar_t** argv){
    check(s.format==format&&s.width==row.GetNamedNumber(L"width")&&s.height==row.GetNamedNumber(L"height")&&s.pixels==pixels,"Raw/sparse indexed IDs changed");
    const auto p=prepareEditablePalette(m);std::vector<int> runtimeSlots;for(const auto& id:slots)runtimeSlots.push_back(id.value_or(moon::EmptyPaletteSlot));
    check(p.slots==runtimeSlots&&p.order==order&&p.entries.front().id==0,"Editable palette lost zero/null identities");
-   if(m.colorMode=="indexed")rejects([&]{prepareEditableImport(m);},ErrorKind::Unsupported);
+   if(m.colorMode=="indexed")lifecycle(m);
    else {const auto imported=prepareEditableImport(m);check(imported.palette.slots==runtimeSlots,"RGBA/grayscale palette import changed layout");}
   }
   for(const auto* mode:{"rgba","grayscale"})for(int linked:{0,1}){
@@ -48,7 +61,7 @@ int wmain(int argc,wchar_t** argv){
    check(m.unsupported.empty()&&m.cels.size()==2,"Mixed format evidence not decoded");
    check(m.layers[0].surface==m.cels[0].surface&&m.cels[0].surface!=m.cels[1].surface,"Raster cache omitted format");
    check(m.cels[0].surface->format==RasterFormat::Rgba&&m.cels[1].surface->format==RasterFormat::Indexed,"Inactive/fallback format lost");
-   rejects([&]{prepareEditableImport(m);},ErrorKind::Unsupported);
+   lifecycle(m);
   }
   {const auto bytes=load(dir/"remap-indexed-1-0-0.moonsprite");const auto original=*bytes;Limits limited;limited.expandedBytes=5u*130*66*4-1;
    bool rejected=false;try{readProjectManifest(bytes,limited);}catch(const Error& e){check(e.kind==ErrorKind::Limit&&std::string(e.what())=="Indexed remap exceeds decoded pixel budget","Remap budget failed outside pixel allocation");rejected=true;}
@@ -67,7 +80,7 @@ int wmain(int argc,wchar_t** argv){
    std::vector<int> order;for(const auto& id:row.GetNamedArray(L"order"))order.push_back(int(id.GetNumber()));
    std::vector<std::optional<int>> slots;for(const auto& id:row.GetNamedArray(L"slots"))slots.push_back(id.ValueType()==JsonValueType::Null?std::nullopt:std::optional<int>(int(id.GetNumber())));
    check(m.paletteOrder==order&&m.paletteSlots==slots&&*bytes==original&&m.sourceArchive==bytes,"Remap changed palette or source archive");
-   rejects([&]{prepareEditableImport(m);},ErrorKind::Unsupported);
+   lifecycle(m);
   }
   const auto projectionJson=load(dir/"projection-oracle.json");const auto projections=JsonArray::Parse(winrt::to_hstring(std::string(projectionJson->begin(),projectionJson->end())));
   check(projections.Size()==78,"Indexed projection legacy matrix missing");
@@ -85,7 +98,7 @@ int wmain(int argc,wchar_t** argv){
    for(unsigned i=0;i<cels.Size();++i){const auto e=cels.GetObjectAt(i);check(m.cels[i].id==winrt::to_string(e.GetNamedString(L"id"))&&m.cels[i].linkedCelId==winrt::to_string(e.GetNamedString(L"link")),"Read-only projection changed serialized Cel links");compareSurface(m.cels[i].surface,e.GetNamedValue(L"surface"));}
    const auto sets=row.GetNamedArray(L"tilesets");check(sets.Size()==m.tilesets.size(),"Projection changed tile resource count");
    for(unsigned i=0;i<sets.Size();++i){const auto data=sets.GetArrayAt(i);check(m.tilesets[i].pixels.size()*4==data.Size(),"Projection changed tile resource size");for(unsigned j=0;j<data.Size();++j)check(((m.tilesets[i].pixels[j/4]>>(8*(j%4)))&255)==data.GetNumberAt(j),"Projection quantized authoritative RGBA tile resource");}
-   check(m.sourceArchive==bytes&&*bytes==original,"Projection modified source archive");rejects([&]{prepareEditableImport(m);},ErrorKind::Unsupported);
+   check(m.sourceArchive==bytes&&*bytes==original,"Projection modified source archive");lifecycle(m);
   }
   for(const auto* kind:{"raster","tilemap","free-tile"}){
    const auto bytes=load(dir/(std::string("projection-")+kind+"-0-budget.moonsprite"));const auto original=*bytes;Limits limits;
@@ -103,7 +116,7 @@ int wmain(int argc,wchar_t** argv){
   rejects([&]{decodeRaster(raw,"raw",RasterFormat::Indexed,2,2,15);},ErrorKind::Limit);
   raw.pop_back();rejects([&]{decodeRaster(raw,"raw",RasterFormat::Indexed,2,2,16);},ErrorKind::Corrupt);
   rejects([&]{decodeRaster({},"raw",RasterFormat(3),1,1,4);},ErrorKind::Unsupported);
-  std::cout<<"60 legacy indexed storage/layout, 48 hidden-ID remap, 78 active-frame/tile reconstruction, 4 format-cache, 3 corrupt archive and raw ID/budget boundary checks passed\n";
+  std::cout<<"Editable/save/recovery lifecycle: 60 legacy indexed storage/layout, 48 hidden-ID remap, 78 active-frame/tile reconstruction, 4 format-cache, 3 corrupt archive and raw ID/budget boundary checks passed\n";
   return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

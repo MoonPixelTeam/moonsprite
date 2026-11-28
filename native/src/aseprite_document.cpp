@@ -14,6 +14,6 @@ struct AsepriteDocumentBuilder {
 void acceptAsepriteSaved(Document& d,const std::filesystem::path& path,bool sourceOnly,bool exactGeneration){AsepriteDocumentBuilder::acceptSaved(d,path,sourceOnly,exactGeneration);}
 Document documentFromAseprite(AsepriteImport value){return AsepriteDocumentBuilder::build(std::move(value));}
 Document openAseprite(const std::filesystem::path& path){
- std::ifstream in(path,std::ios::binary|std::ios::ate);if(!in)throw std::runtime_error("无法读取 Aseprite 文件。");auto size=in.tellg();if(size<128||std::uint64_t(size)>256ULL*1024*1024)throw std::length_error("Aseprite 文件大小超出限制。");std::vector<std::uint8_t> bytes(std::size_t(size),0);in.seekg(0);if(!in.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(bytes.size())))throw std::runtime_error("Aseprite 文件读取不完整。");return documentFromAseprite(decodeAseprite(bytes,path.stem().u32string()));
+ std::ifstream in(path,std::ios::binary|std::ios::ate);if(!in)throw std::runtime_error("无法读取 Aseprite 文件。");auto size=in.tellg();if(size<128||std::uint64_t(size)>256ULL*1024*1024)throw std::length_error("Aseprite 文件大小超出限制。");std::vector<std::uint8_t> bytes(std::size_t(size),0);in.seekg(0);if(!in.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(bytes.size())))throw std::runtime_error("Aseprite 文件读取不完整。");return documentFromAseprite(decodeAseprite(bytes,path.filename().u32string()));
 }
 }

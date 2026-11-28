@@ -23,8 +23,8 @@ std::uint32_t hash(const std::vector<Pixel>& pixels){std::uint32_t h=2166136261u
 void be32(std::vector<std::uint8_t>& b,std::size_t at,std::uint32_t n){for(unsigned i=0;i<4;++i)b.at(at+i)=std::uint8_t(n>>((3-i)*8));}
 }
 int main(){try{
- for(auto wh:{std::pair<std::uint64_t,std::uint64_t>{1,1},{1025,1031},{32768,1},{1,32768},{8192,8192},{32768,2048}})check(editableImageDimensions(wh.first,wh.second),"Valid image canvas boundary");
- for(auto wh:{std::pair<std::uint64_t,std::uint64_t>{0,1},{1,0},{32769,1},{1,32769},{8192,8193},{32768,2049},{std::numeric_limits<std::uint64_t>::max(),2}})check(!editableImageDimensions(wh.first,wh.second),"Invalid canvas boundary/overflow accepted");
+ for(auto wh:{std::pair<std::uint64_t,std::uint64_t>{1,1},{1025,1031},{32768,1},{1,32768},{8192,8192},{32768,2048},{32770,1},{1,32770},{262144,1},{1,262144},{524288,1},{1,524288},{67108864,1},{1,67108864}})check(editableImageDimensions(wh.first,wh.second),"Valid image canvas boundary");
+ for(auto wh:{std::pair<std::uint64_t,std::uint64_t>{0,1},{1,0},{67108865,1},{1,67108865},{8192,8193},{32768,2049},{std::numeric_limits<std::uint64_t>::max(),2}})check(!editableImageDimensions(wh.first,wh.second),"Invalid canvas boundary/overflow accepted");
  gif_import::Metadata many;many.width=2048;many.height=1025;many.frames.resize(40,{0,0,1,1,100,0});bool rejected=false;try{gif_import::validateBudget(many);}catch(const std::length_error&){rejected=true;}check(rejected,"Large GIF aggregate working budget bypassed");
  const auto root=std::filesystem::path("large-image-import-test-owned")/(std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));std::filesystem::create_directories(root);
  std::ofstream oracle(root/"oracle.tsv");unsigned cases=0;
@@ -44,6 +44,17 @@ int main(){try{
    const auto saved=root/(path.filename().wstring()+L".moonsprite");project::saveDocumentAtomic(opened,saved);auto savedBytes=std::make_shared<const project::Bytes>(read(saved));auto reopened=project::createEditableDocument(project::prepareEditableImport(project::readProjectManifest(savedBytes)));check(reopened.width()==wh.first&&reopened.height()==wh.second&&reopened.pixels()==after&&!reopened.dirty(),"Large imported native save/reopen");check(read(path)==bytes,"Native save mutated large source file");++cases;
   }
  }
+ // Actual legacy sheet range: thin wide/tall rasters stay small in memory.
+ for(const auto size:{std::pair<int,int>{32770,1},{1,32770},{262144,1},{1,262144},{524288,1},{1,524288},{16908417,1},{1,16908417}}){
+  std::vector<Pixel> expected(std::size_t(size.first)*size.second,0);expected.front()=0xff332211;expected.back()=0xff665544;
+  auto source=Document::fromSpriteSheetRaster(size.first,size.second,expected,U"Wide sheet");
+  const auto file=root/(std::to_string(size.first)+"x"+std::to_string(size.second)+"-sheet.png");writeExportBytesAtomic(file,encodeSaveImage(source,SaveImageFormat::Png));
+  auto opened=openRasterImage(file);check(opened.width()==size.first&&opened.height()==size.second&&opened.pixels()==expected,"Wide sheet PNG open changed dimensions or edge pixels");
+  opened.beginStroke({size.first-1,size.second-1},0xffabcdef);opened.commitStroke();opened.undo();check(opened.pixels()==expected,"Wide sheet edit undo changed raster");opened.redo();expected.back()=0xffabcdef;
+  const auto saved=root/(file.filename().wstring()+L".moonsprite");project::saveDocumentAtomic(opened,saved);auto bytes=std::make_shared<const project::Bytes>(read(saved));auto reopened=project::createEditableDocument(project::prepareEditableImport(project::readProjectManifest(bytes)));
+  check(reopened.width()==size.first&&reopened.height()==size.second&&reopened.pixels()==expected,"Wide sheet project roundtrip changed pixels");
+  oracle<<file.filename().u8string()<<'\t'<<size.first<<'\t'<<size.second<<'\t'<<hash(reopened.pixels())<<'\n';++cases;
+ }
  // GIF: two large frames, durations/loop and signature-priority static suffix.
  auto animated=Document::fromImage(2048,3,std::vector<Pixel>(6144,0xff2040c0),U"Large animation");animated.setFrameDuration(40);animated.addFrame(true);animated.setFrameDuration(210);animated.beginStroke({2047,2},0xff40c020);animated.commitStroke();animated.setAnimationLoop(true);const auto gif=encodeSaveImage(animated,SaveImageFormat::Gif);const auto chat=root/"chat.png";writeExportBytesAtomic(chat,gif);auto chatDoc=openRasterImage(chat);check(chatDoc.width()==2048&&chatDoc.timeline().state().frames.size()==2&&chatDoc.timeline().state().frames[0].duration==40&&chatDoc.timeline().state().frames[1].duration==210&&chatDoc.animationLoop(),"Large GIF signature/frames/timing/loop");check(chatDoc.pixels().back()==0xff2040c0&&chatDoc.timeline().state().cels.at(1).surface->pixels.back()==0xff40c020,"Large GIF initial frame and second-frame edge pixels");
  // Image-sequence production host now consumes the same large raster decoder.
@@ -51,9 +62,9 @@ int main(){try{
  const auto seq1=root/"sequence01.png",seq2=root/"sequence02.png";auto frame=Document::fromImage(1025,2,std::vector<Pixel>(2050,0xff2040c0),U"Sequence");writeExportBytesAtomic(seq1,encodeSaveImage(frame,SaveImageFormat::Png));frame.beginStroke({1024,1},0xff40c020);frame.commitStroke();writeExportBytesAtomic(seq2,encodeSaveImage(frame,SaveImageFormat::Png));check(image_sequence::open({seq1.u8string(),seq2.u8string()},root/"sequence-preferences.txt",host)&&sequence&&sequence->width()==1025&&sequence->timeline().state().frames.size()==2&&sequence->timeline().state().frames[1].duration==173,"Large real-file image sequence");
  // Reject dimensions from real headers before requesting decoded pixel storage.
  auto tiny=Document::fromImage(1,1,{0xff2040c0},U"Invalid headers");
- for(auto dims:{std::pair<unsigned,unsigned>{32769,1},{8192,8193}}){
+ for(auto dims:{std::pair<unsigned,unsigned>{67108865,1},{8192,8193}}){
   auto png=encodeSaveImage(tiny,SaveImageFormat::Png);be32(png,16,dims.first);be32(png,20,dims.second);be32(png,29,std::uint32_t(crc32(0,png.data()+12,17)));const auto bad=root/(std::to_string(dims.first)+"-rejected.png");writeExportBytesAtomic(bad,png);rejected=false;try{openRasterImage(bad);}catch(const std::length_error&){rejected=true;}check(rejected,"WIC oversized header was not rejected before decode");
-  auto ase=encodeAseprite(tiny);ase[8]=dims.first&255;ase[9]=dims.first>>8;ase[10]=dims.second&255;ase[11]=dims.second>>8;rejected=false;try{decodeAseprite(ase);}catch(const std::exception&){rejected=true;}check(rejected,"ASE oversized header accepted");
+  auto ase=encodeAseprite(tiny);const auto aseWidth=std::min(dims.first,32769u);ase[8]=aseWidth&255;ase[9]=aseWidth>>8;ase[10]=dims.second&255;ase[11]=dims.second>>8;rejected=false;try{decodeAseprite(ase);}catch(const std::exception&){rejected=true;}check(rejected,"ASE oversized header accepted");
   auto psd=encodeSaveImage(tiny,SaveImageFormat::Psd);be32(psd,14,dims.second);be32(psd,18,dims.first);rejected=false;try{decodePsd(psd,U"bad");}catch(const std::exception&){rejected=true;}check(rejected,"PSD oversized header accepted");
  }
  auto aseLimit=encodeAseprite(tiny);aseLimit[8]=1;aseLimit[9]=64;rejected=false;try{decodeAseprite(aseLimit);}catch(const std::exception&){rejected=true;}check(rejected,"Legacy ASE16384 canvas limit lost");

@@ -1,3 +1,4 @@
+#include "image_import_limits.h"
 #include "text_project_json.h"
 #include "gradient_map_presets.h"
 #include "tilemap_project_json.h"
@@ -54,9 +55,10 @@ std::string now(){SYSTEMTIME t;GetSystemTime(&t);char s[32];snprintf(s,sizeof(s)
 std::string newId(std::uint64_t identity){static const std::string process=[] {GUID guid;const auto hr=CoCreateGuid(&guid);if(FAILED(hr))throw std::runtime_error("Cannot create project ID");wchar_t s[40];StringFromGUID2(guid,s,40);return winrt::to_string(s);}();return "doc-native-"+process+"-"+std::to_string(identity);}
 void put16(Bytes& b,std::uint32_t n){b.push_back(n&255);b.push_back((n>>8)&255);}
 void put32(Bytes& b,std::uint32_t n){put16(b,n);put16(b,n>>16);}
+void put64(Bytes& b,std::uint64_t n){put32(b,static_cast<std::uint32_t>(n));put32(b,static_cast<std::uint32_t>(n>>32));}
 Bytes zipStored(const std::map<std::string,Bytes>& files,Limits limits,int compression,const std::map<std::string,int>& fileCompression={}){
-  if(files.size()>limits.maxEntries || files.size()>=65535)throw Error(ErrorKind::Limit,"Too many saved project resources");
-  std::uint64_t size=22,total=0;
+  if(files.size()>limits.maxEntries)throw Error(ErrorKind::Limit,"Too many saved project resources");
+  const bool zip64=files.size()>=65535;std::uint64_t size=zip64?98:22,total=0;
   for(const auto& [name,data]:files){if(name.empty()||name.size()>65535||data.size()>0xffffffff)throw Error(ErrorKind::Limit,"Saved ZIP resource too large");size+=76+name.size()*2+data.size();total+=data.size();}
   if(size>limits.archiveBytes||size>=0xffffffff||total>limits.expandedBytes)throw Error(ErrorKind::Limit,"Encoded project exceeds memory/archive budget");
   Bytes b,central;b.reserve(std::size_t(size));
@@ -73,11 +75,13 @@ Bytes zipStored(const std::map<std::string,Bytes>& files,Limits limits,int compr
       if(result!=Z_STREAM_END)throw Error(ErrorKind::Corrupt,"Recovery compression failed");compressed.resize(written);
     }
     const auto& payload=level?compressed:data;const auto stored=std::uint32_t(payload.size());
-    if(b.size()+payload.size()+central.size()+name.size()*2+98>limits.archiveBytes)throw Error(ErrorKind::Limit,"Recovery archive exceeds budget");
+    if(b.size()+payload.size()+central.size()+name.size()*2+98+(zip64?76:0)>limits.archiveBytes)throw Error(ErrorKind::Limit,"Recovery archive exceeds budget");
     put32(b,0x04034b50);put16(b,20);put16(b,0x800);put16(b,level?8:0);put16(b,0);put16(b,33);put32(b,crc);put32(b,stored);put32(b,length);put16(b,std::uint32_t(name.size()));put16(b,0);b.insert(b.end(),name.begin(),name.end());b.insert(b.end(),payload.begin(),payload.end());
     put32(central,0x02014b50);put16(central,20);put16(central,20);put16(central,0x800);put16(central,level?8:0);put16(central,0);put16(central,33);put32(central,crc);put32(central,stored);put32(central,length);put16(central,std::uint32_t(name.size()));put16(central,0);put16(central,0);put16(central,0);put16(central,0);put32(central,0);put32(central,offset);central.insert(central.end(),name.begin(),name.end());
   }
-  const auto offset=std::uint32_t(b.size());b.insert(b.end(),central.begin(),central.end());put32(b,0x06054b50);put16(b,0);put16(b,0);put16(b,std::uint32_t(files.size()));put16(b,std::uint32_t(files.size()));put32(b,std::uint32_t(central.size()));put32(b,offset);put16(b,0);return b;
+  const auto offset=std::uint32_t(b.size());b.insert(b.end(),central.begin(),central.end());
+  if(zip64){const auto record=std::uint64_t(b.size());put32(b,0x06064b50);put64(b,44);put16(b,45);put16(b,45);put32(b,0);put32(b,0);put64(b,files.size());put64(b,files.size());put64(b,central.size());put64(b,offset);put32(b,0x07064b50);put32(b,0);put64(b,record);put32(b,1);}
+  put32(b,0x06054b50);put16(b,0);put16(b,0);put16(b,zip64?0xffff:std::uint32_t(files.size()));put16(b,zip64?0xffff:std::uint32_t(files.size()));put32(b,std::uint32_t(central.size()));put32(b,offset);put16(b,0);return b;
 }
 }
 Bytes encodeResourceArchive(const std::map<std::string,Bytes>& files,Limits limits,int compressionLevel,const std::map<std::string,int>& fileCompression){
@@ -87,7 +91,7 @@ Bytes encodeResourceArchive(const std::map<std::string,Bytes>& files,Limits limi
 }
 static EncodedProject encodeProject(const Document& d,Limits limits,bool recovery,int compression=0){
   if(d.active())throw Error(ErrorKind::Unsupported,"Commit or cancel the active stroke before saving");
-  if(d.width()<1||d.height()<1||d.width()>32768||d.height()>32768||std::uint64_t(d.width())*d.height()>64ull*1024*1024)
+  if(!editableImageDimensions(d.width(),d.height()))
     throw Error(ErrorKind::Unsupported,"Unsupported document canvas dimensions");
   // Format encoding retains independent RGBA/indexed owners. This does not admit
   // sparse external editing. Formal save separately validates reopen admission.
@@ -199,6 +203,9 @@ static EncodedProject encodeProject(const Document& d,Limits limits,bool recover
 
       for(const auto& resource:d.projectBrushes()){retained.insert(resource.metadata.dataFile);retained.insert(resource.metadata.colorsFile);}
       for(const auto& image:d.referenceImages())retained.insert("references/"+image.id+".rgba");
+      // Active-frame projection may replace a layer DTO surface. Retire the
+      // original registered fallback path using the same rule as dropped Cels.
+      for(const auto& old:sourceDocument.GetNamedArray(L"layers")){if(old.ValueType()!=JsonValueType::Object)continue;const auto file=textjson::str(old.GetObject(),L"dataFile");if(!file.empty()&&!retained.count(file))files.erase(file);}
       for(const auto& file:source->maskDataFiles)if(!retained.count(file))files.erase(file);
       for(const auto& m:source->masks)if(m.surface&&!retained.count(m.surface->dataFile))files.erase(m.surface->dataFile);
       for(const auto& layer:source->layers)if(layer.surface && !retained.count(layer.surface->dataFile))files.erase(layer.surface->dataFile);
@@ -209,7 +216,7 @@ static EncodedProject encodeProject(const Document& d,Limits limits,bool recover
     }
 
     if(d.outlineSettings())doc.Insert(L"outlineSettings",encodeOutlineSettings(*d.outlineSettings()));else if(doc.HasKey(L"outlineSettings"))doc.Remove(L"outlineSettings");
-    JsonObject display;if(doc.HasKey(L"displaySettings"))display=doc.GetNamedObject(L"displaySettings");JsonObject center;number(center,L"x",d.symmetryCenter().x);number(center,L"y",d.symmetryCenter().y);display.Insert(L"symmetryCenter",center);display.Insert(L"showPixelGrid",JsonValue::CreateBooleanValue(d.showPixelGrid()));display.Insert(L"showGrid",JsonValue::CreateBooleanValue(d.showCustomGrid()));JsonObject grid;const auto settings=d.customGrid();number(grid,L"x",settings.x);number(grid,L"y",settings.y);number(grid,L"width",settings.width);number(grid,L"height",settings.height);display.Insert(L"grid",grid);doc.Insert(L"displaySettings",display);
+    JsonObject display;if(doc.HasKey(L"displaySettings"))display=doc.GetNamedObject(L"displaySettings");JsonObject center;number(center,L"x",d.storedSymmetryCenter().x);number(center,L"y",d.storedSymmetryCenter().y);display.Insert(L"symmetryCenter",center);display.Insert(L"showPixelGrid",JsonValue::CreateBooleanValue(d.showPixelGrid()));display.Insert(L"showGrid",JsonValue::CreateBooleanValue(d.showCustomGrid()));JsonObject grid;const auto settings=d.customGrid();number(grid,L"x",settings.x);number(grid,L"y",settings.y);number(grid,L"width",settings.width);number(grid,L"height",settings.height);display.Insert(L"grid",grid);doc.Insert(L"displaySettings",display);
     JsonArray brushes;
     for(const auto& resource:d.projectBrushes()){
       JsonObject item;if(source&&doc.HasKey(L"customBrushes"))for(const auto& old:doc.GetNamedArray(L"customBrushes")){auto object=old.GetObject();if(winrt::to_string(object.GetNamedString(L"id"))==resource.metadata.id){item=object;break;}}

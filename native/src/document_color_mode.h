@@ -19,7 +19,8 @@ using Pixel=timeline::Pixel;
 enum class Mode {Rgba,Indexed,Grayscale};
 inline std::string_view name(Mode mode){return mode==Mode::Grayscale?"grayscale":mode==Mode::Indexed?"indexed":"rgba";}
 inline bool rgbaStorageMode(std::string_view mode){return mode=="rgba"||mode=="grayscale";}
-inline Mode editableMode(std::string_view mode){if(!rgbaStorageMode(mode))throw std::invalid_argument("Unsupported document color mode");return mode=="grayscale"?Mode::Grayscale:Mode::Rgba;}
+inline bool supportedMode(std::string_view mode){return rgbaStorageMode(mode)||mode=="indexed";}
+inline Mode editableMode(std::string_view mode){if(!supportedMode(mode))throw std::invalid_argument("Unsupported document color mode");return mode=="indexed"?Mode::Indexed:mode=="grayscale"?Mode::Grayscale:Mode::Rgba;}
 enum class PixelFormat {Rgba32,Rgb24,Rgb565,Rgb555,Rgb332,Rgba4444,Rgba5551,Argb1555};
 inline constexpr std::array<std::string_view,8> pixelFormatNames{{"rgba32","rgb24","rgb565","rgb555","rgb332","rgba4444","rgba5551","argb1555"}};
 inline std::optional<PixelFormat> pixelFormat(std::string_view name){for(std::size_t i=0;i<pixelFormatNames.size();++i)if(pixelFormatNames[i]==name)return PixelFormat(i);return {};}

@@ -1,0 +1,296 @@
+{
+  "variants": [
+    {
+      "normal": "tool-smooth-normal",
+      "alias": "large.tool-smooth",
+      "file": "tool-smooth.png",
+      "source": "tool-smooth.svg"
+    },
+    {
+      "normal": "tool-pencil-normal",
+      "alias": "large.tool-pencil",
+      "file": "tool-pencil.png",
+      "source": "tool-pencil.svg"
+    },
+    {
+      "normal": "tool-airbrush-normal",
+      "alias": "large.tool-airbrush",
+      "file": "tool-airbrush.png",
+      "source": "tool-airbrush.svg"
+    },
+    {
+      "normal": "tool-eraser-normal",
+      "alias": "large.tool-eraser",
+      "file": "tool-eraser.png",
+      "source": "tool-eraser.svg"
+    },
+    {
+      "normal": "tool-magic-eraser-normal",
+      "alias": "large.tool-magic-eraser",
+      "file": "tool-magic-eraser.png",
+      "source": "tool-magic-eraser.svg"
+    },
+    {
+      "normal": "tool-liquify-normal",
+      "alias": "large.tool-liquify",
+      "file": "tool-liquify.png",
+      "source": "tool-liquify.svg"
+    },
+    {
+      "normal": "selection-rectangle-normal",
+      "alias": "large.selection-rectangle",
+      "file": "selection-rectangle.png",
+      "source": "selection-rectangle.svg"
+    },
+    {
+      "normal": "selection-ellipse-normal",
+      "alias": "large.selection-ellipse",
+      "file": "selection-ellipse.png",
+      "source": "selection-ellipse.svg"
+    },
+    {
+      "normal": "selection-lasso-normal",
+      "alias": "large.selection-lasso",
+      "file": "selection-lasso.png",
+      "source": "selection-lasso.svg"
+    },
+    {
+      "normal": "selection-polygon-lasso-normal",
+      "alias": "large.selection-polygon-lasso",
+      "file": "selection-polygon-lasso.png",
+      "source": "selection-polygon-lasso.svg"
+    },
+    {
+      "normal": "selection-magic-normal",
+      "alias": "large.selection-magic",
+      "file": "selection-magic.png",
+      "source": "selection-magic.svg"
+    },
+    {
+      "normal": "selection-brush-normal",
+      "alias": "large.selection-brush",
+      "file": "selection-brush.png",
+      "source": "selection-brush.svg"
+    },
+    {
+      "normal": "tool-move-normal",
+      "alias": "large.tool-move",
+      "file": "tool-move.png",
+      "source": "tool-move.svg"
+    },
+    {
+      "normal": "tool-slice-normal",
+      "alias": "large.tool-slice",
+      "file": "tool-slice.png",
+      "source": "tool-slice.svg"
+    },
+    {
+      "normal": "shape-rectangle-normal",
+      "alias": "large.shape-rectangle",
+      "file": "shape-rectangle.png",
+      "source": "shape-rectangle.svg"
+    },
+    {
+      "normal": "shape-rectangle-fill-normal",
+      "alias": "large.shape-rectangle-fill",
+      "file": "shape-rectangle-fill.png",
+      "source": "shape-rectangle-fill.svg"
+    },
+    {
+      "normal": "shape-ellipse-normal",
+      "alias": "large.shape-ellipse",
+      "file": "shape-ellipse.png",
+      "source": "shape-ellipse.svg"
+    },
+    {
+      "normal": "shape-ellipse-fill-normal",
+      "alias": "large.shape-ellipse-fill",
+      "file": "shape-ellipse-fill.png",
+      "source": "shape-ellipse-fill.svg"
+    },
+    {
+      "normal": "shape-freeform-normal",
+      "alias": "large.shape-freeform",
+      "file": "shape-freeform.png",
+      "source": "shape-freeform.svg"
+    },
+    {
+      "normal": "shape-polygon-normal",
+      "alias": "large.shape-polygon",
+      "file": "shape-polygon.png",
+      "source": "shape-polygon.svg"
+    },
+    {
+      "normal": "shape-line-normal",
+      "alias": "large.shape-line",
+      "file": "shape-line.png",
+      "source": "shape-line.svg"
+    },
+    {
+      "normal": "shape-curve-normal",
+      "alias": "large.shape-curve",
+      "file": "shape-curve.png",
+      "source": "shape-curve.svg"
+    },
+    {
+      "normal": "tool-fill-normal",
+      "alias": "large.tool-fill",
+      "file": "tool-fill.png",
+      "source": "tool-fill.svg"
+    },
+    {
+      "normal": "tool-eyedropper-normal",
+      "alias": "large.tool-eyedropper",
+      "file": "tool-eyedropper.png",
+      "source": "tool-eyedropper.svg"
+    },
+    {
+      "normal": "tool-hand-normal",
+      "alias": "large.tool-hand",
+      "file": "tool-hand.png",
+      "source": "tool-hand.svg"
+    },
+    {
+      "normal": "tool-zoom-normal",
+      "alias": "large.tool-zoom",
+      "file": "tool-zoom.png",
+      "source": "tool-zoom.svg"
+    },
+    {
+      "normal": "tool-rotate-normal",
+      "alias": "large.tool-rotate",
+      "file": "tool-rotate.png",
+      "source": "tool-rotate.svg"
+    },
+    {
+      "normal": "tool-text-normal",
+      "alias": "large.tool-text",
+      "file": "tool-text.png",
+      "source": "tool-text.svg"
+    },
+    {
+      "normal": "tool-gradient-normal",
+      "alias": "large.tool-gradient-6-6",
+      "file": "tool-gradient-6-6.png",
+      "source": "tool-gradient-6-6.svg"
+    }
+  ],
+  "tools": [
+    {
+      "id": "pencil",
+      "shortcut": "tool.pencil"
+    },
+    {
+      "id": "airbrush",
+      "shortcut": "tool.airbrush"
+    },
+    {
+      "id": "smooth",
+      "shortcut": "tool.smooth"
+    },
+    {
+      "id": "eraser",
+      "shortcut": "tool.eraser"
+    },
+    {
+      "id": "magic-eraser",
+      "shortcut": "tool.magicEraser"
+    },
+    {
+      "id": "liquify",
+      "shortcut": "tool.liquify"
+    },
+    {
+      "id": "selection.rectangle",
+      "shortcut": "tool.selection"
+    },
+    {
+      "id": "selection.ellipse",
+      "shortcut": "tool.selection.ellipse"
+    },
+    {
+      "id": "selection.lasso",
+      "shortcut": "lasso"
+    },
+    {
+      "id": "selection.polygon-lasso",
+      "shortcut": "polygonLasso"
+    },
+    {
+      "id": "selection.magic",
+      "shortcut": "magic"
+    },
+    {
+      "id": "selection.brush",
+      "shortcut": "tool.selection"
+    },
+    {
+      "id": "shape.rectangle-outline",
+      "shortcut": "tool.shape.rectangleOutline"
+    },
+    {
+      "id": "shape.rectangle",
+      "shortcut": "tool.shape.rectangle"
+    },
+    {
+      "id": "shape.ellipse-outline",
+      "shortcut": "tool.shape.ellipseOutline"
+    },
+    {
+      "id": "shape.ellipse",
+      "shortcut": "tool.shape.ellipse"
+    },
+    {
+      "id": "shape.freeform",
+      "shortcut": "tool.shape.freeform"
+    },
+    {
+      "id": "shape.polygon",
+      "shortcut": "tool.shape.polygon"
+    },
+    {
+      "id": "line.line",
+      "shortcut": "tool.line"
+    },
+    {
+      "id": "line.curve",
+      "shortcut": "tool.curve"
+    },
+    {
+      "id": "fill.bucket",
+      "shortcut": "tool.fill"
+    },
+    {
+      "id": "fill.gradient",
+      "shortcut": "tool.fill.gradient"
+    },
+    {
+      "id": "text",
+      "shortcut": "tool.text"
+    },
+    {
+      "id": "move.move",
+      "shortcut": "tool.move"
+    },
+    {
+      "id": "move.slice",
+      "shortcut": "tool.slice"
+    },
+    {
+      "id": "eyedropper",
+      "shortcut": "tool.eyedropper"
+    },
+    {
+      "id": "hand",
+      "shortcut": "tool.hand"
+    },
+    {
+      "id": "zoom",
+      "shortcut": "tool.zoom"
+    },
+    {
+      "id": "rotate",
+      "shortcut": "tool.rotate"
+    }
+  ]
+}

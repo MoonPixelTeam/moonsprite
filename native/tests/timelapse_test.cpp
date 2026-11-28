@@ -138,7 +138,7 @@ int main(){try{indexedCapture();linkedFrameRecording();localRecordingReadContrac
  }
  const auto originalPath=root/"sequence-original.png";CHECK(writeRecordingSequence(images,read,{originalPath},false,100,{},{},ExportProtection::BlurNoise)==1);CHECK(decodeRecordingPng(bytes(originalPath)).pixels==before);
  CHECK(images.snapshots[0].data==retained&&!images.snapshots[0].local&&source.pixels()==before&&source.revision()==revision&&source.historySize()==history&&!source.dirty());
- Frame wide;wide.width=5;wide.height=1;Frame square;square.width=square.height=4;const auto summary=imageOutputDimensions({wide,square},200);CHECK(summary.width==10&&summary.height==2);CHECK(imageOutputDimensions({},200).width==0);
+ Frame wide;wide.width=5;wide.height=1;Frame square;square.width=square.height=4;const auto summary=imageOutputDimensions({wide,square},200);CHECK(summary.width==10&&summary.height==2);CHECK(imageOutputDimensions({},200).width==0);Frame fractional;fractional.width=1000;fractional.height=1;CHECK(imageOutputDimensions({fractional},100.25).width==1003);
 }
 {
  const auto blocked=root/"capture-export-blocked";{std::ofstream file(blocked);file<<"owned-capture-obstacle";}

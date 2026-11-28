@@ -1,22 +1,82 @@
 #include "editor.h"
-#include "background_preset_library.h"
+#include "background_preset_load.h"
+#include "background_preset_grid.h"
+#include "preview_task.h"
 #include "ui_frame_capture.h"
 #include "background_layer.h"
 #include "image_decode.h"
 #include <shellapi.h>
 namespace moon::editor {
 class BackgroundDialog final:public PixelDialog {
- const PixelFont& font_;const Skin& skin_;const Skin& icons_;std::filesystem::path directory_;PixelDropdown* choices_;PixelButton *create_,*cancel_,*close_,*folder_,*refresh_;std::vector<std::filesystem::path> files_;std::vector<timeline::Surface> tiles_;std::string error_;bool accepted_=false;int selected_=0;std::function<void(const timeline::Surface&,bool)> commit_;
- void load(){const auto previous=selected_>0&&selected_<=int(files_.size())?files_[selected_-1]:std::filesystem::path{};files_.clear();tiles_.clear();error_.clear();std::vector<std::u32string> names{U"纯色"};int failed=0;try{BackgroundPresetLibrary library(directory_);std::vector<std::filesystem::path> paths;for(const auto& e:std::filesystem::directory_iterator(directory_))if(e.is_regular_file()&&e.path().extension()==L".png")paths.push_back(e.path());std::sort(paths.begin(),paths.end());for(const auto& path:paths)try{std::ifstream file(path,std::ios::binary);std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(file)),{});BackgroundPresetLibrary::validatePng(bytes);auto image=openRasterImage(path);auto slot=image.timeline().resolveSurface(image.cel().id);if(!slot.surface)throw std::runtime_error("Missing decoded preset");tiles_.push_back(*slot.surface);files_.push_back(path);auto stem=path.stem().u8string();names.push_back(stem=="grid"?U"网格":stem=="stripes"?U"条纹":stem=="diamond"?U"菱形":stem=="diamond-nested"?U"嵌套菱形":stem=="circles"?U"圆环":path.stem().u32string());}catch(const std::exception&){++failed;}}catch(const std::exception& e){error_=e.what();}if(failed)error_="部分背景预设读取失败（"+std::to_string(failed)+"）";selected_=0;for(std::size_t i=0;i<files_.size();++i)if(files_[i]==previous)selected_=int(i)+1;choices_->setOptions(names);choices_->setSelectedIndex(selected_);invalidate();}
+ const PixelFont& font_;const Skin& skin_;const Skin& icons_;std::filesystem::path directory_;
+ BackgroundPresetGrid* choices_;PixelButton* path_;PixelButton *create_,*cancel_,*close_,*folder_,*refresh_;ui::TooltipManager pathTips_;
+ std::vector<std::filesystem::path> files_;std::vector<timeline::Surface> tiles_;std::u32string error_;int selected_=0;
+ std::function<void(const timeline::Surface&,bool)> commit_;
+ workspace::PreviewTask<BackgroundPresetLoad> loadWork_;ui::Timer loadTimer_;bool loading_=false;
+ std::u32string stateText()const{return error_;}
+ int stateHeight(int width)const{if(error_.empty())return 0;return int(preferenceLines(font_,stateText(),std::max(100,width-12)).size())*12;}
+ void loadTick(){
+  if(choices_->interacting())return; // Keep a pressed card alive until release.
+  const auto directory=directory_;
+  auto result=loadWork_.poll(1,[directory]()->std::optional<BackgroundPresetLoad>{return BackgroundPresetLoad{directory};},runBackgroundPresetLoad,workspace::PreviewClock::now());
+  if(!result)return;
+  loading_=false;loadTimer_.stop();refresh_->setEnabled(true);
+  const auto previous=selected_>0&&selected_<=int(files_.size())?files_[selected_-1]:std::filesystem::path{};
+  files_.clear();tiles_.clear();std::vector<std::string> ids{"moonsprite:solid"};std::vector<std::u32string> names{text(U"layers.backgroundPattern.solid")};
+  if(!result->error.empty()||!result->task||result->cancelled)error_=text(U"layers.backgroundPresetReadError");
+  else{
+   for(auto& loaded:result->task->presets){ids.push_back(loaded.preset.id);names.push_back(label(loaded.preset));files_.push_back(std::filesystem::u8path(loaded.preset.filePath));tiles_.push_back(std::move(loaded.tile));}
+   if(result->task->failed){error_=text(U"layers.backgroundPresetSomeFailed");const auto marker=error_.find(U"{count}");if(marker!=std::u32string::npos)error_.replace(marker,7,unicodeText(std::to_string(result->task->failed)));}
+  }
+  selected_=0;for(std::size_t i=0;i<files_.size();++i)if(files_[i]==previous)selected_=int(i)+1;
+  auto displayTiles=tiles_;displayTiles.insert(displayTiles.begin(),solidPreview());choices_->setItems(std::move(ids),std::move(names),displayTiles,selected_);choices_->state(files_.empty()?text(U"layers.backgroundPresetEmpty"):U"");if(!bounds().isEmpty()){ui::ResizeEvent event(this,bounds());onResize(event);}invalidate();
+ }
+ std::u32string text(const char32_t* key)const{return preferenceMessage(const_cast<BackgroundDialog&>(*this),key);}
+ std::u32string label(const StoredBackgroundPreset& preset)const{
+  auto id=preset.id;for(auto& c:id)if(c>='A'&&c<='Z')c+=32;
+  const std::pair<const char*,const char32_t*> keys[]={{"grid.png",U"layers.backgroundPattern.grid"},{"stripes.png",U"layers.backgroundPattern.stripes"},{"diamond.png",U"layers.backgroundPattern.diamond"},{"diamond-nested.png",U"layers.backgroundPattern.diamond-nested"},{"circles.png",U"layers.backgroundPattern.circles"}};
+  for(const auto& [name,key]:keys)if(id==name)return text(key);return unicodeText(preset.name);
+ }
+ int descriptionBottom(int width)const{return DialogLayout::bodyTop+int(preferenceLines(font_,text(U"layers.backgroundDialogDescription"),std::max(100,width-12)).size())*12;}
+ void load(){
+  // Legacy keeps the last successful choices usable while refreshing. Only
+  // the current generation may publish; closing cancels without joining I/O.
+  error_.clear();loading_=true;refresh_->setEnabled(false);choices_->state(files_.empty()?text(U"layers.backgroundPresetLoading"):U"");
+  loadWork_.request(1,workspace::PreviewIntent::Preview,workspace::PreviewClock::now());
+  loadTimer_.start();loadTick();invalidate();
+ }
 public:
- BackgroundDialog(const PixelFont& f,const Skin& s,const Skin& icons,std::filesystem::path directory,std::function<void(const timeline::Surface&,bool)> commit):PixelDialog(s,"",ui::PopupWindow::ClickBehavior::CloseOnClickInOtherWindow),font_(f),skin_(s),icons_(icons),directory_(std::move(directory)),commit_(std::move(commit)){setAutoRemap(false);setWantFocus(true);choices_=new PixelDropdown(f,s);addChild(choices_);choices_->changed=[this](int i){selected_=i;invalidate();};create_=new PixelButton(f,s,U"创建背景图层",[this]{try{if(selected_==0){timeline::Surface solid;solid.width=solid.height=1;solid.pixels={backgroundPatternColor("solid",0,0)};commit_(solid,true);}else commit_(tiles_.at(selected_-1),false);accepted_=true;closeWindow(nullptr);}catch(const std::exception& e){error_=e.what();invalidate();}});cancel_=new PixelButton(f,s,U"取消",[this]{closeWindow(nullptr);});close_=new PixelButton(f,s,U"",[this]{closeWindow(nullptr);});close_->icon="close";close_->iconSkin=&icons_;close_->skinStyle="icon_button";folder_=new PixelButton(f,s,U"打开预设文件夹",[this]{const auto result=reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",directory_.c_str(),nullptr,nullptr,SW_SHOWNORMAL));if(result<=32){error_="无法打开预设文件夹";invalidate();}});folder_->icon="folderOpen";folder_->iconSkin=&icons_;folder_->bareIconWithCaption=true;refresh_=new PixelButton(f,s,U"刷新",[this]{load();});refresh_->icon="refresh";refresh_->iconSkin=&icons_;refresh_->bareIconWithCaption=true;for(auto b:{create_,cancel_,close_,folder_,refresh_})addChild(b);load();}
- gfx::Size minimumDialogSize(int)const override{return {360*uiScale,310*uiScale};}
- void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());const auto r=bounds();choices_->setBounds({r.x+6*uiScale,r.y+60*uiScale,r.w-12*uiScale,20*uiScale});folder_->setBounds({r.x+6*uiScale,r.y+86*uiScale,116*uiScale,20*uiScale});refresh_->setBounds({r.x+124*uiScale,r.y+86*uiScale,50*uiScale,20*uiScale});create_->setBounds({r.x2()-102*uiScale,r.y2()-26*uiScale,96*uiScale,20*uiScale});cancel_->setBounds({r.x2()-162*uiScale,r.y2()-26*uiScale,58*uiScale,20*uiScale});layoutHeaderButton(close_);}
- void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,U"新建背景图层");font_.draw(g,U"置于底层，不切换当前编辑目标。",r.x+6,r.y+27,skin_["text"]);font_.draw(g,U"背景预设",r.x+6,r.y+48,skin_["muted"]);const gfx::Rect preview(r.x+6,r.y+112,r.w-12,std::max(1,r.h-170));const auto tile=selected_==0?timeline::Surface{1,1,0,0,{},{},{backgroundPatternColor("solid",0,0)}}:tiles_.at(selected_-1);for(int y=0;y<preview.h;++y)for(int x=0;x<preview.w;++x){const auto p=tile.pixels[std::size_t(y%tile.height)*tile.width+x%tile.width];g.fillRect(gfx::rgba(p&255,(p>>8)&255,(p>>16)&255,p>>24),{preview.x+x,preview.y+y,1,1});}if(!error_.empty())font_.draw(g,unicodeText(error_),r.x+6,r.y2()-48,skin_["text"]);}
+ BackgroundDialog(const PixelFont& f,const Skin& s,const Skin& icons,std::filesystem::path directory,std::function<void(const timeline::Surface&,bool)> commit,std::shared_ptr<PreferencesLanguage> language)
+ :PixelDialog(s,"",ui::PopupWindow::ClickBehavior::CloseOnClickInOtherWindow),font_(f),skin_(s),icons_(icons),directory_(std::move(directory)),commit_(std::move(commit)),loadTimer_(16,this){
+  if(language)setProperty(language);setAutoRemap(false);setWantFocus(true);choices_=new BackgroundPresetGrid(f,s);addChild(choices_);choices_->changed=[this](int i){selected_=i;invalidate();};choices_->setItems({"moonsprite:solid"},{text(U"layers.backgroundPattern.solid")},{solidPreview()},0);
+  path_=new PixelButton(f,s,unicodeText(directory_.u8string()),[]{});path_->labelOnly=true;path_->transparentLabel=true;path_->setFocusStop(false);addChild(path_);pathTips_.addTooltipFor(path_,directory_.u8string());loadTimer_.Tick.connect([this]{loadTick();});
+  create_=new PixelButton(f,s,text(U"layers.createBackground"),[this]{try{if(selected_==0){timeline::Surface solid;solid.width=solid.height=1;solid.pixels={backgroundPatternColor("solid",0,0)};commit_(solid,true);}else commit_(tiles_.at(selected_-1),false);closeWindow(nullptr);}catch(const std::exception& e){error_=unicodeText(e.what());invalidate();}});
+  create_->icon="image";create_->iconSkin=&icons_;create_->iconWithCaption=true;
+  cancel_=new PixelButton(f,s,text(U"common.cancel"),[this]{closeWindow(nullptr);});close_=new PixelButton(f,s,U"",[this]{closeWindow(nullptr);});close_->icon="close";close_->iconSkin=&icons_;close_->skinStyle="icon_button";
+  folder_=new PixelButton(f,s,text(U"layers.openBackgroundPresetFolder"),[this]{try{std::filesystem::create_directories(directory_);const auto result=reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",directory_.c_str(),nullptr,nullptr,SW_SHOWNORMAL));if(result<=32)throw std::runtime_error("Cannot open background preset folder");}catch(const std::exception&){error_=text(U"layers.backgroundPresetOpenError");invalidate();}});folder_->icon="folderOpen";folder_->iconSkin=&icons_;folder_->bareIconWithCaption=true;
+  refresh_=new PixelButton(f,s,text(U"palette.refresh"),[this]{load();});refresh_->icon="refresh";refresh_->iconSkin=&icons_;refresh_->bareIconWithCaption=true;for(auto b:{create_,cancel_,close_,folder_,refresh_})addChild(b);load();
+ }
+ ~BackgroundDialog(){loadTimer_.stop();loadWork_.cancel();}
+ gfx::Size minimumDialogSize(int)const override{const int width=std::max({360,font_.measure(text(U"layers.newBackground"))+36,font_.measure(folder_->caption)+font_.measure(refresh_->caption)+70,font_.measure(create_->caption)+font_.measure(cancel_->caption)+58});return {width*uiScale,std::max(310,descriptionBottom(width)+220)*uiScale};}
+ void onResize(ui::ResizeEvent& ev)override{
+  setBoundsQuietly(ev.bounds());const auto r=bounds();const int y=descriptionBottom(r.w/uiScale)+6;
+  const int folderWidth=std::max(116,font_.measure(folder_->caption)+28),refreshWidth=std::max(50,font_.measure(refresh_->caption)+28);
+  path_->setBounds({r.x+6*uiScale,r.y+y*uiScale,r.w-12*uiScale,12*uiScale});auto pathLabel=unicodeText(directory_.u8string());if(font_.measure(pathLabel)>r.w/uiScale-12){while(!pathLabel.empty()&&font_.measure(pathLabel+U"…")>r.w/uiScale-12)pathLabel.pop_back();pathLabel+=U"…";}path_->caption=std::move(pathLabel);
+  folder_->setBounds({r.x+6*uiScale,r.y+(y+18)*uiScale,folderWidth*uiScale,20*uiScale});refresh_->setBounds({r.x+(folderWidth+8)*uiScale,r.y+(y+18)*uiScale,refreshWidth*uiScale,20*uiScale});
+  const int top=y+44,bottom=r.h/uiScale-32-stateHeight(r.w/uiScale);choices_->setBounds({r.x+6*uiScale,r.y+top*uiScale,r.w-12*uiScale,std::max(1,bottom-top)*uiScale});
+  const int createWidth=std::max(96,font_.measure(create_->caption)+28),cancelWidth=std::max(58,font_.measure(cancel_->caption)+16);create_->setBounds({r.x2()-(createWidth+6)*uiScale,r.y2()-26*uiScale,createWidth*uiScale,20*uiScale});cancel_->setBounds({create_->bounds().x-(cancelWidth+2)*uiScale,r.y2()-26*uiScale,cancelWidth*uiScale,20*uiScale});layoutHeaderButton(close_);
+ }
+ void paintDialogContents(ui::PaintEvent& ev)override{
+  auto& g=*ev.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,text(U"layers.newBackground"));int y=DialogLayout::bodyTop;
+  for(const auto& line:preferenceLines(font_,text(U"layers.backgroundDialogDescription"),std::max(100,r.w-12))){font_.draw(g,line,r.x+6,r.y+y,skin_["text"]);y+=12;}
+  if(!error_.empty()){int ey=r.y2()-32-int(preferenceLines(font_,error_,r.w-12).size())*12;for(const auto& line:preferenceLines(font_,error_,r.w-12)){font_.draw(g,line,r.x+6,ey,skin_["text"]);ey+=12;}}
+ }
+
+ static const timeline::Surface& solidPreview(){static const timeline::Surface tile{1,1,0,0,{},{},{backgroundPatternColor("solid",0,0)}};return tile;}
  bool onProcessMessage(ui::Message* msg)override{if(processDialogGeometry(msg))return true;if(msg->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(msg)->scancode()==ui::kKeyEsc){closeWindow(nullptr);return true;}return PixelPopupWindow::onProcessMessage(msg);}
  void smokeCreate(){create_->Click();}
 };
-void Editor::showBackgroundLayer(bool verify){if(!documentOpen_||homeOpen_||pending_!=Pending::None)return;BackgroundDialog popup(font_,skin_,toolIcons_,smoke_?assets_.parent_path()/"background-dialog-smoke-owned":backgroundPresetDirectory(),[this](const auto& tile,bool solid){currentDocument().createBackgroundLayer(tile,solid);});popup.setDisplay(display(),false);const auto area=bounds();const int w=std::min(area.w-12*uiScale,420*uiScale),h=std::min(area.h-12*uiScale,320*uiScale);popup.setBounds({area.center().x-w/2,area.center().y-h/2,w,h});ui::Timer timer(120,&popup);if(verify){timer.Tick.connect([&]{timer.stop();writeSmokeFrame(popup.display()->nativeSurface().get(),assets_.parent_path()/"background-dialog-smoke.bmp");popup.smokeCreate();});timer.start();}popup.openWindowInForeground();requestFocus();refresh();}
+void Editor::showBackgroundLayer(bool verify){if(!documentOpen_||homeOpen_||pending_!=Pending::None)return;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));BackgroundDialog popup(font_,skin_,toolIcons_,smoke_?assets_.parent_path()/"background-dialog-smoke-owned":backgroundPresetDirectory(),[this](const auto& tile,bool solid){currentDocument().createBackgroundLayer(tile,solid);},preferencesLanguage(*this));popup.setDisplay(display(),false);const auto area=bounds();const auto minimum=popup.minimumDialogSize(area.w);const int w=std::max(minimum.w,std::min(area.w-12*uiScale,420*uiScale)),h=std::max(minimum.h,std::min(area.h-12*uiScale,320*uiScale));popup.setBounds({area.center().x-w/2,area.center().y-h/2,w,h});ui::Timer timer(120,&popup);if(verify){timer.Tick.connect([&]{timer.stop();writeSmokeFrame(popup.display()->nativeSurface().get(),assets_.parent_path()/"background-dialog-smoke.bmp");popup.smokeCreate();});timer.start();}popup.openWindowInForeground();requestFocus();refresh();}
 void Editor::smokeBackgroundLayers(){smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;replaceDocumentForSmoke(Document(8,6));refresh();const auto active=currentDocument().layer().id;const auto history=currentDocument().historySize();showBackgroundLayer(true);if(currentDocument().timeline().state().layers.size()!=2||currentDocument().layer().id!=active||currentDocument().historySize()!=history+1||!currentDocument().timeline().state().layers.back().background)throw std::runtime_error("Background dialog creation changed editing focus or history");const auto background=currentDocument().timeline().state().layers.back().id;if(!menuCommands_.connected("convertLayerToBackground")||!menuCommands_.connected("convertLayerToRaster"))throw std::runtime_error("Background commands missing");currentDocument().selectLayer(background);menuCommands_.invoke("convertLayerToRaster");if(currentDocument().layer().background)throw std::runtime_error("Actual convert-to-raster command");menuCommands_.invoke("convertLayerToBackground");if(!currentDocument().layer().background)throw std::runtime_error("Actual convert-to-background command");replaceDocumentForSmoke(Document());refresh();}
 }
 

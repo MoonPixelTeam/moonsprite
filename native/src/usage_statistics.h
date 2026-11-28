@@ -8,13 +8,14 @@
 namespace moon::usage {
 using Milliseconds=std::int64_t;
 struct Data {
- bool enabled=true;std::string firstUsedAt,updatedAt;
- std::uint64_t launchCount=0,totalUsageMs=0,longestSessionMs=0,completedSessionCount=0,newProjectCount=0,saveCount=0,exportCount=0,drawingTimeMs=0,drawingStrokeCount=0;
- std::map<std::string,std::uint64_t> exportFormats,dailyUsageMs;
- std::array<std::uint64_t,24> hourlyUsageMs{};
+ bool enabled=true;std::optional<std::string> firstUsedAt;std::string updatedAt;
+ double launchCount=0,totalUsageMs=0,longestSessionMs=0,completedSessionCount=0,newProjectCount=0,saveCount=0,exportCount=0,drawingTimeMs=0,drawingStrokeCount=0;
+ std::map<std::string,double> exportFormats,dailyUsageMs;
+ std::array<double,24> hourlyUsageMs{};
 };
-struct Period {std::string key;std::uint64_t usageMs=0;};
-struct Summary {Data data;std::size_t totalUsageDays=0,consecutiveUsageDays=0;std::uint64_t last7DaysMs=0,last30DaysMs=0,averageSessionMs=0;std::optional<int> mostActiveHour;std::vector<Period> dailyTrend,weeklyTrend;};
+struct Period {std::string key;double usageMs=0;};
+struct Summary {Data data;std::size_t totalUsageDays=0,consecutiveUsageDays=0;double last7DaysMs=0,last30DaysMs=0,averageSessionMs=0;std::optional<int> mostActiveHour;std::vector<Period> dailyTrend,weeklyTrend;};
+std::string displayNumber(double);
 Milliseconds now();
 Milliseconds localTime(int year,int month,int day,int hour=0,int minute=0,int second=0);
 std::string isoTime(Milliseconds);

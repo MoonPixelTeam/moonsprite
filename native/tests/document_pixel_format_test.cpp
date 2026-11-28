@@ -215,4 +215,14 @@ static void indexedModeConversion(){
  }
 }
 
-int main(){try{winrt::init_apartment();mixedPixelFormat();mixedColorModeConversion();indexedModeConversion();grayscaleContract();grayscaleTiles();grayscaleResourceHistory();for(unsigned i=0;i<8;++i){std::cout<<"format "<<i<<std::endl;const auto format=Format(i);conversion(format,false);conversion(format,true);tools(format);scriptsAndHistory(format);transforms(format);dynamicsAndAa(format);linkedLayersAndResources(format);localHistoryFormat(format);preferences::RuntimeSettings p;p.set("colorLayers.pixelFormat.Select",std::to_string(i));std::istringstream encoded(p.encode());CHECK(preferences::RuntimeSettings::decode(encoded).index("colorLayers.pixelFormat.Select")==int(i));}manifestFallback();std::cout<<"Eight RGBA pixel formats: conversion/tools/preview/history/script/save/recovery passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+static void indexedCreation(){
+ auto d=Document::withBuiltinPalette(9,7,U"Indexed creation",color_mode::Mode::Indexed);
+ CHECK(d.colorMode()==color_mode::Mode::Indexed&&d.activeSurface().format==timeline::RasterFormat::Indexed);
+ CHECK(d.width()==9&&d.height()==7&&d.historySize()==0&&!d.canUndo());
+ CHECK(d.palette().entries.size()==33&&d.palette().entries.front().id==0&&d.palette().entries.front().color==0&&d.palette().nextId==33);
+ const auto order=d.palette().order();CHECK(order.size()==33&&order.front()==0&&order.back()==32);
+ CHECK(d.palette().slots.size()%d.palette().columns==0&&d.canvasPixels()==std::vector<Pixel>(63,0));roundtrip(d);
+ const auto ink=d.palette().entries[2].color;d.beginStroke({0,0},ink);d.commitStroke();CHECK(d.historySize()==1&&d.canvasPixels().front()==2);const auto raw=d.canvasPixels();
+ CHECK(d.convertColorMode(color_mode::Mode::Rgba)&&d.wandReferencePixels(false).front()==ink);d.undo();CHECK(d.colorMode()==color_mode::Mode::Indexed&&d.canvasPixels()==raw);d.redo();CHECK(d.colorMode()==color_mode::Mode::Rgba);roundtrip(d);
+}
+int main(){try{winrt::init_apartment();indexedCreation();mixedPixelFormat();mixedColorModeConversion();indexedModeConversion();grayscaleContract();grayscaleTiles();grayscaleResourceHistory();for(unsigned i=0;i<8;++i){std::cout<<"format "<<i<<std::endl;const auto format=Format(i);conversion(format,false);conversion(format,true);tools(format);scriptsAndHistory(format);transforms(format);dynamicsAndAa(format);linkedLayersAndResources(format);localHistoryFormat(format);preferences::RuntimeSettings p;p.set("colorLayers.pixelFormat.Select",std::to_string(i));std::istringstream encoded(p.encode());CHECK(preferences::RuntimeSettings::decode(encoded).index("colorLayers.pixelFormat.Select")==int(i));}manifestFallback();std::cout<<"Eight RGBA pixel formats: conversion/tools/preview/history/script/save/recovery passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

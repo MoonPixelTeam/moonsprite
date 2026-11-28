@@ -17,10 +17,10 @@ struct SaveVersion {
 
   static SaveVersion capture(const Document& document) {
     return {document.identity(),document.revision(),document.contentRevision(),
-            document.symmetryCenter(),document.layerPanelState()};
+            document.storedSymmetryCenter(),document.layerPanelState()};
   }
   bool matches(const Document& document) const {
-    const auto center=document.symmetryCenter();
+    const auto center=document.storedSymmetryCenter();
     return document.identity()==identity&&document.revision()==revision&&
       document.contentRevision()==contentRevision&&center.x==symmetry.x&&
       center.y==symmetry.y&&document.layerPanelState()==panel&&!document.active();
@@ -34,7 +34,7 @@ template<class Result> struct SaveTask {
   SaveVersion version;
   std::filesystem::path path;
   bool image=false,sourceOnly=false,portableTimelapse=false;
-  int scale=100;
+  int scale=100;bool pngRgba=false;
   std::chrono::steady_clock::time_point started;
   std::optional<DocumentSnapshot> snapshot;
   std::future<Result> worker;
@@ -77,7 +77,10 @@ bool acceptSaveResult(Document& document,std::filesystem::path& savedPath,
     acceptImage(document,job.path,job.sourceOnly,exact);
     if(!job.sourceOnly)savedPath.swap(nextPath);
   }else{
-    document.acceptSaved(std::move(result.projectId),std::move(result.bytes),exact);
+    auto nextName=job.path.filename().u32string();
+    // Legacy portable saves update path/save point but stay outside the live incremental baseline.
+    document.acceptSaved(std::move(result.projectId),std::move(result.bytes),exact,!job.portableTimelapse);
+    document.setFileName(std::move(nextName));
     savedPath.swap(nextPath);
   }
   return exact;

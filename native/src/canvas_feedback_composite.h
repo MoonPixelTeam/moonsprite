@@ -2,6 +2,14 @@
 #include "document.h"
 #include "layer_compositor.h"
 namespace moon {
+// document-model readLayerVisibleColorAt: first palette entry wins, and a
+// sparse mask does not affect pixels outside its stored rectangle.
+inline Pixel layerToolColorAt(const Document& doc,const DocumentLayer& layer,const timeline::Surface& source,int x,int y,const RasterColorContext& colors){
+ const auto at=raster::worldIndex(source,x,y);Pixel value=at?colors.toolColor(source.format,source.pixels[*at]):0;
+ if(!(value>>24))return value;
+ if(const auto* mask=timeline::resolvedMask(doc.timeline().state(),layer.id,doc.frame().id);mask&&mask->visible){if(const auto index=raster::worldIndex(mask->surface,x,y)){const auto coverage=timeline::maskCoverage(mask->surface.pixels[*index]);value=(value&0xffffffu)|((((value>>24)*coverage+127)/255)<<24);}}
+ return value;
+}
 // Legacy selection feedback samples the displayed document, including floats.
 inline std::vector<Pixel> selectionFeedbackComposite(const Document& doc,PixelRegion region){
  const RasterColorContext colors(doc.displayPalette().entries,doc.displayPalette().order(),doc.colorMode(),doc.pixelFormat());

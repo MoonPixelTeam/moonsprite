@@ -24,7 +24,10 @@ struct RuntimeColor {int r=0,g=0,b=0,a=255;};
 struct RuntimeColors {RuntimeColor primary,secondary;};
 inline constexpr const char* runtimeToolIds[]={"pencil","airbrush","eraser","fill","eyedropper","selection","shape","line","text","move","hand","zoom","rotate","liquify","smooth"};
 inline RuntimeColor colorParam(const winrt::Windows::Data::Json::IJsonValue& value){
- using namespace winrt::Windows::Data::Json;if(!value||value.ValueType()!=JsonValueType::Object)throw std::invalid_argument("颜色参数无效。");auto object=value.GetObject();auto channel=[&](const wchar_t* key){if(!object.HasKey(key)||object.GetNamedValue(key).ValueType()!=JsonValueType::Number)throw std::invalid_argument("颜色参数无效。");auto number=object.GetNamedNumber(key);if(!std::isfinite(number))throw std::invalid_argument("颜色参数无效。");return int(std::clamp(std::floor(number+.5),0.,255.));};return {channel(L"r"),channel(L"g"),channel(L"b"),channel(L"a")};
+ using namespace winrt::Windows::Data::Json;if(!value||value.ValueType()!=JsonValueType::Object)throw std::invalid_argument("颜色参数无效。");auto object=value.GetObject();auto channel=[&](const wchar_t* key){if(!object.HasKey(key)||object.GetNamedValue(key).ValueType()!=JsonValueType::Number)throw std::invalid_argument("颜色参数无效。");auto number=object.GetNamedNumber(key);if(!std::isfinite(number))throw std::invalid_argument("颜色参数无效。");
+  // Clamp first: nonnegative std::round has JS's tie direction without the
+  // extra addition rounding nextafter(0.5,0) up to 1 before floor.
+  return int(std::round(std::clamp(number,0.,255.)));};return {channel(L"r"),channel(L"g"),channel(L"b"),channel(L"a")};
 }
 inline winrt::Windows::Data::Json::JsonObject colorSnapshot(const RuntimeColor& color){using namespace winrt::Windows::Data::Json;JsonObject result;result.Insert(L"r",JsonValue::CreateNumberValue(color.r));result.Insert(L"g",JsonValue::CreateNumberValue(color.g));result.Insert(L"b",JsonValue::CreateNumberValue(color.b));result.Insert(L"a",JsonValue::CreateNumberValue(color.a));return result;}
 struct WorkspaceServices {
@@ -43,8 +46,8 @@ struct WorkspaceServices {
 };
 inline winrt::Windows::Data::Json::JsonObject projectSnapshot(const ProjectSummary& value){
  using namespace winrt::Windows::Data::Json;JsonObject result;
- result.Insert(L"id",JsonValue::CreateStringValue(value.id));result.Insert(L"name",JsonValue::CreateStringValue(value.name));result.Insert(L"colorMode",JsonValue::CreateStringValue(value.colorMode));
- result.Insert(L"width",JsonValue::CreateNumberValue(value.width));result.Insert(L"height",JsonValue::CreateNumberValue(value.height));result.Insert(L"layerCount",JsonValue::CreateNumberValue(double(value.layerCount)));result.Insert(L"frameCount",JsonValue::CreateNumberValue(double(value.frameCount)));result.Insert(L"dirty",JsonValue::CreateBooleanValue(value.dirty));result.Insert(L"contentRevision",JsonValue::CreateNumberValue(double(value.contentRevision)));return result;
+ result.Insert(L"id",JsonValue::CreateStringValue(value.id));result.Insert(L"name",JsonValue::CreateStringValue(value.name));
+ result.Insert(L"width",JsonValue::CreateNumberValue(value.width));result.Insert(L"height",JsonValue::CreateNumberValue(value.height));result.Insert(L"colorMode",JsonValue::CreateStringValue(value.colorMode));result.Insert(L"layerCount",JsonValue::CreateNumberValue(double(value.layerCount)));result.Insert(L"frameCount",JsonValue::CreateNumberValue(double(value.frameCount)));result.Insert(L"dirty",JsonValue::CreateBooleanValue(value.dirty));result.Insert(L"contentRevision",JsonValue::CreateNumberValue(double(value.contentRevision)));return result;
 }
 struct HostServices {
  std::function<void(const winrt::hstring&)> notify;
@@ -115,14 +118,14 @@ public:
     // but cannot insert duplicate method keys.
     for(const auto& permission:permissions_){permissions.Append(JsonValue::CreateStringValue(winrt::to_hstring(permission)));for(const auto& entry:methodPermissions)if(permission==entry.permission&&seen.insert(entry.method).second)methods.Append(JsonValue::CreateStringValue(winrt::to_hstring(entry.method)));}
     if(std::find(permissions_.begin(),permissions_.end(),"events")!=permissions_.end())for(const auto* name:editorEventNames)events.Append(JsonValue::CreateStringValue(winrt::to_hstring(name)));
-    if(std::find(permissions_.begin(),permissions_.end(),"windows")!=permissions_.end())for(const auto* name:{L"native",L"dialog",L"overlay"})presentations.Append(JsonValue::CreateStringValue(name));
+    if(windows_&&std::find(permissions_.begin(),permissions_.end(),"windows")!=permissions_.end())for(const auto& name:windows_->presentations())presentations.Append(JsonValue::CreateStringValue(name));
     capabilities.Insert(L"permissions",permissions);capabilities.Insert(L"editorEvents",events);capabilities.Insert(L"windowPresentations",presentations);capabilities.Insert(L"methods",methods);result=capabilities;
    }
    else if(method=="runtime.setFileDropTypes"){
     if(!params.HasKey(L"extensions")||params.GetNamedValue(L"extensions").ValueType()!=JsonValueType::Array)throw std::invalid_argument("Invalid extension file-drop suffixes");
     std::vector<std::string> types;for(const auto& item:params.GetNamedArray(L"extensions")){if(item.ValueType()!=JsonValueType::String)throw std::invalid_argument("Invalid extension file-drop suffixes");types.push_back(winrt::to_string(item.GetString()));}drops_.setTypes(extension_.id,std::move(types));
    }
-   else if(method=="menus.setItems"){if(std::find(permissions_.begin(),permissions_.end(),"commands")==permissions_.end())throw std::runtime_error("菜单操作需要 commands 权限。");menus_.set(params);}
+   else if(method=="menus.setItems"){menus_.declaredMenu(params);if(std::find(permissions_.begin(),permissions_.end(),"commands")==permissions_.end())throw std::runtime_error("菜单操作需要 commands 权限。");menus_.set(params);}
    else if(method=="resources.read"){
     if(!params.HasKey(L"resourceId")||params.GetNamedValue(L"resourceId").ValueType()!=JsonValueType::String)throw std::invalid_argument("参数 resourceId 必须是字符串。");
     const auto resource=winrt::to_string(params.GetNamedString(L"resourceId"));if(std::find(resources_.begin(),resources_.end(),resource)==resources_.end())throw std::invalid_argument("扩展运行时资源不存在。");
@@ -186,7 +189,8 @@ public:
    else if(method=="storage.remove")storage_.remove(owner,key());
    else if(method=="storage.list"){JsonArray keys;for(const auto& name:storage_.list(owner))keys.Append(JsonValue::CreateStringValue(winrt::hstring(reinterpret_cast<const wchar_t*>(name.data()),std::uint32_t(name.size()))));result=keys;}
    else if(method=="commands.execute"){
-    const auto commandId=params.HasKey(L"commandId")&&params.GetNamedValue(L"commandId").ValueType()==JsonValueType::String?winrt::to_string(params.GetNamedString(L"commandId")):std::string{};
+    if(!params.HasKey(L"commandId")||params.GetNamedValue(L"commandId").ValueType()!=JsonValueType::String)throw std::invalid_argument("参数 commandId 必须是字符串。");
+    const auto commandId=winrt::to_string(params.GetNamedString(L"commandId"));
     const auto found=std::find_if(commands_.begin(),commands_.end(),[&](const auto& c){return c.id==commandId;});if(found==commands_.end())throw std::invalid_argument("扩展命令不存在。");result=JsonValue::CreateBooleanValue(executeCommand(registry_,extension_,*found,commandHandlers()));
    }
    else throw std::runtime_error("Native extension method is not connected: "+method);

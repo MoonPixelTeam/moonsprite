@@ -1,9 +1,15 @@
 #include "editor.h"
+#include "native_menu_language.h"
+#include "native_ui_motion.h"
+#include "native_tool_rail_grip.h"
+#include "editor_theme.h"
+#include "native_app_luminance.h"
 #include "legacy_tools.h"
 #include "layer_label_separator.h"
 #include "preview_panel.h"
 #include "interaction_profile.h"
 #include "timelapse_session.h"
+#include "legacy_data_handoff.h"
 
 namespace moon::editor {
 void Editor::applyDocumentPreferences(Document& target,bool initializeSymmetry){
@@ -11,7 +17,12 @@ void Editor::applyDocumentPreferences(Document& target,bool initializeSymmetry){
   target.setPaletteColorSynchronization(syncPaletteColors_);
   target.setLayerDisplayColorPresets(runtimePreferences_.layerDisplayColors);
   if(initializeSymmetry){target.symmetryAxes=persistedSymmetryAxes_;symmetryIdentity_=target.identity();symmetryInitialized_=symmetryHas(target.symmetryAxes);}
-  auto recording=timelapse::ensureRecordingSession(target,smoke_?assets_.parent_path()/("timelapse-smoke-owned-"+std::to_string(GetCurrentProcessId())):timelapse::executableLibraryRoot(),smoke_?std::filesystem::path{}:timelapse::legacyLibraryRoot());recording->playback=&target==&currentDocument()&&currentPlayback().playing;
+  std::filesystem::path oldRecordingLibrary;
+  if(!smoke_&&!target.recordingSession()){
+    const auto options=migration::legacyDataOptions(palettePreferencePath().parent_path());
+    if(!options.sources.empty())oldRecordingLibrary=options.sources.front().recordings;
+  }
+  auto recording=timelapse::ensureRecordingSession(target,smoke_?assets_.parent_path()/("timelapse-smoke-owned-"+std::to_string(GetCurrentProcessId())):timelapse::executableLibraryRoot(),smoke_?std::filesystem::path{}:timelapse::legacyLibraryRoot(),std::move(oldRecordingLibrary));recording->playback=&target==&currentDocument()&&currentPlayback().playing;
 }
 void Editor::applyWorkspacePreferences(){
   syncDiagnostics();
@@ -23,14 +34,15 @@ void Editor::syncDocumentViewState(){
     if(auto entry=menuItems_.find("toggleGroupMask");entry!=menuItems_.end()){
       const auto owner=selectedMaskPropertyOwner();
       const bool existing=currentDocument().findGroup(owner)&&timeline::directMask(currentDocument().timeline().state(),owner,currentDocument().frame().id);
-      entry->second->setCaption(existing?U"删除图层组蒙版":U"创建图层组蒙版");
+      entry->second->setCaption(menuLanguageCaption(*this,assets_,runtimePreferences_.index("general.language.Select"),existing?"deleteGroupMask":"createGroupMask",existing?U"删除图层组蒙版":U"创建图层组蒙版"));
     }
     if(auto entry=menuItems_.find("maskMoveBinding");entry!=menuItems_.end()){
       const auto* slot=selectedOwnerMask();const auto* mask=slot?timeline::resolvedMask(currentDocument().timeline().state(),slot->ownerId,slot->frameId):nullptr;
-      entry->second->setCaption(mask&&mask->moveWithOwner?U"停用绑定移动":U"开启绑定移动");
+      entry->second->setCaption(menuLanguageCaption(*this,assets_,runtimePreferences_.index("general.language.Select"),mask&&mask->moveWithOwner?"disableMaskBinding":"enableMaskBinding",mask&&mask->moveWithOwner?U"停用绑定移动":U"开启绑定移动"));
     }
 
-    if(auto entry=menuItems_.find("toggleSelectionOutline");entry!=menuItems_.end())entry->second->setCaption(currentView().showSelectionOutline?U"隐藏蚂蚁线":U"显示蚂蚁线");
+    if(auto entry=menuItems_.find("toggleSelectionOutline");entry!=menuItems_.end())entry->second->setCaption(menuLanguageCaption(*this,assets_,runtimePreferences_.index("general.language.Select"),currentView().showSelectionOutline?"hideSelectionOutline":"showSelectionOutline",currentView().showSelectionOutline?U"隐藏蚂蚁线":U"显示蚂蚁线"));
+    if(menuBar_&&syncMenuLanguage(*this,assets_,runtimePreferences_.index("general.language.Select")))layoutTopMenu(menuBar_->bounds());
 
 
 
@@ -43,6 +55,7 @@ void Editor::updateCommandStates(){
     for(auto& item:menuItems_) item.second->validateItem();
 
     const bool railEnabled=documentOpen_ && pending_==Pending::None && !shapeDragging_ && !gradientPending_ && !gradientDragging_;
+    if(auto grip=toolRailGrip(*this)){const bool enabled=documentOpen_&&pending_==Pending::None;grip->setEnabled(enabled);if(!enabled)grip->cancel();}
 
     for(std::size_t i=0;i<toolRail_.size();++i) {
 
@@ -66,6 +79,7 @@ void Editor::updateControlVisibility(){
       for(auto child:timelineInactive_)child->setVisible(false);
 
       for(auto child:layerRows_)child->setVisible(false);
+      for(auto child:layerContentIcons_)child->setVisible(false);
 
       for(auto child:layerEyes_)child->setVisible(false);
 
@@ -85,14 +99,19 @@ void Editor::updateControlVisibility(){
 
 }
 void Editor::refresh(RefreshScope scope){
+    initializeRuntimeTheme(*this);
   InteractionScope interactionScope(2,"refresh");
+  syncLayerPropertiesSelection();
   publishExtensionState();
   const auto needs=[scope](RefreshScope part){return (unsigned(scope)&unsigned(part))!=0;};
+  // Ordinary layout changes do not emit ResizeEvent. Publish their motion
+  // targets at this existing boundary before any child or hit geometry reads.
+  if(needs(RefreshScope::Layout)&&(ui_motion::duration(ui_motion::Channel::Panel)||getProperty("moonsprite.workspace-motion")))setBounds(bounds());
   if(needs(RefreshScope::Layout)){
     restoreAdvancedVisibility();
     if(advancedActive()&&(homeOpen_||!documentOpen_)){const auto oldView=canvasViewport();advancedMode_=0;currentView().canvas.offset(canvasViewport().center()-oldView.center());layoutToolRail();}
   }
-  if(previewPanel_)previewPanel_->syncRelativeLuminance(currentView().relativeLuminance,false);
+  if(previewPanel_)previewPanel_->syncRelativeLuminance(currentView().relativeLuminance,app_luminance::enabled());
   if(previewPanel_){previewPanel_->eyedropper=currentTools().eyedropperTool||eyedropperHeld_;previewPanel_->timelineAvailable=columnShown(2)&&!timelineHidden_;}
   // Canvas damage does not rebuild panel models or launch resource scans.
   const bool structure=needs(RefreshScope::Timeline)||needs(RefreshScope::Layout);
@@ -128,7 +147,7 @@ void Editor::refresh(RefreshScope scope){
   else {
     if(needs(RefreshScope::Canvas)){
       invalidateRect(canvasViewport());
-      if(previewPanel_){previewPanel_->syncRelativeLuminance(currentView().relativeLuminance,false);if(previewPanel_->isVisible())previewPanel_->invalidate();}
+      if(previewPanel_){previewPanel_->syncRelativeLuminance(currentView().relativeLuminance,app_luminance::enabled());if(previewPanel_->isVisible())previewPanel_->invalidate();}
     }
     if(needs(RefreshScope::Timeline))invalidateTimelineGrid();
     if(needs(RefreshScope::Tools))invalidateRect(toDisplay(gfx::Rect(0,optionsTop(),uiLogical(clientBounds()).w,Layout::optionsHeight)));

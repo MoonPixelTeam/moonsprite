@@ -1,5 +1,6 @@
 #pragma once
 #include "native_widgets.h"
+#include "native_preferences_language.h"
 #include "ui/message.h"
 #include "ui/resize_event.h"
 #include "os/sampling.h"
@@ -27,35 +28,38 @@ class AboutDialog final:public PixelDialog {
   for(const auto ch:text){auto next=row+ch;if(!row.empty()&&font_.measure(next)>std::max(1,width)){result.push_back(row);row.clear();}row+=ch;}
   if(!row.empty())result.push_back(row);return result;
  }
+ std::u32string text(const char* key)const{return preferenceMessage(const_cast<AboutDialog&>(*this),unicodeText(key));}
+ int labelWidth()const{int width=0;for(auto key:{"app.about.version","native.about.legacyBaseline","app.about.author","app.about.license"})width=std::max(width,font_.measure(text(key)));return width;}
+ std::vector<std::pair<std::u32string,std::u32string>> details()const{return {{text("app.about.version"),U"Native - Development"},{text("native.about.legacyBaseline"),U"1.0.0-beta9"},{text("app.about.author"),U"MoonPixel Studio & MoonSprite Contributors"},{text("app.about.license"),text("app.about.licenseName")}};}
+ int detailsHeight(int width)const{int height=0;for(const auto& item:details())height+=std::max(1,int(lines(item.second,std::max(1,width-labelWidth()-18)).size()))*12+6;return height;}
  int detailsTop(int width)const{return std::max(61,39+int(lines(description(),width-46).size())*12+6);}
- static std::u32string description(){return U"面向像素创作者的源码可见 Windows 绘画工作台，专注清晰、快速的像素级编辑体验。";}
+ std::u32string description()const{return text("app.about.description");}
  void drawRows(ui::Graphics& g,const std::u32string& text,int x,int y,int width)const{for(const auto& row:lines(text,width)){font_.draw(g,row,x,y,skin_["text"]);y+=12;}}
 public:
- AboutDialog(const PixelFont& font,const Skin& skin,const Skin& icons,os::SurfaceRef logo,std::function<void()> openRepository):PixelDialog(skin,"",ui::PopupWindow::ClickBehavior::CloseOnClickInOtherWindow),font_(font),skin_(skin),logo_(std::move(logo)){
-  setAutoRemap(false);setWantFocus(true);setEnterBehavior(ui::PopupWindow::EnterBehavior::DoNothingOnEnter);
-  done_=new PixelButton(font,skin,U"完成",[this]{closeWindow(nullptr);});addChild(done_);
+ AboutDialog(const PixelFont& font,const Skin& skin,const Skin& icons,os::SurfaceRef logo,std::function<void()> openRepository,std::shared_ptr<PreferencesLanguage> language):PixelDialog(skin,"",ui::PopupWindow::ClickBehavior::CloseOnClickInOtherWindow),font_(font),skin_(skin),logo_(std::move(logo)){
+  setProperty(language);setAutoRemap(false);setWantFocus(true);setEnterBehavior(ui::PopupWindow::EnterBehavior::DoNothingOnEnter);
+  done_=new PixelButton(font,skin,text("common.done"),[this]{closeWindow(nullptr);});addChild(done_);
   headerClose_=new PixelButton(font,skin,U"",[this]{closeWindow(nullptr);});headerClose_->iconSkin=&icons;headerClose_->icon="close";headerClose_->skinStyle="icon_button";addChild(headerClose_);
   repository_=new AboutRepositoryButton(font,skin,icons,std::move(openRepository));addChild(repository_);
  }
  gfx::Size minimumDialogSize(int physicalWidth)const override{
-  const int width=std::max(250,font_.measure(U"github.com/MoonPixelTeam/moonsprite")+54);
+  const int width=std::max({380,font_.measure(U"github.com/MoonPixelTeam/moonsprite")+54,font_.measure(text("app.about.title"))+38,labelWidth()+180,font_.measure(done_->caption)+28});
   const int w=std::max(width,physicalWidth/uiScale);
-  const int authorRows=int(lines(U"MoonPixel Studio & MoonSprite Contributors",w-72).size());
-  return {width*uiScale,(detailsTop(w)+18*3+authorRows*12+6+52)*uiScale};
+  return {width*uiScale,std::max(310,detailsTop(w)+detailsHeight(w)+58)*uiScale};
  }
  void onResize(ui::ResizeEvent& ev)override{
   setBoundsQuietly(ev.bounds());const auto r=bounds();
-  done_->setBounds({r.x2()-62*uiScale,r.y2()-(textControlHeight+6)*uiScale,56*uiScale,textControlHeight*uiScale});
+  const int dw=font_.measure(done_->caption)+16;done_->setBounds({r.x2()-(dw+6)*uiScale,r.y2()-(textControlHeight+6)*uiScale,dw*uiScale,textControlHeight*uiScale});
   layoutHeaderButton(headerClose_);
   repository_->setBounds({r.x+6*uiScale,r.y2()-52*uiScale,r.w-12*uiScale,textControlHeight*uiScale});
  }
  void paintDialogContents(ui::PaintEvent& ev)override{
   auto& g=*ev.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());
-  drawDialogTitle(font_,g,r,U"关于 MoonSprite");
+  drawDialogTitle(font_,g,r,text("app.about.title"));
   if(logo_)g.drawSurface(logo_.get(),gfx::Rect(0,0,logo_->width(),logo_->height()),gfx::Rect(r.x+6,r.y+DialogLayout::bodyTop,28,28),os::Sampling(),nullptr);
   font_.draw(g,U"MoonSprite",r.x+40,r.y+DialogLayout::bodyTop,skin_["text"]);drawRows(g,description(),r.x+40,r.y+39,r.w-46);
-  int y=r.y+detailsTop(r.w);auto detail=[&](const std::u32string& label,const std::u32string& value){font_.draw(g,label,r.x+6,y,skin_["text"]);const auto rows=lines(value,r.w-72);for(const auto& row:rows){font_.draw(g,row,r.x+64,y,skin_["text"]);y+=12;}y+=6;};
-  detail(U"版本",U"Native - Development");detail(U"旧版基线",U"1.0.0-beta9");detail(U"作者",U"MoonPixel Studio & MoonSprite Contributors");detail(U"许可",U"MoonSprite 源码可见许可");
+  int y=r.y+detailsTop(r.w);auto detail=[&](const std::u32string& label,const std::u32string& value){font_.draw(g,label,r.x+6,y,skin_["text"]);const auto rows=lines(value,r.w-labelWidth()-18);for(const auto& row:rows){font_.draw(g,row,r.x+12+labelWidth(),y,skin_["text"]);y+=12;}y+=6;};
+  for(const auto& item:details())detail(item.first,item.second);
  }
  bool onProcessMessage(ui::Message* msg)override{
   if(processDialogGeometry(msg))return true;
@@ -66,6 +70,7 @@ public:
   if(msg->type()==ui::kMouseUpMessage&&moving_){moving_=false;if(hasCapture())releaseMouse();return true;}
   return PixelPopupWindow::onProcessMessage(msg);
  }
+ void smokeLanguage(){const int width=bounds().w/uiScale;if(text("app.about.title").find(U"app.about.")!=std::u32string::npos||done_->bounds().w/uiScale<font_.measure(done_->caption)+12||detailsTop(width)+detailsHeight(width)>((repository_->bounds().y-bounds().y)/uiScale))throw std::runtime_error("About localized text layout");for(const auto& item:details())for(const auto& row:lines(item.second,width-labelWidth()-18))if(font_.measure(row)>width-labelWidth()-18)throw std::runtime_error("About localized detail overflow");}
  void smokeRepository(){repository_->Click();}
  void smokeDone(){done_->Click();}
  void smokeHeaderClose(){headerClose_->Click();}

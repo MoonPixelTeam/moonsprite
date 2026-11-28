@@ -7,14 +7,14 @@
 namespace moon {
 ImageResizeTask::ImageResizeTask(const Document& d,int w,int h,ImageInterpolation method,Executor executor,bool detectOnly)
  :identity_(d.identity()),revision_(d.revision()),content_(d.contentRevision()),layer_(d.layer().id),frame_(d.frame().id),sw_(d.width()),sh_(d.height()),width_(w),height_(h),method_(method),detection_(detectOnly),colorMode_(d.colorMode()),pixelFormat_(d.pixelFormat()),executor_(std::move(executor)){
- if(d.active())throw std::runtime_error("Finish active edit before image resize");validateImportedImageDimensions(w,h);
+ if(d.active()&&!d.floating())throw std::runtime_error("Finish active edit before image resize");validateImportedImageDimensions(w,h);
  std::uint64_t bytes=sheetImportResourceBytes(d.timeline().state());for(const auto& c:d.timeline().state().cels)if(c.surface)bytes+=c.surface->pixels.size()*sizeof(Pixel);for(const auto& m:d.timeline().state().masks)bytes+=m.mask.surface.pixels.size()*sizeof(Pixel);if(d.selection()){const auto& s=*d.selection();bytes+=s.mask.size();selection_=SelectionMask{s.x,s.y,s.width,s.height,{}};selectionData_=s.mask.data();selectionSize_=s.mask.size();}if(bytes>256ull*1024*1024)throw std::length_error("Image resize snapshot exceeds working pixel budget");
  if(colorMode_==color_mode::Mode::Indexed||(detection_&&std::any_of(d.timeline().state().cels.begin(),d.timeline().state().cels.end(),[](const auto& c){return c.surface&&c.surface->format==timeline::RasterFormat::Indexed;}))){const auto paletteBytes=indexed_adjustment::paletteBytes(d.palette());if(paletteBytes>(256ull*1024*1024-bytes)/3||d.palette().entries.size()>(256ull*1024*1024-bytes-paletteBytes*3)/128)throw std::length_error("Image resize palette exceeds working budget");palette_=std::make_shared<const PaletteState>(d.palette());}
  capture_=std::make_unique<RasterSnapshot>(d.timeline().state());
  if(!executor_)executor_=[](std::function<void()> fn){std::thread(std::move(fn)).detach();};
 }
 ImageResizeTask::~ImageResizeTask(){if(work_)work_->cancelled=true;}
-bool ImageResizeTask::matches(const Document& d)const{return !d.active()&&d.identity()==identity_&&d.revision()==revision_&&d.contentRevision()==content_&&d.colorMode()==colorMode_&&d.pixelFormat()==pixelFormat_&&(!palette_||indexed_adjustment::samePaletteData(*palette_,d.palette()))&&d.width()==sw_&&d.height()==sh_&&d.layer().id==layer_&&d.frame().id==frame_&&bool(d.selection())==bool(selection_)&&(!selection_||(d.selection()->x==selection_->x&&d.selection()->y==selection_->y&&d.selection()->width==selection_->width&&d.selection()->height==selection_->height&&d.selection()->mask.size()==selectionSize_&&d.selection()->mask.data()==selectionData_));}
+bool ImageResizeTask::matches(const Document& d)const{return (!d.active()||d.floating())&&d.identity()==identity_&&d.revision()==revision_&&d.contentRevision()==content_&&d.colorMode()==colorMode_&&d.pixelFormat()==pixelFormat_&&(!palette_||indexed_adjustment::samePaletteData(*palette_,d.palette()))&&d.width()==sw_&&d.height()==sh_&&d.layer().id==layer_&&d.frame().id==frame_&&bool(d.selection())==bool(selection_)&&(!selection_||(d.selection()->x==selection_->x&&d.selection()->y==selection_->y&&d.selection()->width==selection_->width&&d.selection()->height==selection_->height&&d.selection()->mask.size()==selectionSize_&&d.selection()->mask.data()==selectionData_));}
 void ImageResizeTask::cancel(){if(work_)work_->cancelled=true;capture_.reset();phase_=Phase::Cancelled;}
 void ImageResizeTask::tick(const Document& d){
  if(!busy())return;if(!matches(d)){cancel();error_="Document changed during image resize";phase_=Phase::Failed;return;}
@@ -37,7 +37,12 @@ bool ImageResizeTask::commit(Document& d){
   auto edit=source.history_.takeLatest();edit.beforeState=d.state_;edit.afterState=d.nextState_;
   // Preserve live editing context rather than the worker's minimal context.
   if(edit.snapshotHistory.beforeTimeline){edit.beforeActive=edit.afterActive=d.activeLayerId_;edit.beforeFrame=edit.afterFrame=d.activeFrameId_;edit.beforeTimelineSelection=edit.afterTimelineSelection=d.timelineSelection_;edit.beforeSelection=edit.afterSelection=d.selectedFrames_;}
-  d.reserveHistoryEntries();d.applyEdit(edit,true);d.change_={0,0,d.width_,d.height_};d.publishChange();d.pushEdit(std::move(edit),U"图像大小");phase_=Phase::Applied;work_->result.reset();return true;
+  // Legacy keeps the original sparse text Cel separate from its expanded
+  // active-layer preview. Resize that source with the same operation so a
+  // later text confirmation can capture the current source for Undo.
+  std::vector<std::pair<std::size_t,timeline::Surface>> textSources;std::size_t textBytes=0;
+  if(d.floating_)for(std::size_t i=0;i<d.floating_->targets.size();++i){const auto& target=d.floating_->targets[i];const auto resolved=d.timeline_.resolveSurface(target.celId);if(!resolved.source||!resolved.source->text||!target.baseline)continue;const auto& original=target.resizedTextSource?*target.resizedTextSource:*target.baseline;const auto plan=planImageResizeSurface(original,sw_,sh_,width_,height_);if(plan.bytes>(std::numeric_limits<std::size_t>::max)()-textBytes)throw std::length_error("Text resize snapshot exceeds budget");textBytes+=plan.bytes;d.checkFloatingBudget(*d.floating_,textBytes);textSources.push_back({i,imageResizedSurface(original,plan,method_)});}
+  d.reserveHistoryEntries();d.applyEdit(edit,true);d.change_={0,0,d.width_,d.height_};d.publishChange();d.pushEdit(std::move(edit),U"图像大小");for(auto& [index,surface]:textSources)d.floating_->targets[index].resizedTextSource=std::move(surface);phase_=Phase::Applied;work_->result.reset();return true;
  }catch(const std::exception& error){error_=error.what();phase_=Phase::Failed;return false;}
 }
 }

@@ -1,4 +1,11 @@
 #include "editor.h"
+#include "legacy_extension_adapter.h"
+#include "native_workspace_import.h"
+#include "native_home_import.h"
+#include "native_tool_import.h"
+#include "../tests/fixtures/background_grid_check.h"
+#include "../tests/fixtures/workspace_builtin_check.h"
+#include "editor_touch.h"
 #include "recovery_store.h"
 #include "project_import.h"
 #include "os/os.h"
@@ -6,12 +13,19 @@
 #include <commctrl.h>
 #include <fstream>
 #include "pixel_theme.h"
+#include "editor_theme.h"
 #include "ui_frame_capture.h"
 #include "legacy_cursors.h"
+#include "painting_cursor_materials.h"
 #include "editor_desktop.h"
+#include "native_ime_message.h"
+#include "../tests/fixtures/ime_routing_check.h"
 #include "native_text_clipboard.h"
 #include "native_document_launch.h"
 #include "native_document_open.h"
+#include "native_session_state.h"
+#include "legacy_data_handoff.h"
+#include "native_window_state.h"
 #include "lua_script_report_dialog.h"
 #include "lua_script_numeric_widgets.h"
 #include "lua_script_dialog_window.h"
@@ -45,6 +59,25 @@ LRESULT CALLBACK resizeLimits(HWND hwnd,UINT message,WPARAM wp,LPARAM lp,UINT_PT
 int app_main(int argc,char* argv[]) {
 
   try {
+    if(argc==3&&std::string(argv[1])=="--workspace-builtins-check"){checkWorkspaceBuiltins(std::filesystem::u8path(argv[2]));return 0;}
+    if(argc==4&&std::string(argv[1])=="--background-grid-check"){
+      const auto assets=std::filesystem::u8path(argv[2]);auto system=os::System::make();system->setAppMode(os::AppMode::GUI);ui::UISystem uiSystem;
+      PixelTheme theme((assets/"fusion-ascii.png").u8string());ui::set_theme(&theme,uiScale);PixelFont font((assets/"fonts/fusion-pixel-10px-monospaced-zh_hans.bdf").u8string());Skin skin=Skin::load(assets/"dark.skin");skin.assets=loadThemeAtlas(assets/"themes/moonsprite-dark/theme.xml").assets;theme.skin=&skin;
+      ui::Manager manager(nullptr);checkBackgroundPresetGrid(font,skin,std::filesystem::u8path(argv[3]));return 0;
+    }
+    // Explicit source selection also works without creating any native window.
+    // Normal startup below performs the same idempotent import for known roots.
+    if(argc>1&&std::string(argv[1])=="--import-legacy-data"){
+      if(argc<3)throw std::invalid_argument("--import-legacy-data requires the old MoonSprite executable");
+      for(int i=3;i<argc;++i){const std::string option=argv[i];if((option=="--theme"||option=="--cursors")&&i+1<argc){++i;continue;}throw std::invalid_argument("Unexpected legacy import argument");}
+      wchar_t local[32768]{};const auto n=GetEnvironmentVariableW(L"LOCALAPPDATA",local,32768);
+      if(!n||n>=32768)throw std::runtime_error("Cannot resolve native data directory");
+      const auto root=std::filesystem::path(local)/L"MoonSprite"/L"Native";
+      migration::configureLegacyExecutable(root,std::filesystem::u8path(argv[2]));
+      const auto result=[&]{auto options=migration::legacyDataOptions(root);moon::migration::configureLegacyExtensionImport(options);options.convertWorkspace=convertLegacyWorkspace;options.convertBrowser=moon::migration::convertLegacyBrowser;options.remapBrowserBrushes=moon::migration::remapLegacyToolBrushes;return migration::importLegacyData(options);}();
+      const auto report=migration::describe(result);std::ofstream(root/"legacy-handoff-v1/last-result.txt",std::ios::binary)<<report;
+      std::fprintf(stderr,"%s",report.c_str());return result.errors.empty()?0:1;
+    }
 
     if(argc==3 && std::string(argv[1])=="--recovery-crash-verify") {
 
@@ -85,6 +118,19 @@ int app_main(int argc,char* argv[]) {
     std::unique_ptr<document_launch::Instance> fileInstance;
     if(!automatedLaunch){fileInstance=std::make_unique<document_launch::Instance>();const auto paths=document_launch::supported(launchArguments);if(!fileInstance->primary()){fileInstance->forward(paths);return 0;}fileInstance->enqueue(paths);}
 
+    std::shared_ptr<NativeSessionState> sessionState;
+    if(!automatedLaunch){
+      wchar_t local[32768]{};const auto localSize=GetEnvironmentVariableW(L"LOCALAPPDATA",local,32768);if(!localSize||localSize>=32768)throw std::runtime_error("Cannot resolve native data directory");
+      sessionState=std::make_shared<NativeSessionState>(std::filesystem::path(local)/L"MoonSprite"/L"Native");
+      try{
+        const auto root=sessionState->path.parent_path();
+        const auto imported=[&]{auto options=migration::legacyDataOptions(root);moon::migration::configureLegacyExtensionImport(options);options.convertWorkspace=convertLegacyWorkspace;options.convertBrowser=moon::migration::convertLegacyBrowser;options.remapBrowserBrushes=moon::migration::remapLegacyToolBrushes;return migration::importLegacyData(options);}();
+        std::ofstream(root/"legacy-handoff-v1/last-result.txt",std::ios::binary)<<migration::describe(imported);
+        if(!imported.errors.empty())std::fprintf(stderr,"Legacy data import incomplete; originals retained:\n%s",migration::describe(imported).c_str());
+      }catch(const std::exception& e){std::fprintf(stderr,"Cannot import legacy data; originals retained: %s\n",e.what());}
+      try{sessionState->mark(false);}catch(const std::exception& e){std::fprintf(stderr,"Cannot write session marker; continuing startup: %s\n",e.what());}
+    }
+
     const auto assets=std::filesystem::u8path(argv[0]).parent_path()/"assets";
 
     auto system=os::System::make(); system->setAppMode(os::AppMode::GUI);
@@ -98,6 +144,12 @@ int app_main(int argc,char* argv[]) {
     if(!SetWindowSubclass(static_cast<HWND>(window->nativeHandle()),resizeLimits,1,0))throw std::runtime_error("Cannot set native resize limits");
 
     window->setTitle("MoonSprite Native - Development");
+    std::unique_ptr<NativeWindowState> windowState;
+    if(sessionState){
+      windowState=std::make_unique<NativeWindowState>(*window,sessionState->path.parent_path());
+      if(const auto saved=windowState->stored())try{windowState->apply(*saved,true);}catch(const std::exception& e){std::fprintf(stderr,"Cannot restore main window; continuing: %s\n",e.what());}
+    }
+
 
     ui::UISystem uiSystem;
     NativeTextClipboard textClipboard(uiSystem);
@@ -126,11 +178,12 @@ int app_main(int argc,char* argv[]) {
 
     }
 
-    skin.assets=loadThemeAtlas(themePath).assets;theme.skin=&skin;
+    skin.assets=loadThemeAtlas(themePath).assets;theme.skin=&skin;theme.setTooltipFont(font);
 
     // Manager must exist before the desktop's window is opened.
 
     Manager manager(window); Desktop desktop; manager.desktop=&desktop;
+    auto imeResults=moon::bindNativeImeResults(manager);
 
     LegacyCursors cursors(cursorPath,cursorPath==assets/"cursors"?&skin.assets:nullptr);
 
@@ -176,7 +229,8 @@ int app_main(int argc,char* argv[]) {
 
       // setCursor is also needed after the OS resets it on entering the window.
 
-      applyLegacyCursor(*window,cursors,id);
+      const bool software=editor&&editor->paintingPointerPlan(pos,id).visible;
+      applyLegacyCursor(*window,cursors,software?"none":id,editor?editor->preferredCursorScale():1,editor&&editor->preferredLocalCursors());
 
       if(editor)editor->refreshCanvasPointerFeedback();
 
@@ -184,15 +238,18 @@ int app_main(int argc,char* argv[]) {
 
     manager.addMessageFilter(ui::kKeyDownMessage,&manager);manager.addMessageFilter(ui::kKeyUpMessage,&manager);manager.addMessageFilter(ui::kSetCursorMessage,&manager);manager.addMessageFilter(ui::kFocusEnterMessage,&manager);manager.addMessageFilter(ui::kFocusLeaveMessage,&manager);
 
-    for(const auto type:{ui::kMouseDownMessage,ui::kMouseMoveMessage,ui::kMouseEnterMessage,ui::kMouseLeaveMessage,ui::kMouseWheelMessage}) manager.addMessageFilter(type,&manager);
+    for(const auto type:{ui::kMouseDownMessage,ui::kMouseUpMessage,ui::kMouseMoveMessage,ui::kMouseEnterMessage,ui::kMouseLeaveMessage,ui::kMouseWheelMessage}) manager.addMessageFilter(type,&manager);
 
     std::filesystem::path recoveryRoot;for(int i=1;i+1<argc;++i)if(std::string(argv[i])=="--recovery-test-root"){const auto root=std::filesystem::u8path(argv[i+1]);if(!root.is_absolute() || !std::filesystem::exists(root/"test-owned.marker"))throw std::runtime_error("Recovery test root must be owned");recoveryRoot=root/"recovery";}
 
     const bool toolRailCheck=argc>1 && std::string(argv[1])=="--tool-rail-check";
     auto editor=new Editor(font,skin,assets,manager.refreshCursor,recoveryRoot,toolRailCheck||(argc>1&&std::string(argv[1])=="--free-tile-transform-check")); desktop.editor=editor;
+    if(sessionState)editor->setProperty(sessionState);
+    editor->setProperty(std::make_shared<PaintingCursorMaterials>(cursors.source("pencil-black"),cursors.source("pixel-cross"),cursors.focus("pencil-black"),cursors.focus("pixel-cross")));
     bool usageTesting=false;for(int i=1;i<argc;++i){const std::string a=argv[i];if(a.find("--")==0&&(a.find("check")!=std::string::npos||a.find("smoke")!=std::string::npos||a.find("test")!=std::string::npos))usageTesting=true;}editor->initializeUsageStatistics(usageTesting);editor->initializeDiagnostics(usageTesting);editor->initializeGallery(usageTesting);editor->initializeHomeBanner(usageTesting);
+    if(argc>1&&std::string(argv[1])=="--desktop-startup-check"){desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{editor->smokeDesktopStartup();}catch(const std::exception& e){std::ofstream("native-desktop-startup-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
-    if(argc>1 && std::string(argv[1])=="--export-dialog-check") {try{editor->smokeStaticExport();}catch(const std::exception& e){std::ofstream("native-export-dialog-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
+    if(argc>1 && std::string(argv[1])=="--export-dialog-check") {desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{editor->smokeStaticExport();}catch(const std::exception& e){std::ofstream("native-export-dialog-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
     if(argc>1 && std::string(argv[1])=="--color-editor-check") {desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{editor->smokeColorEditor();}catch(const std::exception& e){std::ofstream("native-color-editor-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
@@ -213,6 +270,10 @@ int app_main(int argc,char* argv[]) {
 
     if(argc>1 && std::string(argv[1])=="--preferences-runtime-check") {desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{editor->smokeRuntimePreferences(!recoveryRoot.empty());}catch(const std::exception& e){std::ofstream("native-preferences-runtime-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
+    if(argc>1 && std::string(argv[1])=="--theme-preferences-check") {desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{smokeRuntimeThemes(*editor);}catch(const std::exception& e){std::ofstream("native-theme-preferences-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
+    if(argc>1 && std::string(argv[1])=="--tool-icon-size-check") {desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{smokeToolIconSize(*editor);}catch(const std::exception& e){std::ofstream("native-tool-icon-size-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
+    if(argc>1 && std::string(argv[1])=="--interface-scale-check") {desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{smokeInterfaceScale(*editor);}catch(const std::exception& e){std::ofstream("native-interface-scale-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
+    if(argc>1 && std::string(argv[1])=="--luminance-scope-check") {desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{smokeAppLuminance(*editor);}catch(const std::exception& e){std::ofstream("native-luminance-scope-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
     if(argc>1 && std::string(argv[1])=="--preferences-catalog-check") {desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{editor->smokePreferenceCatalog(std::filesystem::u8path(argv[0]).parent_path(),[&](ui::MouseMessage& event){event.setDisplay(editor->display());event.setFromFilter(true);return manager.onProcessMessage(&event);});}catch(const std::exception& e){std::ofstream("native-preferences-catalog-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
     if(argc>1 && std::string(argv[1])=="--preferences-check") {try{editor->smokePreferences(std::filesystem::u8path(argv[0]).parent_path());}catch(const std::exception& e){std::ofstream("native-preferences-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
@@ -290,14 +351,20 @@ int app_main(int argc,char* argv[]) {
 
     if(argc>1 && std::string(argv[1])=="--skin-resize-check") {editor->smokeSkinResize(std::filesystem::u8path(argv[0]).parent_path());delete editor;desktop.editor=nullptr;return 0;}
 
-    editor->closeRequested=[&]{desktop.approved=true;desktop.closeWindow(editor);};
+    editor->closeRequested=[&]{if(windowState)windowState->persist();desktop.approved=true;desktop.closeWindow(editor);};
 
-    desktop.addChild(editor); desktop.setBounds(manager.bounds()); desktop.openWindow();
+    if(windowState)windowState->prepareShow();
+    desktop.addChild(editor); desktop.setBounds(manager.bounds());
+    if(!automatedLaunch)editor->initializeEmptyWorkspace();
+    desktop.openWindow();
+    if(windowState)try{windowState->observe();}catch(const std::exception& e){std::fprintf(stderr,"Cannot observe main window; continuing: %s\n",e.what());}
+
+    initializeTouchInput(*editor);
 
     system->finishLaunching();
 
     ui::Timer fileLaunchTimer(50,editor);
-    if(fileInstance){fileLaunchTimer.Tick.connect([&]{fileInstance->pump([&]{const auto hwnd=static_cast<HWND>(window->nativeHandle());if(IsIconic(hwnd))ShowWindow(hwnd,SW_RESTORE);else ShowWindow(hwnd,SW_SHOW);SetForegroundWindow(hwnd);},[&](const std::vector<std::string>& paths){if(manager.getForegroundWindow()!=&desktop)return false;return dispatchNativeDocumentPaths(*editor,window.get(),paths);});});fileLaunchTimer.start();}
+    if(fileInstance){fileLaunchTimer.Tick.connect([&]{fileInstance->pump([&]{const auto hwnd=static_cast<HWND>(window->nativeHandle());if(IsIconic(hwnd))ShowWindow(hwnd,SW_RESTORE);else ShowWindow(hwnd,SW_SHOW);SetForegroundWindow(hwnd);},[&](const std::vector<std::string>& paths){if(manager.getForegroundWindow()!=&desktop)return false;return dispatchNativeDocumentPaths(*editor,window.get(),paths);},[&](const std::vector<std::string>& paths){if(manager.getForegroundWindow()!=&desktop)return false;return dispatchNativeDocumentPaths(*editor,window.get(),paths,true);});});fileLaunchTimer.start();}
 
     if(argc>1 && std::string(argv[1])=="--role-hex-check") {try{editor->smokeRoleHex();}catch(const std::exception& e){std::ofstream("native-role-hex-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
@@ -584,24 +651,31 @@ int app_main(int argc,char* argv[]) {
       ScriptRangeSlider range(font,skin,.5,-1,2,.25);int releases=0;range.released=[&]{++releases;};ui::KeyMessage right(ui::kKeyDownMessage,ui::kKeyRight,ui::kKeyNoneModifier,0,0);range.onProcessMessage(&right);if(range.domainValue()!=.75||releases)throw std::runtime_error("Script decimal slider keyboard");ui::KeyMessage end(ui::kKeyDownMessage,ui::kKeyEnd,ui::kKeyNoneModifier,0,0);range.onProcessMessage(&end);if(range.domainValue()!=2)throw std::runtime_error("Script slider bound");
       {using namespace winrt::Windows::Data::Json;JsonObject model;model.Insert(L"id",JsonValue::CreateStringValue(L"native-window"));model.Insert(L"title",JsonValue::CreateStringValue(L"脚本控件"));JsonArray controls;for(auto kind:{L"entry",L"number",L"slider",L"check",L"radio",L"combobox",L"color",L"label",L"separator",L"button"}){JsonObject c;c.Insert(L"id",JsonValue::CreateStringValue(kind));c.Insert(L"dataKey",JsonValue::CreateStringValue(kind));c.Insert(L"kind",JsonValue::CreateStringValue(kind));c.Insert(L"label",JsonValue::CreateStringValue(kind));c.Insert(L"text",JsonValue::CreateStringValue(L"示例"));c.Insert(L"enabled",JsonValue::CreateBooleanValue(true));c.Insert(L"visible",JsonValue::CreateBooleanValue(true));c.Insert(L"min",JsonValue::CreateNumberValue(0));c.Insert(L"max",JsonValue::CreateNumberValue(10));c.Insert(L"step",JsonValue::CreateNumberValue(.25));JsonArray options;options.Append(JsonValue::CreateStringValue(L"A"));options.Append(JsonValue::CreateStringValue(L"B"));c.Insert(L"options",options);c.Insert(L"value",JsonValue::CreateNumberValue(2.5));if(std::wstring(kind)==L"entry"||std::wstring(kind)==L"combobox")c.Insert(L"value",JsonValue::CreateStringValue(L"A"));if(std::wstring(kind)==L"check"||std::wstring(kind)==L"radio")c.Insert(L"value",JsonValue::CreateBooleanValue(false));controls.Append(c);}model.Insert(L"controls",controls);std::string action;ScriptDialogWindow popup(font,skin,icons,winrt::to_string(model.Stringify()),assets.parent_path()/"script-color-smoke-size.txt",[&](std::string s){action=std::move(s);});const auto view=editor->display()->bounds();popup.setBounds({view.x+100,view.y+100,420*uiScale,popup.preferredHeight()*uiScale});ui::Timer check(120,&popup);int phase=0;check.Tick.connect([&]{if(phase++==0)return;if(phase==2){writeSmokeFrame(popup.display()->nativeSurface().get(),assets.parent_path()/"script-controls-dialog-smoke.bmp");popup.verify();if(action.empty()||JsonObject::Parse(winrt::to_hstring(action)).GetNamedObject(L"values").GetNamedString(L"entry")!=L"native draft")throw std::runtime_error("Native script window action draft");}else{check.stop();popup.closeFromHost();}});check.start();popup.openWindowInForeground();check.stop();}
       script::RunSummary summary;summary.fileName="报告🌙.lua";summary.filePath="C:/scripts/报告🌙.lua";summary.transactionCount=3;summary.changedPixelCount=42;summary.elapsedMs=1.25;for(int i=0;i<500;++i)summary.output.push_back("Line "+std::to_string(i)+": script output with Unicode 月相");
-      for(int mode=0;mode<2;++mode){ScriptReportDialog popup(font,skin,icons,mode?std::nullopt:std::optional<script::RunSummary>(summary),"Lua error\nstack trace: test.lua:4");const auto view=editor->display()->bounds();popup.setBounds({view.x+(view.w-500*uiScale)/2,view.y+(view.h-260*uiScale)/2,500*uiScale,260*uiScale});ui::Timer check(120,&popup);check.Tick.connect([&]{check.stop();popup.verifyLayout();writeSmokeFrame(popup.display()->nativeSurface().get(),assets.parent_path()/(mode?"script-error-dialog-smoke.bmp":"script-report-dialog-smoke.bmp"));popup.verifyClose();});check.start();popup.openWindowInForeground();check.stop();}
+      for(int locale=0;locale<9;++locale)for(int mode=0;mode<2;++mode){ScriptReportDialog popup(font,skin,icons,mode?std::nullopt:std::optional<script::RunSummary>(summary),"Lua error\nstack trace: test.lua:4",locale);const auto view=editor->display()->bounds();popup.setBounds({view.x+(view.w-500*uiScale)/2,view.y+(view.h-260*uiScale)/2,500*uiScale,260*uiScale});ui::Timer check(120,&popup);check.Tick.connect([&]{check.stop();popup.verifyLayout();popup.verifyContent(mode?std::nullopt:std::optional<script::RunSummary>(summary),"Lua error\nstack trace: test.lua:4",locale);if(locale==0||locale==1||locale==4)writeSmokeFrame(popup.display()->nativeSurface().get(),assets.parent_path()/(std::string(mode?"script-error-language-":"script-report-language-")+std::to_string(locale)+".bmp"));popup.verifyClose();});check.start();popup.openWindowInForeground();check.stop();}
       desktop.approved=true;desktop.closeWindow(editor);
     }catch(const std::exception& e){std::ofstream("native-script-report-error.txt")<<e.what();std::exit(1);}});scriptReportTimer.start();}
     // Uniform diagnostics share argument lookup and execution; specialized multi-step
     // checks below retain their timers and command-line contracts.
     struct EditorCheck {const char* argument;void (Editor::*run)();const char* errorFile;};
     static const EditorCheck editorChecks[]{
+      {"--color-replacement-check", &Editor::smokeColorReplacement, "native-color-replacement-error.txt"},
+      {"--layer-content-icons-check", &Editor::smokeLayerRowProperties, "native-layer-content-icons-error.txt"},
       {"--isometric-check", &Editor::smokeIsometric, "native-isometric-error.txt"},
       {"--outline-check", &Editor::smokeOutline, "native-outline-error.txt"},
       {"--tile-repeat-check", &Editor::smokeTileRepeat, "native-tile-repeat-error.txt"},
       {"--quick-command-check", &Editor::smokeQuickCommands, "native-quick-command-error.txt"},
       {"--image-resize-check", &Editor::smokeImageResize, "native-image-resize-error.txt"},
+      {"--reset-preferences-check", &Editor::smokeResetPreferences, "native-reset-preferences-error.txt"},
+      {"--document-size-presets-check", &Editor::smokeDocumentSizePresets, "native-document-size-presets-error.txt"},
       {"--layer-color-presets-check", &Editor::smokeLayerColorPresets, "native-layer-color-presets-error.txt"},
       {"--alignment-check", &Editor::smokeAlignment, "native-alignment-error.txt"},
       {"--canvas-references-check", &Editor::smokeCanvasReferences, "native-canvas-references-error.txt"},
       {"--reference-panel-check", &Editor::smokeReferenceImages, "native-reference-panel-error.txt"},
       {"--linked-layers-check", &Editor::smokeLinkedLayers, "native-linked-layers-error.txt"},
       {"--text-rasterization-check", &Editor::smokeTextRasterization, "native-text-rasterization-error.txt"},
+      {"--device-tools-check", &Editor::smokeDeviceTools, "native-device-tools-error.txt"},
+      {"--optimized-rotation-check", &Editor::smokeBrushRotation, "native-optimized-rotation-error.txt"},
+      {"--key-display-check", &Editor::smokeKeyDisplay, "native-key-display-error.txt"},
       {"--text-tool-check", &Editor::smokeTextTool, "native-text-tool-error.txt"},
       {"--slice-check", &Editor::smokeSlices, "native-slice-error.txt"},
       {"--view-rotation-check", &Editor::smokeViewRotation, "native-view-rotation-error.txt"},
@@ -613,6 +687,7 @@ int app_main(int argc,char* argv[]) {
       {"--brush-library-panel-check", &Editor::smokeBrushLibraryPanel, "native-brush-library-panel-error.txt"},
       {"--layer-move-check", &Editor::smokeLayerMove, "native-layer-move-error.txt"},
       {"--shortcuts-input-check", &Editor::smokeShortcutInputs, "native-shortcuts-input-error.txt"},
+      {"--tool-brush-profiles-check", &Editor::smokeToolBrushProfiles, "native-tool-brush-profiles-error.txt"},
       {"--shortcuts-check", &Editor::smokeShortcutSettings, "native-shortcuts-error.txt"},
       {"--preview-panel-check", &Editor::smokePreviewPanel, "native-preview-panel-error.txt"},
       {"--filter-presets-check", &Editor::smokeFilterPresets, "native-filter-presets-error.txt"},
@@ -625,10 +700,11 @@ int app_main(int argc,char* argv[]) {
     const EditorCheck* selectedEditorCheck=nullptr;
     if(argc>1)for(const auto& check:editorChecks)if(std::string(argv[1])==check.argument){selectedEditorCheck=&check;break;}
     ui::Timer editorCheckTimer(180,editor);
-    if(selectedEditorCheck){editorCheckTimer.Tick.connect([&]{
+    const bool imeRoutingCheck=argc>1&&std::string(argv[1])=="--ime-routing-check";
+    if(selectedEditorCheck||imeRoutingCheck){editorCheckTimer.Tick.connect([&]{
       editorCheckTimer.stop();
-      try{(editor->*selectedEditorCheck->run)();desktop.approved=true;desktop.closeWindow(editor);}
-      catch(const std::exception& error){std::ofstream(selectedEditorCheck->errorFile)<<error.what();std::exit(1);}
+      try{if(imeRoutingCheck)checkImeRouting(font,skin,*editor);else (editor->*selectedEditorCheck->run)();desktop.approved=true;desktop.closeWindow(editor);}
+      catch(const std::exception& error){std::ofstream(imeRoutingCheck?"native-ime-routing-error.txt":selectedEditorCheck->errorFile)<<error.what();std::exit(1);}
     });editorCheckTimer.start();}
 
 
@@ -649,7 +725,7 @@ int app_main(int argc,char* argv[]) {
 
 
 
-    const bool tilesetManagementCheck=argc>1&&std::string(argv[1])=="--tileset-management-check";ui::Timer tilesetManagementTimer(180,editor);if(tilesetManagementCheck){tilesetManagementTimer.Tick.connect([&]{tilesetManagementTimer.stop();try{if(std::wstring(GetCommandLineW()).find(L"--grid-transform-entry-only")!=std::wstring::npos)editor->smokeTilemapSelectionDelete();else{editor->smokeTilesetManagement();editor->smokeTilemapFill();editor->smokeTilemapPreview();editor->smokeTilemapSelectionDelete();}desktop.approved=true;desktop.closeWindow(editor);}catch(const std::exception& e){std::ofstream("native-tileset-management-error.txt")<<e.what();std::exit(1);}});tilesetManagementTimer.start();}
+    const bool tilesetManagementCheck=argc>1&&std::string(argv[1])=="--tileset-management-check";ui::Timer tilesetManagementTimer(180,editor);if(tilesetManagementCheck){tilesetManagementTimer.Tick.connect([&]{tilesetManagementTimer.stop();try{if(std::wstring(GetCommandLineW()).find(L"--grid-transform-entry-only")!=std::wstring::npos)editor->smokeTilemapSelectionDelete();else{editor->smokeTilesetManagement();if(!_wgetenv(L"MOONSPRITE_TILEMAP_FORM_ONLY")){editor->smokeTilemapFill();editor->smokeTilemapPreview();editor->smokeTilemapSelectionDelete();}}desktop.approved=true;desktop.closeWindow(editor);}catch(const std::exception& e){std::ofstream("native-tileset-management-error.txt")<<e.what();std::exit(1);}});tilesetManagementTimer.start();}
 
 
 
@@ -998,6 +1074,7 @@ int app_main(int argc,char* argv[]) {
     return 0;
 
   } catch(const std::exception& e) {
+    if(argc>1&&(std::string(argv[1])=="--import-legacy-data"||std::string(argv[1])=="--background-grid-check"||std::string(argv[1])=="--workspace-builtins-check")){std::fprintf(stderr,"%s\n",e.what());return 1;}
     diagnostics::recordGlobal("error","native.unhandled",{{"message",std::string(e.what())}});if(auto recorder=diagnostics::global())recorder->flush();
 
     if(argc>1 && (std::string(argv[1])=="--deselect-check" || std::string(argv[1])=="--focus-resume-check" || std::string(argv[1])=="--selection-check" || std::string(argv[1])=="--smoke" || std::string(argv[1])=="--home-check" || std::string(argv[1])=="--palette-mouse-check" || std::string(argv[1])=="--workspace-check" || std::string(argv[1])=="--layer-context-check" || std::string(argv[1])=="--layers-check" || std::string(argv[1])=="--skin-resize-check" || std::string(argv[1])=="--animation-check" || std::string(argv[1])=="--docking-check")) {std::ofstream("native-smoke-error.txt")<<e.what();std::fprintf(stderr,"%s\n",e.what());return 1;}

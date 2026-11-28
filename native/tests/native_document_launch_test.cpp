@@ -15,6 +15,13 @@ int wmain(int argc,wchar_t** argv){try{
  check(supported({"--theme",first.u8string(),"--cursors",dir.u8string(),second.u8string()})==std::vector<std::string>{second.u8string()},"Native option operands must not become documents");
  check(!automation({"--theme",first.u8string(),second.u8string()})&&automation({"--timeline-gif-drop-check"}),"Automation must not contact the user instance");
  const auto scope=L"MoonSprite.Native.Files.Test."+std::to_wstring(GetCurrentProcessId());Instance owner(scope);check(owner.primary(),"First instance owns endpoint");
+ int startupCalls=0,normalCalls=0,startupActivations=0;
+ owner.enqueue({first.u8string(),second.u8string()});
+ owner.pump([&]{++startupActivations;},[&](const auto&){++normalCalls;return true;},[&](const auto& paths){++startupCalls;check(paths==std::vector<std::string>{first.u8string(),second.u8string()},"Startup source/order metadata");return false;});
+ check(owner.pending()&&startupCalls==1&&!normalCalls&&startupActivations==1,"Busy startup request lost its source");
+ owner.pump([&]{++startupActivations;},[&](const auto&){++normalCalls;return true;},[&](const auto&){++startupCalls;return true;});
+ check(!owner.pending()&&startupCalls==2&&!normalCalls&&startupActivations==1,"Startup retry became a secondary drop/activation");
+
  std::wstring executable(32768,0);executable.resize(GetModuleFileNameW(nullptr,executable.data(),DWORD(executable.size())));
  auto child=[&](bool files){
   auto command=L"\""+executable+L"\" --child "+scope+(files?L" \""+first.wstring()+L"\" \""+second.wstring()+L"\" \""+text.wstring()+L"\"":L"");
@@ -24,7 +31,7 @@ int wmain(int argc,wchar_t** argv){try{
   if(!done){TerminateProcess(process.hProcess,2);WaitForSingleObject(process.hProcess,2000);}DWORD code=1;GetExitCodeProcess(process.hProcess,&code);CloseHandle(process.hProcess);check(done&&code==0,"Secondary process did not deliver files");
  };
  child(true);check(owner.pending(),"Second instance delivery queue");int activations=0,opens=0;
- owner.pump([&]{++activations;},[&](const auto& paths){++opens;check(paths==std::vector<std::string>{first.u8string(),second.u8string()},"UTF16 cross-process payload and receiver filter");return false;});
+ owner.pump([&]{++activations;},[&](const auto& paths){++opens;check(paths==std::vector<std::string>{first.u8string(),second.u8string()},"UTF16 cross-process payload and receiver filter");return false;},[](const auto&){throw std::runtime_error("Secondary instance was classified as startup");return false;});
  check(owner.pending()&&activations==1&&opens==1,"Busy editor retains delivery");
  owner.pump([&]{++activations;},[&](const auto&){++opens;owner.pump([]{},[](const auto&){throw std::runtime_error("Reentrant document dispatch");return true;});return true;});
  check(!owner.pending()&&activations==1&&opens==2,"Deliver once after modal is ready");

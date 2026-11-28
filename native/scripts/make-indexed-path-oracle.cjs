@@ -63,7 +63,7 @@ registerHooks({
    const overwrite=image?.intrinsicSize===true&&mode==='paint';if(overwrite)centers.reverse();
    for(const p of centers)for(const sample of brushes.brushMaskOffsets(variant.size,variant.shape,'solid',1,p.x-anchor.x,p.y-anchor.y,image,undefined,0,mode,patternOrigin.x,patternOrigin.y,brushDither,angle,true))for(const q of symmetryPoints({x:p.x-anchor.x+sample.x,y:p.y-anchor.y+sample.y},w,h,axes,center)){
     if(select&&!selectionContains(select,q.x,q.y))continue;const i=q.y*w+q.x;if(seen.has(i))continue;seen.add(i);
-    const base=model.readLayerColorAt(d,l,q.x,q.y),source=sample.color??unpackColor(paint),coverage=Math.round(sample.coverage*opacity/100),previewInk=kind==='curve'?'simple':inks[ink],stamp=resolveInkStampColor(previewInk,source,coverage);
+    const base=model.readLayerColorAt(d,l,q.x,q.y),source=sample.color??unpackColor(paint),coverage=Math.round(sample.coverage*opacity/100),previewInk=inks[ink],stamp=resolveInkStampColor(previewInk,source,coverage);
     const replacement=previewInk!=='simple'?(applyInkColor(previewInk,base,stamp)??base):overwrite?stamp:coverage<255||(source.a>0&&source.a<255)?blendOver(base,stamp):source;
     display[i]=packColor(model.resolveLayerCanvasColor(d,l,replacement));
    }
@@ -83,5 +83,5 @@ registerHooks({
  for(const mode of ['paint','pattern-source','pattern-target'])for(const ink of [0,1,2])for(const kind of ['line','curve'])run({kind,mode,ink,variant:{name:'scaled-mask-pattern',size:5,shape:'square',width:2,height:2,intrinsicSize:false,coverage:[64,255,128,0]},angle:37});
  for(const area of [255,256,257,768])run({w:area,h:2,variant:{name:'dense',size:1,shape:'square'},start:{x:0,y:0},end:{x:area-1,y:0},color:0xff0000ff,palette:1});
  for(const variant of [variants[0],{name:'spacing',size:64,shape:'square'}])run({w:512,h:256,sw:2,sh:2,ox:200,oy:100,variant,start:{x:180,y:90},end:{x:215,y:105}});
- fs.mkdirSync(path.dirname(out),{recursive:true});fs.writeFileSync(out,JSON.stringify({cases}));console.log(`${cases.length} actual legacy indexed line/curve transactions and two display previews`);
+ fs.mkdirSync(path.dirname(out),{recursive:true});fs.writeFileSync(out,JSON.stringify({cases}));console.log(`${cases.length} actual legacy indexed line/curve transactions and source-derived display previews`);
 })().catch(error=>{console.error(error);process.exitCode=1;});

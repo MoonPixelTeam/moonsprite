@@ -19,6 +19,16 @@ void oracle(){
   check(remaining==std::vector<std::string>{"C:/art.png"},"Oracle remaining");
   std::cout<<failure<<'|'<<remaining.front()<<'|'<<delivered<<'|'<<errors<<'\n';
  }
+ // Each next file resolves the current Map order; an in-flight read keeps
+ // its original registration identity and must never fall back to a rival.
+ for(const std::string change:{"stable","replace-before","remove-before","recreate-before","empty-before","invalid-before","remove-during","replace-during","recreate-during","empty-during","rival-during","remove-on-dispatch"}){
+  FileDropRouter router;router.setTypes("first",{".CUSTOM"});router.setTypes("second",{".custom"});
+  auto mutate=[&]{if(change.find("remove")==0)router.clear("first");else if(change.find("recreate")==0){router.clear("first");router.setTypes("first",{".custom"});}else if(change.find("empty")==0)router.setTypes("first",{});else if(change.find("replace")==0)router.setTypes("first",{".custom"});else if(change=="invalid-before"){try{router.setTypes("first",{"*"});}catch(const std::invalid_argument&){}}else if(change=="rival-during")router.setTypes("second",{".custom"});};
+  if(change.find("-before")!=std::string::npos)mutate();
+  int reads=0,errors=0;std::vector<std::string> delivered;
+  auto remaining=router.route({"C:/一.CUSTOM","C:/art.png","C:\\二.custom"},[&](const auto&){++reads;if(reads==1&&change.find("-during")!=std::string::npos)mutate();return FileDropRouter::Bytes{std::uint8_t(reads)};},[&](const auto& id,const auto& name,const auto& bytes){delivered.push_back(id+":"+name+":"+std::to_string(bytes.at(0)));if(change=="remove-on-dispatch"&&delivered.size()==1)router.clear("first");return true;},[&](const auto&){++errors;});
+  std::cout<<"batch-"<<change<<'|';for(std::size_t i=0;i<remaining.size();++i)std::cout<<(i?",":"")<<remaining[i];std::cout<<'|';for(std::size_t i=0;i<delivered.size();++i)std::cout<<(i?",":"")<<delivered[i];std::cout<<'|'<<errors<<'\n';
+ }
 }
 void routing(){
  using namespace moon::extension;FileDropRouter router;

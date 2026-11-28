@@ -12,8 +12,22 @@ namespace moon::recovery {
 // HomeWorkspace::parseRecoveryTimestamp: old seconds/us/ns records coexist
 // with current millisecond strings. This is display only, never expiry deletion.
 inline double displayTimestamp(const std::string& text){
- char* end=nullptr;const char* first=text.c_str();double value=std::strtod(first,&end);while(end&&*end&&std::isspace(static_cast<unsigned char>(*end)))++end;
- if(end&&!*end&&(end!=first||text.find_first_not_of(" \t\r\n")==std::string::npos)&&std::isfinite(value)){
+ // Match Number() for persisted numeric strings. strtod also accepts C
+ // hex floats and signed hex, which JavaScript rejects, and misses 0b/0o.
+ const auto start=text.find_first_not_of(" \t\r\n\v\f"),last=text.find_last_not_of(" \t\r\n\v\f");
+ const auto numeric=start==std::string::npos?std::string{}:text.substr(start,last-start+1);
+ double value=0;bool valid=numeric.empty();
+ if(numeric.size()>=2&&numeric[0]=='0'&&(numeric[1]=='x'||numeric[1]=='X'||numeric[1]=='b'||numeric[1]=='B'||numeric[1]=='o'||numeric[1]=='O')){
+  const int base=numeric[1]=='x'||numeric[1]=='X'?16:numeric[1]=='b'||numeric[1]=='B'?2:8;
+  valid=numeric.size()>2;
+  for(std::size_t i=2;i<numeric.size();++i){const auto c=numeric[i];const int digit=c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:base;if(digit>=base){valid=false;break;}value=value*base+digit;}
+ }else if(!numeric.empty()){
+  // Decimal grammar is shared with strtod after excluding hex extensions.
+  const auto sign=numeric[0]=='+'||numeric[0]=='-'?1u:0u;
+  const bool hex=numeric.size()>=sign+2&&numeric[sign]=='0'&&(numeric[sign+1]=='x'||numeric[sign+1]=='X');
+  char* end=nullptr;if(!hex){value=std::strtod(numeric.c_str(),&end);valid=end!=numeric.c_str()&&end&&!*end;}
+ }
+ if(valid&&std::isfinite(value)){
   const auto size=std::abs(value);return std::trunc(size>=1e17?value/1e6:size>=1e14?value/1e3:size>0&&size<1e11?value*1e3:value);
  }
  // Native persisted records are numeric. Accept the ISO date form used by

@@ -1,5 +1,7 @@
 #pragma once
 #include "native_widgets.h"
+#include "native_preferences_language.h"
+#include "lua_script_service.h"
 #include "lua_script_result.h"
 #include "native_text_clipboard.h"
 #include "pixel_input_menu.h"
@@ -17,6 +19,7 @@ class ScriptReportPane final:public ui::Widget {
  struct Line {int start,end;};
  const PixelFont& font_;const Skin& skin_;PixelScrollBar* bar_;
  std::u32string text_;std::vector<Line> lines_;int offset_=0,width_=-1,anchor_=0,caret_=0,preferredX_=-1;bool selecting_=false;
+ std::u32string copyLabel_,allLabel_;
  gfx::Point pointer_;ui::Timer selectionTimer_{30,this};
  std::function<bool(const std::string&)> copy_=[](const std::string& value){return trySetInputClipboardText(value);};
  int lineFor(int index)const{auto it=std::upper_bound(lines_.begin(),lines_.end(),index,[](int value,const Line& line){return value<line.start;});return std::max(0,int(it-lines_.begin())-1);}
@@ -28,9 +31,9 @@ class ScriptReportPane final:public ui::Widget {
  void stopSelection(){selectionTimer_.stop();selecting_=false;if(hasCapture())releaseMouse();}
  void move(int index,bool extend,bool vertical=false){caret_=std::clamp(index,0,int(text_.size()));if(!extend)anchor_=caret_;if(!vertical)preferredX_=-1;const int y=lineFor(caret_)*12;if(y<offset_)scrollTo(y);else if(y+12>offset_+bounds().h/uiScale)scrollTo(y+12-bounds().h/uiScale);invalidate();}
  void copySelection(){if(caret_!=anchor_)copy_(utf8Text(text_.substr(std::min(caret_,anchor_),std::abs(caret_-anchor_))));}
- void menu(gfx::Point position){PixelInputMenu menu(skin_);auto copy=new PixelMenuItem(font_,skin_,U"复制",U"Ctrl+C");copy->setEnabled(anchor_!=caret_);copy->Click.connect([this]{copySelection();});menu.addChild(copy);auto all=new PixelMenuItem(font_,skin_,U"全选",U"Ctrl+A");all->Click.connect([this]{anchor_=0;caret_=int(text_.size());invalidate();});menu.addChild(all);menu.showPopup(position,display());requestFocus();}
+ void menu(gfx::Point position){PixelInputMenu menu(skin_);auto copy=new PixelMenuItem(font_,skin_,copyLabel_,U"Ctrl+C");copy->setEnabled(anchor_!=caret_);copy->Click.connect([this]{copySelection();});menu.addChild(copy);auto all=new PixelMenuItem(font_,skin_,allLabel_,U"Ctrl+A");all->Click.connect([this]{anchor_=0;caret_=int(text_.size());invalidate();});menu.addChild(all);menu.showPopup(position,display());requestFocus();}
 public:
- ScriptReportPane(const PixelFont& font,const Skin& skin,std::vector<std::u32string> blocks):ui::Widget(ui::kGenericWidget),font_(font),skin_(skin){for(std::size_t i=0;i<blocks.size();++i){if(i)text_+=U"\n\n";for(std::size_t c=0;c<blocks[i].size();++c){if(blocks[i][c]==U'\r'){text_+=U'\n';if(c+1<blocks[i].size()&&blocks[i][c+1]==U'\n')++c;}else text_+=blocks[i][c];}}setTransparent(true);setFocusStop(true);bar_=new PixelScrollBar(skin,true);addChild(bar_);bar_->wheelStep=36;bar_->changed=[this](int v){scrollTo(v);};selectionTimer_.Tick.connect([this]{if(!selecting_||!hasCapture()){stopSelection();return;}const auto r=bounds();if(pointer_.y<r.y)scrollTo(offset_-12);else if(pointer_.y>=r.y2())scrollTo(offset_+12);caret_=indexAt(pointer_);invalidate();});}
+ ScriptReportPane(const PixelFont& font,const Skin& skin,std::vector<std::u32string> blocks,std::u32string copyLabel=U"复制",std::u32string allLabel=U"全选"):ui::Widget(ui::kGenericWidget),font_(font),skin_(skin),copyLabel_(std::move(copyLabel)),allLabel_(std::move(allLabel)){for(std::size_t i=0;i<blocks.size();++i){if(i)text_+=U"\n\n";for(std::size_t c=0;c<blocks[i].size();++c){if(blocks[i][c]==U'\r'){text_+=U'\n';if(c+1<blocks[i].size()&&blocks[i][c+1]==U'\n')++c;}else text_+=blocks[i][c];}}setTransparent(true);setFocusStop(true);bar_=new PixelScrollBar(skin,true);addChild(bar_);bar_->wheelStep=36;bar_->changed=[this](int v){scrollTo(v);};selectionTimer_.Tick.connect([this]{if(!selecting_||!hasCapture()){stopSelection();return;}const auto r=bounds();if(pointer_.y<r.y)scrollTo(offset_-12);else if(pointer_.y>=r.y2())scrollTo(offset_+12);caret_=indexAt(pointer_);invalidate();});}
  ~ScriptReportPane(){stopSelection();}
  void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());layout();}
  void onPaint(ui::PaintEvent& ev)override{auto& g=*ev.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());g.saveClip();g.clipRect({r.x,r.y,std::max(0,r.w-9),r.h});const auto lo=std::min(anchor_,caret_),hi=std::max(anchor_,caret_);const int first=offset_/12,last=std::min(int(lines_.size()),(offset_+r.h+11)/12);for(int i=first;i<last;++i){const auto line=lines_[i];if(lo<=line.end&&hi>line.start){const int left=xAt(i,std::max(lo,line.start)),right=xAt(i,std::min(hi,line.end));g.fillRect(skin_["accent"],{r.x+left,r.y+i*12-offset_,std::max(hi>line.end?3:0,right-left),10});}font_.draw(g,text_.substr(line.start,line.end-line.start),r.x,r.y+i*12-offset_,skin_["text"]);}g.restoreClip();}
@@ -50,6 +53,7 @@ public:
    if((ctrl&&(key==ui::kKeyX||key==ui::kKeyV||key==ui::kKeyZ||key==ui::kKeyY))||key==ui::kKeyBackspace||key==ui::kKeyDel||key==ui::kKeyEnter||input->unicodeChar()>=32)return true;
   }return ui::Widget::onProcessMessage(msg);
  }
+ const std::u32string& contentForCheck()const{return text_;}
  int scroll()const{return offset_;}int lineCount()const{return int(lines_.size())+1;}void scrollEnd(){scrollTo((int(lines_.size())+1)*12);}
  void verifySelection(){
   const auto original=text_;std::string copied;auto originalWriter=std::move(copy_);struct Restore{std::function<bool(const std::string&)>& target;std::function<bool(const std::string&)> value;~Restore(){target=std::move(value);}} restore{copy_,std::move(originalWriter)};copy_=[&](const std::string& value){copied=value;return true;};auto require=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};
@@ -60,23 +64,24 @@ public:
 
 };
 class ScriptReportDialog final:public PixelDialog {
- const PixelFont& font_;bool failed_;ScriptReportPane* body_;PixelButton *close_,*done_;
- static std::vector<std::u32string> blocks(const std::optional<script::RunSummary>& summary,const std::string& error){
+ const PixelFont& font_;bool failed_;std::u32string title_;ScriptReportPane* body_;PixelButton *close_,*done_;
+ std::vector<std::u32string> blocks(const std::optional<script::RunSummary>& summary,const std::string& error){
   std::vector<std::u32string> out;
   if(summary){out.push_back(unicodeText(summary->fileName));if(!summary->filePath.empty())out.push_back(unicodeText(summary->filePath));std::ostringstream elapsed;elapsed<<std::setprecision(15)<<summary->elapsedMs;
-   out.push_back(U"修改 "+unicodeText(std::to_string(summary->changedPixelCount))+U" 个像素 · "+unicodeText(std::to_string(summary->transactionCount))+U" 个撤销步骤 · "+unicodeText(elapsed.str())+U" ms");
-   if(!summary->output.empty()){out.push_back(U"输出");std::string text;for(std::size_t i=0;i<summary->output.size();++i){if(i)text+='\n';text+=summary->output[i];}out.push_back(unicodeText(text));}
-  }else{out.push_back(U"错误");out.push_back(unicodeText(error));}return out;
+   auto text=preferenceMessage(*this,U"script.summary");for(const auto& [key,value]:std::initializer_list<std::pair<std::u32string,std::u32string>>{{U"{pixels}",unicodeText(std::to_string(summary->changedPixelCount))},{U"{transactions}",unicodeText(std::to_string(summary->transactionCount))},{U"{elapsed}",unicodeText(elapsed.str())}}){const auto at=text.find(key);if(at!=std::u32string::npos)text.replace(at,key.size(),value);}out.push_back(std::move(text));
+   if(!summary->output.empty()){out.push_back(preferenceMessage(*this,U"script.output"));std::string text;for(std::size_t i=0;i<summary->output.size();++i){if(i)text+='\n';text+=summary->output[i];}out.push_back(unicodeText(text));}
+  }else{out.push_back(preferenceMessage(*this,U"script.error"));out.push_back(unicodeText(error));}return out;
  }
 public:
- ScriptReportDialog(const PixelFont& font,const Skin& skin,const Skin& icons,std::optional<script::RunSummary> summary,std::string error={})
- :PixelDialog(skin,"",ClickBehavior::CloseOnClickInOtherWindow,EnterBehavior::DoNothingOnEnter),font_(font),failed_(!summary){setAutoRemap(false);setWantFocus(true);body_=new ScriptReportPane(font,skin,blocks(summary,error));addChild(body_);done_=new PixelButton(font,skin,U"关闭",[this]{closeWindow(nullptr);});addChild(done_);close_=new PixelButton(font,skin,U"",[this]{closeWindow(nullptr);});close_->iconSkin=&icons;close_->icon="close";close_->skinStyle="icon_button";addChild(close_);}
+ ScriptReportDialog(const PixelFont& font,const Skin& skin,const Skin& icons,std::optional<script::RunSummary> summary,std::string error={},int locale=0)
+ :PixelDialog(skin,"",ClickBehavior::CloseOnClickInOtherWindow,EnterBehavior::DoNothingOnEnter),font_(font),failed_(!summary){configurePreferencesLanguage(*this,script::executableDirectory()/"assets",locale);title_=preferenceMessage(*this,failed_?U"script.errorTitle":U"script.resultTitle");setAutoRemap(false);setWantFocus(true);body_=new ScriptReportPane(font,skin,blocks(summary,error),preferenceMessage(*this,U"common.copy"),preferenceMessage(*this,U"app.menu.select.selectAll"));addChild(body_);done_=new PixelButton(font,skin,preferenceMessage(*this,U"common.close"),[this]{closeWindow(nullptr);});addChild(done_);close_=new PixelButton(font,skin,U"",[this]{closeWindow(nullptr);});close_->iconSkin=&icons;close_->icon="close";close_->skinStyle="icon_button";addChild(close_);}
  gfx::Size minimumDialogSize(int)const override{return {360*uiScale,180*uiScale};}
  int preferredHeight()const{return std::max(180,DialogLayout::bodyTop+body_->lineCount()*12+6+textControlHeight+6);}
- void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());const auto r=bounds();const int w=r.w/uiScale,h=r.h/uiScale,footer=DialogLayout::footer(h);layoutHeaderButton(close_);body_->setBounds(uiPhysical({6,DialogLayout::bodyTop,w-12,std::max(1,footer-6-DialogLayout::bodyTop)}).offset(r.origin()));done_->setBounds(uiPhysical({w-62,footer,56,textControlHeight}).offset(r.origin()));}
- void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();UiPaintScale scale(g);drawDialogTitle(font_,g,uiLogical(clientBounds()),failed_?U"脚本错误":U"脚本输出");}
+ void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());const auto r=bounds();const int w=r.w/uiScale,h=r.h/uiScale,footer=DialogLayout::footer(h);layoutHeaderButton(close_);body_->setBounds(uiPhysical({6,DialogLayout::bodyTop,w-12,std::max(1,footer-6-DialogLayout::bodyTop)}).offset(r.origin()));const int doneWidth=std::max(56,font_.measure(done_->caption)+16);done_->setBounds(uiPhysical({w-doneWidth-6,footer,doneWidth,textControlHeight}).offset(r.origin()));}
+ void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();UiPaintScale scale(g);drawDialogTitle(font_,g,uiLogical(clientBounds()),title_);}
  bool onProcessMessage(ui::Message* msg)override{if(msg->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(msg)->scancode()==ui::kKeyEsc){closeWindow(nullptr);return true;}return PixelDialog::onProcessMessage(msg);}
  void verifyLayout(){const auto r=bounds();if(body_->bounds().y!=r.y+DialogLayout::bodyTop*uiScale||body_->bounds().y2()+6*uiScale!=done_->bounds().y||done_->bounds().y2()+6*uiScale!=r.y2())throw std::runtime_error("Script report body/footer spacing");if(body_->lineCount()<1)throw std::runtime_error("Script report has no lines");body_->scrollEnd();if(body_->lineCount()>100&&body_->scroll()==0)throw std::runtime_error("Script report did not scroll");body_->verifySelection();}
+ void verifyContent(const std::optional<script::RunSummary>& summary,const std::string& error,int locale){const auto& text=body_->contentForCheck();if(title_!=preferenceMessage(*this,summary?U"script.resultTitle":U"script.errorTitle")||done_->caption!=preferenceMessage(*this,U"common.close"))throw std::runtime_error("Report language not applied");if(summary){if(text.find(unicodeText(summary->fileName))==std::u32string::npos||text.find(unicodeText(summary->filePath))==std::u32string::npos||text.find(unicodeText(summary->output.back()))==std::u32string::npos||text.find(U"{pixels}")!=std::u32string::npos)throw std::runtime_error("Report localization changed output or lost statistics");if(locale==1&&text.find(U"42 pixels · 3 undo steps · 1.25 ms")==std::u32string::npos)throw std::runtime_error("English report statistics differ from legacy template");}else if(text.find(unicodeText(error))==std::u32string::npos)throw std::runtime_error("Report localization changed error");}
  void verifyClose(){done_->Click();}
 };
 }

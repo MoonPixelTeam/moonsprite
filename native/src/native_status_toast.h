@@ -16,13 +16,16 @@ public:
     bounds={std::clamp(anchor.x2()-width,frame.x,std::max(frame.x,frame.x2()-width)),
             anchor.y2()+UiSpacing::related*uiScale,std::min(width,frame.w),height};
   }
+  void paintLocal(ui::Graphics& g,gfx::Rect r)const{
+    g.fillRect(skin_["panel"],r);g.drawRect(skin_["accent"],r);
+    font_.draw(g,text,r.x+UiSpacing::padding,r.y+UiSpacing::related,skin_["text"]);
+  }
   void paint(ui::Graphics& g,gfx::Point origin)const{
     if(text.empty()||bounds.isEmpty())return;
     const auto physical=gfx::Rect(bounds).offset(-origin);
     PhysicalViewportClip clip(g,physical);
     UiPaintScale scale(g,physical.origin());const auto r=uiLogical(gfx::Rect(physical.size()));
-    g.fillRect(skin_["panel"],r);g.drawRect(skin_["accent"],r);
-    font_.draw(g,text,UiSpacing::padding,UiSpacing::related,skin_["text"]);
+    paintLocal(g,r);
   }
 };
 template<class Control> class StatusToastControl:public Control {

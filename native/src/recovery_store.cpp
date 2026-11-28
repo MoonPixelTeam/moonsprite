@@ -1,4 +1,7 @@
 #include "recovery_store.h"
+#include "recovery_retention.h"
+#include <chrono>
+#include <limits>
 #include "recovery_commit.h"
 #include <windows.h>
 #include <fstream>
@@ -169,14 +172,62 @@ void writeRecoveryFiles(const std::filesystem::path& directory,const RecoveryRec
 void removeOwnedRecovery(const std::filesystem::path& directory,const std::string& id){
  if(!isSafeRecoveryId(id))throw std::invalid_argument("Invalid recovery ID");
  if(!std::filesystem::exists(directory))return;DirectoryGuard lock(directory);
- // Match legacy's payload-before-sidecar order. If a payload is locked, its
- // discovery metadata must survive so the recovery remains visible.
- auto remove=[&](const char* suffix){std::error_code error;std::filesystem::remove(directory/std::filesystem::u8path(id+suffix),error);if(error)throw std::runtime_error(std::string("Cannot remove owned recovery ")+suffix+" (Windows "+std::to_string(error.value())+")");};
- // filesystem_error::what() may contain ACP-encoded Windows paths. Keep the
- // error channel ASCII/UTF-8 instead of throwing while formatting that error.
- // Explicit discard removes only complete, descriptor-matching native temps;
- // partial/unrelated/old PID-only evidence is never guessed to be disposable.
- if(const auto descriptor=readDescriptor(directory/std::filesystem::u8path(id+".recovery-pending"),id))for(const auto& path:temporaryPaths(directory,id))if(matchesPayload(*descriptor,path)){std::error_code error;std::filesystem::remove(path,error);if(error)throw std::runtime_error("Cannot remove interrupted recovery payload (Windows "+std::to_string(error.value())+")");}
- remove(".moonsprite");remove(".recovery-pending");remove(".json");
+ // Preflight every owned file before deleting any of them. A locked or
+ // read-only sidecar must not leave the visible recovery without its payload.
+ std::vector<std::filesystem::path> targets;
+ if(const auto descriptor=readDescriptor(directory/std::filesystem::u8path(id+".recovery-pending"),id))for(const auto& path:temporaryPaths(directory,id))if(matchesPayload(*descriptor,path))targets.push_back(path);
+ for(const auto suffix:{".moonsprite",".recovery-pending",".json"})targets.push_back(directory/std::filesystem::u8path(id+suffix));
+ struct DeleteAccess {std::vector<HANDLE> handles;~DeleteAccess(){for(auto handle:handles)CloseHandle(handle);}} access;
+ for(const auto& path:targets){
+  const auto handle=CreateFileW(path.c_str(),DELETE|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+  if(handle==INVALID_HANDLE_VALUE){const auto error=GetLastError();if(error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND)continue;SetLastError(error);failed("Cannot acquire recovery deletion access");}
+  access.handles.push_back(handle);BY_HANDLE_FILE_INFORMATION info{};if(!GetFileInformationByHandle(handle,&info))failed("Cannot inspect recovery deletion target");
+  if(info.dwFileAttributes&(FILE_ATTRIBUTE_READONLY|FILE_ATTRIBUTE_DIRECTORY)){SetLastError(ERROR_ACCESS_DENIED);failed("Recovery deletion target is read-only or a directory");}
+ }
+ // Keep deletion access until all removals finish; existing non-delete-sharing
+ // readers fail above. Preserve the established temporary/payload/metadata order.
+ for(const auto& path:targets){std::error_code error;std::filesystem::remove(path,error);if(error)throw std::runtime_error("Cannot remove owned recovery (Windows "+std::to_string(error.value())+")");}
+
 }
+std::optional<std::uint64_t> recoveryRetentionTimestamp(const std::string& text){
+ // Rust str::trim uses Unicode White_Space, not locale-specific date parsing.
+ const std::vector<std::string> spaces={" ","\t","\r","\n","\v","\f","\xc2\x85","\xc2\xa0","\xe1\x9a\x80","\xe2\x80\x80","\xe2\x80\x81","\xe2\x80\x82","\xe2\x80\x83","\xe2\x80\x84","\xe2\x80\x85","\xe2\x80\x86","\xe2\x80\x87","\xe2\x80\x88","\xe2\x80\x89","\xe2\x80\x8a","\xe2\x80\xa8","\xe2\x80\xa9","\xe2\x80\xaf","\xe2\x81\x9f","\xe3\x80\x80"};
+ auto value=text;bool changed=true;while(changed){changed=false;for(const auto& space:spaces){if(value.compare(0,space.size(),space)==0){value.erase(0,space.size());changed=true;}if(value.size()>=space.size()&&value.compare(value.size()-space.size(),space.size(),space)==0){value.resize(value.size()-space.size());changed=true;}}}
+ if(!value.empty()&&value[0]=='+')value.erase(0,1);
+ if(value.empty()||!std::all_of(value.begin(),value.end(),[](char c){return c>='0'&&c<='9';}))return {};
+ const auto first=value.find_first_not_of('0');value=first==std::string::npos?"0":value.substr(first);
+ const std::string max128="340282366920938463463374607431768211455";
+ if(value.size()>max128.size()||(value.size()==max128.size()&&value>max128))return {};
+ if(value.size()>=18)value.resize(value.size()-6);
+ else if(value.size()>=15)value.resize(value.size()-3);
+ else if(value!="0"&&value.size()<=11)value+="000";
+ const auto max64=std::to_string(std::numeric_limits<std::uint64_t>::max());
+ if(value.size()>max64.size()||(value.size()==max64.size()&&value>max64))return std::numeric_limits<std::uint64_t>::max();
+ return std::stoull(value);
+}
+std::vector<RecoveryRecord> listRetainedRecoveryRecords(const std::filesystem::path& directory,int days,std::optional<std::uint64_t> suppliedNow){
+ std::filesystem::create_directories(directory);DirectoryGuard lock(directory);
+ const auto now=suppliedNow.value_or(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+ const auto retention=std::uint64_t(std::clamp(days,1,365))*86400000ULL;
+ std::vector<std::filesystem::path> metadata;
+ for(const auto& entry:std::filesystem::directory_iterator(directory))if(entry.path().extension()==L".json"&&entry.is_regular_file()&&isSafeRecoveryId(entry.path().stem().u8string()))metadata.push_back(entry.path());
+ for(const auto& path:metadata){
+  const auto id=path.stem().u8string();std::optional<std::uint64_t> stamp;auto timestampPath=path;
+  const auto attributes=GetFileAttributesW(path.c_str());if(attributes==INVALID_FILE_ATTRIBUTES)failed("Cannot inspect recovery retention metadata");
+  if(attributes&FILE_ATTRIBUTE_REPARSE_POINT)continue;
+  // Pending metadata is authoritative only after matching complete bytes.
+  // Old public JSON must not expire a recently interrupted native commit.
+  if(const auto pending=selectedPending(directory,id)){stamp=recoveryRetentionTimestamp(pending->record.updatedAt);timestampPath=pending->path;}
+  else {
+   std::ifstream file(path,std::ios::binary|std::ios::ate);
+   if(file&&file.tellg()>=0&&file.tellg()<=1024*1024){std::string json(std::size_t(file.tellg()),'\0');file.seekg(0);if(file.read(json.data(),std::streamsize(json.size())))try{stamp=recoveryRetentionTimestamp(decodeRecoveryRecord(json).updatedAt);}catch(const std::exception&) {}}
+  }
+  if(!stamp){WIN32_FILE_ATTRIBUTE_DATA info{};if(!GetFileAttributesExW(timestampPath.c_str(),GetFileExInfoStandard,&info))failed("Cannot read recovery retention timestamp");const auto ticks=(std::uint64_t(info.ftLastWriteTime.dwHighDateTime)<<32)|info.ftLastWriteTime.dwLowDateTime;stamp=ticks>=116444736000000000ULL?(ticks-116444736000000000ULL)/10000:0;}
+  if(now>*stamp&&now-*stamp>retention)removeOwnedRecovery(directory,id);
+ }
+ // Named Windows mutexes are recursive for the owning thread. Keep the outer
+ // lock across deletion and discovery; cooperating writers cannot interleave.
+ return listRecoveryRecords(directory);
+}
+
 }

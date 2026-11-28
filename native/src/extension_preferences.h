@@ -12,6 +12,7 @@ public:
  int contentHeight(int logicalWidth);
  void viewport(gfx::Rect);
  void refresh();
+ void setLanguage(int locale);
  bool busy()const;
  bool onProcessMessage(ui::Message*)override;
  void onPaint(ui::PaintEvent&)override;

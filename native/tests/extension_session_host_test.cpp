@@ -9,8 +9,42 @@
 #include "extension_manifest_commands.h"
 #include "extension_settings_values.h"
 #include <iostream>
+#include <fstream>
 using namespace moon::extension;using namespace winrt::Windows::Data::Json;
 void check(bool b,const char* m){if(!b)throw std::runtime_error(m);}
+
+bool sameJson(const IJsonValue& a,const IJsonValue& b){
+ if(a.ValueType()!=b.ValueType())return false;
+ switch(a.ValueType()){
+ case JsonValueType::Null:return true;
+ case JsonValueType::Boolean:return a.GetBoolean()==b.GetBoolean();
+ case JsonValueType::Number:return a.GetNumber()==b.GetNumber();
+ case JsonValueType::String:return a.GetString()==b.GetString();
+ case JsonValueType::Array:{const auto x=a.GetArray(),y=b.GetArray();if(x.Size()!=y.Size())return false;for(unsigned i=0;i<x.Size();++i)if(!sameJson(x.GetAt(i),y.GetAt(i)))return false;return true;}
+ case JsonValueType::Object:{const auto x=a.GetObject(),y=b.GetObject();if(x.Size()!=y.Size())return false;for(const auto& pair:x)if(!y.HasKey(pair.Key())||!sameJson(pair.Value(),y.GetNamedValue(pair.Key())))return false;return true;}
+ }return false;
+}
+RuntimeEvent oracleEvent(const JsonObject& json){
+ RuntimeEvent event;auto text=[&](const wchar_t* key){return winrt::to_string(json.GetNamedString(key,L""));};event.type=text(L"type");event.commandId=text(L"commandId");event.event=text(L"event");event.key=text(L"key");event.locale=text(L"locale");event.windowId=text(L"windowId");event.kind=text(L"kind");event.name=text(L"name");event.timestamp=std::int64_t(json.GetNamedNumber(L"timestamp",0));event.homeOpen=json.GetNamedBoolean(L"homeOpen",false);
+ if(json.HasKey(L"projectId"))event.projectId=text(L"projectId");if(json.HasKey(L"format"))event.format=text(L"format");
+ for(const auto key:{L"project",L"value",L"message"})if(json.HasKey(key))event.payload=moon::javascriptJsonUtf8(json.GetNamedValue(key).Stringify().c_str());
+ if(json.HasKey(L"files"))for(const auto& raw:json.GetNamedArray(L"files")){const auto file=raw.GetObject();RuntimeEvent::File item;item.name=winrt::to_string(file.GetNamedString(L"name"));for(const auto& byte:file.GetNamedArray(L"bytes"))item.bytes.push_back(std::uint8_t(byte.GetNumber()));event.files.push_back(std::move(item));}
+ return event;
+}
+EditorSnapshot oracleSnapshot(const JsonObject& json){
+ EditorSnapshot snapshot;if(json.GetNamedValue(L"activeId").ValueType()==JsonValueType::String)snapshot.activeId=winrt::to_string(json.GetNamedString(L"activeId"));
+ for(const auto& raw:json.GetNamedArray(L"projects")){const auto p=raw.GetObject();EditorProjectSnapshot item;auto text=[&](const wchar_t* key){return winrt::to_string(p.GetNamedString(key));};item.id=text(L"id");item.tool=text(L"tool");item.layer=text(L"layer");item.frame=text(L"frame");item.opened=p.GetNamedBoolean(L"opened");item.playing=p.GetNamedBoolean(L"playing");item.revision=std::uint64_t(p.GetNamedNumber(L"revision"));for(const auto& id:p.GetNamedArray(L"layers"))item.layers.push_back(winrt::to_string(id.GetString()));if(p.GetNamedValue(L"selection").ValueType()!=JsonValueType::Null)item.selectionIdentity=std::uint64_t(p.GetNamedNumber(L"selection"));for(unsigned i=0;i<4;++i){item.primary[i]=int(p.GetNamedArray(L"primary").GetNumberAt(i));item.secondary[i]=int(p.GetNamedArray(L"secondary").GetNumberAt(i));}item.view=winrt::to_string(p.GetNamedValue(L"view").Stringify());snapshot.projects.push_back(std::move(item));}return snapshot;
+}
+void checkLegacyEvents(Storage& storage,const char* path){
+ std::ifstream input(std::filesystem::u8path(path),std::ios::binary);const std::string encoded((std::istreambuf_iterator<char>(input)),{});check(bool(input),"Event oracle read failed");const auto oracle=JsonObject::Parse(winrt::to_hstring(encoded));std::size_t count=0;
+ auto match=[&](const std::vector<RuntimeEvent>& trace,const JsonArray& expected){if(trace.size()!=expected.Size())throw std::runtime_error("Legacy event trace count mismatch at stage "+std::to_string(count)+": "+std::to_string(trace.size())+" vs "+std::to_string(expected.Size()));for(unsigned i=0;i<trace.size();++i)if(!sameJson(eventJson(trace[i]),expected.GetAt(i)))throw std::runtime_error("Legacy event payload mismatch at stage "+std::to_string(count)+": "+winrt::to_string(eventJson(trace[i]).Stringify())+" vs "+winrt::to_string(expected.GetAt(i).Stringify()));++count;};
+ for(const auto& raw:oracle.GetNamedArray(L"lifecycle")){const auto row=raw.GetObject();FileDropRouter drops;RuntimeRegistry registry;SessionHost host(storage,drops,registry);std::vector<std::string> permissions;for(const auto& value:row.GetNamedArray(L"permissions"))permissions.push_back(winrt::to_string(value.GetString()));std::vector<RuntimeEvent> trace;const auto token=host.open({"event-oracle",true,false},permissions,"en-US",[&](const auto& e){trace.push_back(e);});int full=0;DiagnosticServices diagnostics;diagnostics.console=[&](const auto& level,const auto& message){check(level=="error"&&message==L"[Extension event-oracle] runtime event queue is full","Preload overflow diagnostic owner/text");++full;};host.setDiagnosticServices(token,std::move(diagnostics));RuntimeEvent project;project.type="project";project.payload="null";project.homeOpen=true;
+  for(const auto& stageRaw:row.GetNamedArray(L"stages")){const auto stage=stageRaw.GetObject(),action=stage.GetNamedObject(L"action");trace.clear();const auto previousFull=full;const auto op=action.GetNamedString(L"op");if(op==L"event")registry.dispatch("event-oracle",oracleEvent(action.GetNamedObject(L"event")));else if(op==L"load")host.loaded(token,project);else if(op==L"fail")host.loadFailed(token);else if(op==L"close")host.close(token);else throw std::runtime_error("Unknown event oracle operation");match(trace,stage.GetNamedArray(L"expected"));check(full-previousFull==int(stage.GetNamedNumber(L"full")),"Legacy preload overflow diagnostic count");}
+ }
+ for(const auto& raw:oracle.GetNamedArray(L"editor")){const auto row=raw.GetObject();FileDropRouter drops;RuntimeRegistry registry;SessionHost host(storage,drops,registry);std::vector<RuntimeEvent> trace;const auto token=host.open({"event-oracle",true,false},{"events"},"en-US",[&](const auto& e){trace.push_back(e);});check(host.subscribeEditor(token,oracleSnapshot(row.GetNamedObject(L"before"))),"Oracle subscription failed");host.loaded(token,{});trace.clear();host.editorChanged(token,oracleSnapshot(row.GetNamedObject(L"after")),[]{return 12345;});match(trace,row.GetNamedArray(L"expected"));const auto delivered=trace.size();host.close(token);host.editorChanged(token,oracleSnapshot(row.GetNamedObject(L"before")));check(trace.size()==delivered+1&&trace.back().type=="deactivate","Stopped editor subscription delivered late state");}
+ std::cout<<oracle.GetNamedArray(L"lifecycle").Size()<<" actual legacy lifecycle traces and "<<oracle.GetNamedArray(L"editor").Size()<<" snapshot deltas passed ("<<count<<" stages)\n";
+}
+
 int main(int argc,char** argv){RoInitialize(RO_INIT_MULTITHREADED);try{
  Storage storage(std::filesystem::path(argv[1])/("session-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64())+".json"));FileDropRouter drops;RuntimeRegistry registry;std::vector<RuntimeEvent> first,second,other;SessionHost::Token old,newer;
  auto raw=[](const std::string& method,const std::string& params="{}"){return JsonValue::Parse(winrt::to_hstring("{\"type\":\"moonsprite-extension-request\",\"requestId\":\"r\",\"method\":\""+method+"\",\"params\":"+params+"}"));};
@@ -145,5 +179,6 @@ int main(int argc,char** argv){RoInitialize(RO_INIT_MULTITHREADED);try{
   stopFirst=bound.bindCommandHandlers(token,{[&](const auto&){++first;},[&](const auto&){++first;}});stopSecond=bound.bindCommandHandlers(token,{[&](const auto&){++second;},[&](const auto&){++second;}});stopSecond();request("ui.openSettings");check(first==1,"Latest detach did not restore live previous attachment");
   bound.close(token);stopFirst();stopSecond();auto stale=bound.bindCommandHandlers(token,{});stale();check(!bound.request(token,raw("ui.openSettings")),"Old handler attachment resurrected closed session");
  }
+ if(argc==4&&std::string(argv[2])=="--events")checkLegacyEvents(storage,argv[3]);
  std::cout<<"Complete session registration/load/request/storage/file/replace/teardown sequence passed\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}catch(const winrt::hresult_error& e){std::cerr<<winrt::to_string(e.message())<<'\n';return 1;}}

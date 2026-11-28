@@ -51,7 +51,7 @@ void persistence(){
  reopened.removeCanvasReference("ref");const auto encoded=project::encodeEditableProject(reopened);project::Archive archive(encoded.bytes);check(!archive.entries().count("references/canvas/ref.dataurl"),"Removed reference resource is pruned from source archive");
  const auto pixels=decodeCanvasReferenceImage(png);check(pixels.width==1&&pixels.height==1,"WIC static image decode");const auto vector=decodeCanvasReferenceImage(*source);check(vector.width==4&&vector.height==8&&vector.pixels[0]==0xff0000ff,"SVG source dimensions and rasterization");
 }
-void oracle(const char* path){
+void oracle(const std::filesystem::path& path){
  std::ifstream input(path);check(bool(input),"Missing legacy oracle");std::string line;std::size_t count=0;
  while(std::getline(input,line)){std::istringstream row(line);char kind;ReferencePlacement r;int fx,fy;TransformPoint p;row>>kind>>r.x>>r.y>>r.width>>r.height>>r.angle>>fx>>fy>>p.x>>p.y;r.flipX=fx;r.flipY=fy;
   try{if(kind=='R'){std::string handle;int integer,center,x,y;double left,top,width,height;row>>handle>>integer>>center>>left>>top>>width>>height>>x>>y;const auto actual=resizeReferenceBounds(r,p,handle,integer,center);near(actual.x,left);near(actual.y,top);near(actual.width,width);near(actual.height,height);check(actual.flipX==bool(x)&&actual.flipY==bool(y),"Legacy resize reflection");}
@@ -73,4 +73,4 @@ void formats(const std::filesystem::path& root){
  bool failed=false;try{decodeCanvasReferenceImage(readCanvasReferenceSource(root/"bad.gif"));}catch(const std::exception&){failed=true;}check(failed,"Corrupt image rejected");
 }
 }
-int main(int argc,char** argv){try{check(argc==3,"Expected oracle and format fixtures");transactions();persistence();lifecycle();oracle(argv[1]);formats(std::filesystem::u8path(argv[2]));std::cout<<"canvas-reference checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int wmain(int argc,wchar_t** argv){try{check(argc==3,"Expected oracle and format fixtures");transactions();persistence();lifecycle();oracle(argv[1]);formats(std::filesystem::path(argv[2]));std::cout<<"canvas-reference checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

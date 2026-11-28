@@ -2,9 +2,34 @@
 #include "background_preset_seeds.h"
 #include "layer_compositor.h"
 #include <fstream>
+#include <windows.h>
+#include <icu.h>
+#include <array>
 namespace moon {namespace {
 bool whitespace(char32_t c){return(c>=9&&c<=13)||c==32||c==0x85||c==0xa0||c==0x1680||(c>=0x2000&&c<=0x200a)||c==0x2028||c==0x2029||c==0x202f||c==0x205f||c==0x3000;}
 std::u32string trim(std::u32string s,bool dots=false){auto edge=[dots](char32_t c){return whitespace(c)||(dots&&c==U'.');};auto a=std::find_if_not(s.begin(),s.end(),edge);auto b=std::find_if_not(s.rbegin(),s.rend(),edge).base();return a>=b?std::u32string{}:std::u32string(a,b);}
+std::string readable(const std::filesystem::path& path){std::u32string out;bool space=false;for(auto c:path.stem().u32string()){if(c==U'-'||c==U'_')c=U' ';if(whitespace(c)){space=!out.empty();continue;}if(space)out+=U' ';space=false;out+=c;}return std::filesystem::path(out).u8string();}
+int builtinOrder(const std::string& id){const auto& seeds=backgroundPresetSeeds();for(std::size_t i=0;i<seeds.size();++i)if(id==seeds[i].name)return int(i);return int(seeds.size());}
+std::string rustLower(const std::string& text){
+ // Match Rust str::to_lowercase, including contextual Greek final sigma
+ // and the expanding dotted-I mapping; the root locale is language independent.
+ struct Casing{HMODULE module=LoadLibraryExW(L"icu.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);decltype(&u_strToLower) lower=module?reinterpret_cast<decltype(&u_strToLower)>(GetProcAddress(module,"u_strToLower")):nullptr;~Casing(){if(module)FreeLibrary(module);}};static const Casing casing;
+ if(!casing.lower)throw std::runtime_error("Cannot load background preset Unicode casing");
+ const auto input=std::filesystem::u8path(text).wstring();std::wstring out(input.size()*3+1,L'\0');UErrorCode error=U_ZERO_ERROR;
+ const auto count=casing.lower(reinterpret_cast<UChar*>(out.data()),int(out.size()),reinterpret_cast<const UChar*>(input.data()),int(input.size()),"",&error);
+ if(U_FAILURE(error))throw std::runtime_error("Cannot lowercase background preset name");out.resize(count);
+ return std::filesystem::path(out).u8string();
+}
+}
+std::vector<StoredBackgroundPreset> BackgroundPresetLibrary::list()const{
+ struct Row{StoredBackgroundPreset preset;std::string lower;int builtin;};std::vector<Row> rows;
+ for(const auto& entry:std::filesystem::directory_iterator(directory_)){
+  std::error_code error;if(!entry.is_regular_file(error)||error)continue;const auto size=entry.file_size(error);if(error||size>32ULL*1024*1024)continue;
+  auto extension=entry.path().extension().u8string();for(auto& c:extension)if(c>='A'&&c<='Z')c+=32;
+  if(extension!=".png"&&extension!=".jpg"&&extension!=".jpeg"&&extension!=".webp"&&extension!=".bmp"&&extension!=".gif")continue;
+  const auto id=entry.path().filename().u8string(),name=readable(entry.path());const auto order=builtinOrder(id);rows.push_back({{id,name,entry.path().u8string(),order<int(backgroundPresetSeeds().size())},rustLower(name),order});
+ }
+ std::sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){if(a.builtin!=b.builtin)return a.builtin<b.builtin;if(a.lower!=b.lower)return a.lower<b.lower;return a.preset.id<b.preset.id;});std::vector<StoredBackgroundPreset> result;for(auto& row:rows)result.push_back(std::move(row.preset));return result;
 }
 std::u32string BackgroundPresetLibrary::cleanName(std::u32string name){name=trim(std::move(name));std::u32string out;for(auto c:name){if(c<=31||(c>=127&&c<=159)||std::u32string(U"/\\:*?\"<>|").find(c)!=std::u32string::npos)continue;out+=c;if(out.size()==80)break;}out=trim(std::move(out),true);return out.empty()?U"选区背景预设":out;}
 void BackgroundPresetLibrary::validatePng(const std::vector<std::uint8_t>& b){

@@ -1,0 +1,7 @@
+# 逐工程导出设置承接（2026-11-26）
+
+来源export-settings.ts的normalizedStoredIdentities、normalizeDocumentExportSettings和loadDocumentExportSettings。现有隔离QuickJS数据转换直接复用旧规范化函数，保留有效记录顺序及全部身份，首个匹配的有效记录优先；不按updatedAt重排。正常/显式旧库导入写已有document-export-settings-v1.txt。
+
+原生文本版本6追加每条记录的身份列表，兼容读取v1–v5；恢复时匹配主身份或任一别名。成功导出更新匹配条目并写版本6，沿用原100条写入保留规则。读取时取消原100条截断，避免导入的尾部有效记录丢失。导出选项复用已接入的预设字段映射，保留文件名/目录、格式/比例、目标、裁切及动画范围/方向。现有原生文件和后续修改/删除由导入账本保护。
+
+独立Node旧加载函数对多身份及首条匹配结果对照；真实QuickJS输出/原生字段与别名读取格式、压缩LevelDB接线两项CTest通过17.85秒。桌面表单恢复、真实窗口保存重开未运行，不据字段检查宣称已完成桌面验收。来源1266、编辑器边界749、架构749源码/309目标检查通过。唯一正式Release构建退出0，日志native/build/document-export-handoff-official-build.log，exe SHA256：72EE696300096A5CF8326649F63F6382DEBE3BC3894185B24DEA5827D61D82C7。整体迁移未完成。

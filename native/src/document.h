@@ -197,7 +197,7 @@ public:
   explicit Document(int width = 32, int height = 32, std::size_t maxBytes=256*1024*1024, std::size_t maxEntries=10000);
   color_mode::PixelFormat pixelFormat()const{return pixelFormat_;}
   color_mode::Mode colorMode()const{return colorMode_;}
-  void setImportedColorMode(color_mode::Mode value){if(value==color_mode::Mode::Indexed)throw std::invalid_argument("Indexed storage migration is incomplete");colorMode_=value;}
+  void setImportedColorMode(color_mode::Mode value){colorMode_=value;}
   bool convertColorMode(color_mode::Mode value);
   void setImportedPixelFormat(color_mode::PixelFormat value){pixelFormat_=value;}
   bool setPixelFormat(color_mode::PixelFormat);
@@ -205,9 +205,9 @@ public:
   // quantize every channel, including alpha in RGB formats. Masks override both.
   Pixel normalizeCanvasPacked(Pixel value,bool mask=false)const{return mask?timeline::normalizedMaskPixel(value):color_mode::normalizePackedValue(colorMode_,pixelFormat_,value);}
   Pixel normalizeCanvasColor(Pixel value,bool mask=false)const{return mask?timeline::normalizedMaskPixel(value):color_mode::normalizeDocumentColor(colorMode_,pixelFormat_,value);}
-  static Document withBuiltinPalette(int width=32,int height=32,std::u32string name=U"未命名");
+  static Document withBuiltinPalette(int width=32,int height=32,std::u32string name=U"未命名",color_mode::Mode mode=color_mode::Mode::Rgba);
   static Document fromClipboardRaster(const SelectionClipboard& source);
-  static Document fromSpriteSheetRaster(int width,int height,std::vector<Pixel> pixels,std::u32string name);
+  static Document fromSpriteSheetRaster(int width,int height,std::vector<Pixel> pixels,std::u32string name,std::u32string layerName=U"精灵表");
   static Document fromImported(int width,int height,timeline::State state,PaletteState palette,
     std::string projectId,std::u32string name,std::shared_ptr<const std::vector<std::uint8_t>> sourceArchive,std::string activeFrameId={});
   std::array<int,4> displayedLayerGeometry(const std::string&) const;
@@ -221,6 +221,9 @@ public:
   void clearSourceArchiveForNewSnapshot() {sourceArchive_.reset();}
   void markRecovered(std::u32string name) {name_=std::move(name);modified_=true;}
   const std::u32string& name() const {return name_;}
+  // File identity metadata, as in legacy successful save/open publication.
+  // The caller prepares the string before accepting a save; no edit/history.
+  void setFileName(std::u32string name) noexcept {name_.swap(name);}
   const ProjectInformation& projectInformation()const{return projectInformation_;}
   void setImportedProjectInformation(ProjectInformation value){projectInformation_=std::move(value);}
 private:
@@ -276,10 +279,15 @@ public:
   const DocumentCel& cel() const {return *timeline_.findCel(layer().id,frame().id);}
   const DocumentCel& freeTileCel() const {const auto resolved=timeline_.resolveSurface(cel().id);if(!resolved.source||resolved.issue!=timeline::LinkIssue::None)throw std::logic_error("Invalid free tile Cel link");return *resolved.source;}
   SymmetryAxes symmetryAxes;
-  SymmetryCenter symmetryCenter() const{return symmetryCenter_.value_or(defaultSymmetryCenter(width_,height_));}
-  void setSymmetryCenter(SymmetryCenter c,bool metadata=true){if(!std::isfinite(c.x) || !std::isfinite(c.y))throw std::invalid_argument("Invalid symmetry center");symmetryCenter_=moveSymmetryCenter(symmetryCenter(),SymmetryAxis::Center,c,width_,height_);if(metadata){modified_=true;projectInformation_.operation();++revision_;}}
+  SymmetryCenter storedSymmetryCenter() const{return symmetryCenter_.value_or(defaultSymmetryCenter(width_,height_));}
+  // Legacy DocumentSession.symmetryCenter is a live preview distinct from the
+  // document.displaySettings center. Encoders consume only the stored value.
+  SymmetryCenter symmetryCenter() const{return symmetryPreviewCenter_.value_or(storedSymmetryCenter());}
+  void previewSymmetryCenter(SymmetryCenter c){if(!std::isfinite(c.x)||!std::isfinite(c.y))throw std::invalid_argument("Invalid symmetry preview");symmetryPreviewCenter_=c;}
+  bool hasStoredSymmetryCenter() const{return symmetryCenter_.has_value();}
+  void setSymmetryCenter(SymmetryCenter c,bool metadata=true){if(!std::isfinite(c.x) || !std::isfinite(c.y))throw std::invalid_argument("Invalid symmetry center");symmetryCenter_=moveSymmetryCenter(symmetryCenter(),SymmetryAxis::Center,c,width_,height_);symmetryPreviewCenter_.reset();if(metadata){modified_=true;projectInformation_.operation();++revision_;}}
   // Project decode preserves finite source coordinates; tool dragging quantizes separately.
-  void setImportedSymmetryCenter(SymmetryCenter c){if(!std::isfinite(c.x)||!std::isfinite(c.y))throw std::invalid_argument("Invalid imported symmetry center");symmetryCenter_=c;}
+  void setImportedSymmetryCenter(SymmetryCenter c){if(!std::isfinite(c.x)||!std::isfinite(c.y))throw std::invalid_argument("Invalid imported symmetry center");symmetryCenter_=c;symmetryPreviewCenter_.reset();}
   bool showCustomGrid() const{return showCustomGrid_;}
   GridSettings customGrid() const{return customGrid_;}
   void setCustomGrid(bool enabled,GridSettings grid,bool metadata=true){showCustomGrid_=enabled;customGrid_=normalizeGridSettings(grid);if(metadata){modified_=true;projectInformation_.operation();++revision_;change_={0,0,width_,height_};publishChange();}}
@@ -526,6 +534,7 @@ public:
   void previewLayerDisplayColor(std::optional<Pixel>);
   void previewLayerDescription(const std::u32string&);
   void previewLayerBlendMode(const std::string& mode);
+  void previewGroupCumulativeBlend(bool enabled);
   void commitLayerOpacity();
   void cancelLayerOpacity();
   const timeline::Timeline& timeline() const {timeline_.state_.canvasWidth=width_;timeline_.state_.canvasHeight=height_;return timeline_;}
@@ -559,6 +568,9 @@ public:
   bool paintCellFlipAvailable()const{return bool(expandedPaintCellSelection(true));}bool flipPaintCellSelection(bool horizontal);
   bool beginPaintCellMove(bool copy=false,bool keyboard=false);void updatePaintCellMove(int dx,int dy,bool clamp=false);bool finishPaintCellMove(bool cancel=false);bool paintCellMoving()const{return paintCellMove_.has_value();}
   bool beginTextDraft(const TextCelData&,timeline::Surface,const std::string& celId={});
+  using TextRasterizer=std::function<timeline::Surface(const TextCelData&,int,int)>;
+  void setTextRasterizer(TextRasterizer value){textRasterizer_=std::move(value);}
+  bool textRasterizerConfigured()const{return bool(textRasterizer_);}
   bool previewTextDraft(const TextCelData&,timeline::Surface);bool commitTextDraft();void cancelTextDraft();
   bool textDraftActive()const{return textDraft_.has_value();}
   bool canRasterizeLayer(const std::string& layerId)const;
@@ -602,7 +614,7 @@ public:
   void cancelStroke();
   void undo();
   void redo();
-  void acceptSaved(std::string projectId,std::shared_ptr<const std::vector<std::uint8_t>> sourceArchive,bool exact=true);
+  void acceptSaved(std::string projectId,std::shared_ptr<const std::vector<std::uint8_t>> sourceArchive,bool exact=true,bool installBaseline=true);
   static Document fromImage(int width,int height,std::vector<Pixel> pixels,std::u32string name);
   bool importSpriteSheet(const SheetImportOptions& options,std::optional<TransformPoint> pivot={});
   bool resizeImage(int width,int height,ImageInterpolation method=ImageInterpolation::Nearest);
@@ -673,7 +685,7 @@ public:
   void setLayerDisplayColorPresets(std::vector<timeline::Pixel> colors){layerDisplayColors_=normalizeLayerDisplayColors(colors);}
   bool applyLcdScreenFilter(int width=1,int height=1);
   bool filterPreviewActive()const{return filterPreview_.has_value();}
-  const timeline::Timeline& displayTimeline()const{const auto& value=filterPreview_&&filterPreview_->timeline?*filterPreview_->timeline:adjustment_?adjustment_->preview:(floating_&&floating_->tilemapPreview?*floating_->tilemapPreview->tilemapDisplay:(gradient_&&gradient_->tilemapDisplay?*gradient_->tilemapDisplay:timeline_));value.state_.canvasWidth=width_;value.state_.canvasHeight=height_;return value;}
+  const timeline::Timeline& displayTimeline()const;
   bool colorAdjustmentActive()const{return adjustment_.has_value();}
   std::uint64_t colorAdjustmentSession()const{return adjustment_?adjustment_->session:0;}
   bool beginGradient(Point seed,WandOptions options={});
@@ -688,11 +700,11 @@ public:
   bool updateGeometricBrushPreview(const std::vector<SelectionPoint>& points,Pixel color,BrushOptions brush,const PatternBrush* image=nullptr,double angle=0,bool curve=false,repeat::Mode repeatMode=repeat::Mode::Off);
   bool commitShapePreview(){return commitGradient();}void cancelShapePreview(){cancelGradient();}
   std::uint64_t gradientRevision()const{return gradientRevision_;}
-  const std::vector<Pixel>& displayPixels()const{if(floating_&&floating_->tilemapPreview)return floating_->tilemapPreview->tilemapDisplay->resolveSurface(cel().id).surface->pixels;if(adjustment_)return adjustment_->preview.resolveSurface(cel().id).surface->pixels;if(gradient_){if(gradient_->tilemapDisplay)return gradient_->tilemapDisplay->resolveSurface(cel().id).surface->pixels;return gradient_->indexedDisplay?*gradient_->indexedDisplay:gradient_->preview;}return pixels();}
-  const std::vector<PixelRegion>* tilemapPreviewRegions()const{return floating_&&floating_->tilemapPreview?&floating_->tilemapPreview->tilemapRegions:gradient_&&gradient_->tilemapDisplay?&gradient_->tilemapRegions:nullptr;}
-  PixelRegion gradientBounds()const{if(floating_&&floating_->tilemapPreview){PixelRegion bounds;for(const auto& r:floating_->tilemapPreview->tilemapRegions){bounds.include(r.x,r.y);bounds.include(r.x+r.w-1,r.y+r.h-1);}return bounds;}if(gradient_&&gradient_->tilemapDisplay){PixelRegion bounds;for(const auto& r:gradient_->tilemapRegions){bounds.include(r.x,r.y);bounds.include(r.x+r.w-1,r.y+r.h-1);}return bounds;}if(adjustment_)return {0,0,width_,height_};if(!gradient_ || !gradient_->region)return {};const auto& r=*gradient_->region;return {r.x,r.y,r.width,r.height};}
+  const std::vector<Pixel>& displayPixels()const;
+  const std::vector<PixelRegion>* tilemapPreviewRegions()const;
+  PixelRegion gradientBounds()const;
   const timeline::AttachedMask* maskPreview()const;
-  const std::vector<Pixel>* gradientPreviewPixels()const{if(active_&&tileStrokeIncremental_&&absentStrokeSurface_)return &static_cast<const std::vector<Pixel>&>(absentStrokeSurface_->pixels);return gradient_&&!gradient_->mask&&!gradient_->tilemapDisplay?(gradient_->indexedDisplay?&*gradient_->indexedDisplay:&gradient_->preview):nullptr;}
+  const std::vector<Pixel>* gradientPreviewPixels()const;
   bool fillPixels(Point point,Pixel color,WandOptions options={});
   bool fillPatternPixels(Point point,Pixel color,const PatternFillOptions& pattern,WandOptions options={});
   // Legacy magic eraser: clear pixels matching the sampled color, honoring
@@ -747,6 +759,7 @@ private:
   bool beginFreeTileSelectionMove(bool,bool,int,int);
   void transformFreeTileSelectionMove(const SelectionTransform&);
   bool commitFreeTileSelectionMove();
+  void cancelFreeTileSelectionMove();
   bool commitFreeTileSourceStroke();
   void cancelFreeTileSourceStroke();
 
@@ -778,6 +791,8 @@ private:
  std::shared_ptr<const RollbackPayload> takeRollbackPayload()&&;
  struct RollbackReplay {
   RollbackPayload payload;
+  // Transient displacement is retained only by this replay plan for compensation.
+  std::optional<SymmetryCenter> symmetryPreview;
   timeline::Timeline timeline;
   TimelineSelection selection;
   std::vector<std::string> frames,groups;
@@ -1029,6 +1044,8 @@ private:
   std::optional<LayerMovePreview> layerMove_;
   struct TextDraft {Edit edit;std::string owner;bool created=false;std::optional<timeline::Surface> originalSurface;std::optional<TextCelData> originalText;};
   std::optional<TextDraft> textDraft_;
+  TextRasterizer textRasterizer_;
+  bool commitTextFloating();void cancelTextFloating();
   std::vector<std::string> selectedGroupIds_,collapsedGroupIds_;
   std::optional<std::string> selectedGroupId_;
   std::uint64_t nextGroupId_=0;
@@ -1074,6 +1091,7 @@ private:
   struct CanvasReferenceGesture {CanvasReference before,after;};
   std::optional<CanvasReferenceGesture> canvasReferenceGesture_;
   std::optional<SymmetryCenter> symmetryCenter_;
+  std::optional<SymmetryCenter> symmetryPreviewCenter_;
   std::vector<std::pair<std::string,bool>> lockGestureBefore_;
   std::vector<std::pair<std::string,bool>> visibilityGestureBefore_;
   std::vector<std::pair<std::string,bool>> autoLinkGestureBefore_;
@@ -1322,7 +1340,7 @@ private:
   bool commitFloatingPasteImpl();void cancelFloatingPasteImpl();
   void setSelectionValue(std::optional<SelectionMask> value){selection_=std::move(value);++selectionRevision_;}
   void swapSelectionValue(std::optional<SelectionMask>& value)noexcept{selection_.swap(value);++selectionRevision_;}
-  struct FloatingTarget {SelectionClipboard source;std::string celId;std::unordered_map<std::size_t,Delta> preview;std::shared_ptr<SelectionRotSpriteSource> rotSprite;std::optional<SelectionClipboard> originalSource;std::string ownerId;std::optional<timeline::Surface> baseline;std::shared_ptr<const SymmetryRotationRaster> symmetryRotation;};
+  struct FloatingTarget {SelectionClipboard source;std::string celId;std::unordered_map<std::size_t,Delta> preview;std::shared_ptr<SelectionRotSpriteSource> rotSprite;std::optional<SelectionClipboard> originalSource;std::string ownerId;std::optional<timeline::Surface> baseline;std::shared_ptr<const SymmetryRotationRaster> symmetryRotation;int previewWidth=0;std::optional<timeline::Surface> resizedTextSource;};
   struct PaintCellMove {std::string layerId,frameId,celId;SelectionMask expanded;std::optional<SelectionMask> beforeSelection;std::vector<TilemapPixelHistory::CellChange> sources;std::shared_ptr<Edit> preview;bool copy=false;int columns=0,rows=0;};
   std::optional<PaintCellMove> paintCellMove_;std::optional<SelectionMask> expandedPaintCellSelection(bool discreteFlip=false)const;
   repeat::Mode floatingRepeat_=repeat::Mode::Off;

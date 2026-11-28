@@ -1,6 +1,7 @@
 #include "document.h"
 #include "raster_geometry.h"
 #include "layer_compositor.h"
+#include "raster_color_context.h"
 #include <algorithm>
 #include <set>
 namespace moon {
@@ -35,6 +36,30 @@ PixelRegion textPreviewDamage(const timeline::State& state,const timeline::Surfa
  };
  if(before)include(*before);include(after);return result;
 }
+}
+namespace {
+// Legacy denseRegion restoration uses stored x/y with the current stride;
+// translation point/runs restoration intentionally retains its raw indices.
+template<class Target> timeline::Surface restoredTextPreview(const timeline::Surface& current,const Target& target,bool coordinates,bool deferred){
+ auto result=current;if(deferred)return result;for(const auto& [unused,delta]:target.preview){auto index=delta.index;if(coordinates&&target.previewWidth>0){const auto x=index%target.previewWidth,y=index/target.previewWidth;if(x>=std::size_t(result.width)||y>=std::size_t(result.height))continue;index=y*result.width+x;}if(index<result.pixels.size())result.pixels[index]=delta.before;}return result;
+}
+bool textCoordinatePreview(const SelectionTransform& t,int width,int height){return t.width!=width||t.height!=height||std::fmod(std::fmod(t.angle,360.)+360.,360.)!=0||t.shearX!=0||t.shearY!=0||bool(t.quad)||t.flipHorizontal||t.flipVertical;}
+}
+void Document::cancelTextFloating(){
+ auto& f=*floating_;const auto resolved=timeline_.resolveSurface(f.targets.front().celId);if(!resolved.source||!resolved.surface)throw std::logic_error("Missing floating text owner");checkFloatingBudget(f,convolutionSurfaceBytes(*resolved.surface));auto restored=restoredTextPreview(*resolved.surface,f.targets.front(),textCoordinatePreview(f.transform,f.source.width,f.source.height),f.deferred);auto* live=timeline_.mutableOwnedSurface(resolved.source->id);std::copy(restored.pixels.begin(),restored.pixels.end(),live->pixels.begin());setSelectionValue(std::move(f.beforeSelection));floating_.reset();change_={0,0,width_,height_};publishChange();
+}
+// workspace-commands-selection-floating: text confirmation records a text
+// transform and rerenders the editable source; pixel previews are rolled back.
+bool Document::commitTextFloating(){
+ auto& f=*floating_;const auto resolved=timeline_.resolveSurface(f.targets.front().celId);if(!resolved.source||!resolved.surface||!resolved.source->text)throw std::logic_error("Missing floating text owner");
+ const auto ownerId=resolved.source->id;const auto& target=f.targets.front();const bool changed=!target.preview.empty()||!selectionEqual(f.beforeSelection,selection_);if(!changed){floating_.reset();return false;}if(!textRasterizer_)throw std::logic_error("Text rasterizer is not configured");
+ checkFloatingBudget(f,convolutionSurfaceBytes(*resolved.surface)*3);auto previous=*resolved.surface;auto restoredPreview=restoredTextPreview(*resolved.surface,target,textCoordinatePreview(f.transform,f.source.width,f.source.height),f.deferred);const auto& source=target.resizedTextSource;const bool separateSource=source&&(source->width!=resolved.surface->width||source->height!=resolved.surface->height||source->offsetX!=resolved.surface->offsetX||source->offsetY!=resolved.surface->offsetY);auto before=separateSource?*source:restoredPreview;
+ auto text=*resolved.source->text;TextTransform operation;operation.source={double(f.sourceX),double(f.sourceY),double(f.source.width),double(f.source.height)};operation.target={f.transform.x,f.transform.y,f.transform.width,f.transform.height};operation.angle=f.transform.angle;
+ if(f.transform.shearX||f.transform.shearY){const auto radians=f.transform.angle*3.141592653589793/180.;const double c=std::cos(radians),sn=std::sin(radians);if(f.transform.shearX){operation.shear=TextShear{'x','s',f.transform.shearX};operation.target.x-=f.transform.shearX*c/2;operation.target.y-=f.transform.shearX*sn/2;}else{operation.shear=TextShear{'y','e',f.transform.shearY};operation.target.x+=f.transform.shearY*sn/2;operation.target.y-=f.transform.shearY*c/2;}}
+ text.transforms.push_back(operation);text=normalizeTextCelData(text);auto after=textRasterizer_(text,text.originX.value_or(f.sourceX),text.originY.value_or(f.sourceY));raster::validate(after);
+ const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);after.format=colorMode_==color_mode::Mode::Indexed?timeline::RasterFormat::Indexed:timeline::RasterFormat::Rgba;for(auto& pixel:after.pixels)pixel=colors.colorValue(after.format,pixel);
+ checkFloatingBudget(f,convolutionSurfaceBytes(previous)+convolutionSurfaceBytes(before)+convolutionSurfaceBytes(after));Edit edit{{},state_,nextState_};edit.beforeActive=edit.afterActive=f.layerId;edit.beforeFrame=edit.afterFrame=f.frameId;edit.pixelSelectionHistory.pixelSelectionEdit=true;edit.pixelSelectionHistory.beforePixelsSelection=f.beforeSelection;edit.pixelSelectionHistory.afterPixelsSelection=selection_;edit.contentHistory.surfaceChanges.push_back({resolved.source->id,std::move(before),std::move(after)});edit.contentHistory.textChanges.push_back({resolved.source->id,resolved.source->text,std::move(text)});
+ reserveHistoryEntries();auto* live=timeline_.mutableOwnedSurface(ownerId);std::copy(restoredPreview.pixels.begin(),restoredPreview.pixels.end(),live->pixels.begin());try{applyEdit(edit,true);}catch(...){auto* rollback=timeline_.mutableOwnedSurface(ownerId);std::copy(previous.pixels.begin(),previous.pixels.end(),rollback->pixels.begin());throw;}floating_.reset();change_={0,0,width_,height_};publishChange();pushEdit(std::move(edit),U"变换选区内容");return true;
 }
 bool Document::beginTextDraft(const TextCelData& raw,timeline::Surface surface,const std::string& id){if(layer().kind=="tilemap"||layer().kind=="free-tile")return false;
  if(textDraft_)cancelTextDraft();commitFloatingPaste();if(active())return false;raster::validate(surface);TextDraft draft;auto& e=draft.edit;e=Edit{{},state_,nextState_};if(id.empty())e.snapshotHistory.beforeTimeline=timeline_.state();e.beforeActive=activeLayerId_;e.beforeFrame=activeFrameId_;e.beforeTimelineSelection=timelineSelection_;e.beforeSelection=selectedFrames_;e.paletteHistory.beforePalette=palette_;e.layerHistory.beforeGroupUi=GroupUiSnapshot{selectedGroupIds_,collapsedGroupIds_,selectedGroupId_};

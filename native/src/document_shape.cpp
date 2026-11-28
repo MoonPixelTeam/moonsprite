@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <stdexcept>
+#include <map>
 namespace moon {
 namespace {
 constexpr std::size_t shapeLimit=256*1024*1024;
@@ -65,48 +66,75 @@ bool Document::updateIndexedShape(const ShapeSpec& input,Pixel color){
  if(spec.kind==ShapeKind::Line){auto points=selectionLine({int(spec.start.x),int(spec.start.y)},{int(spec.end.x),int(spec.end.y)},spec.polygonBalanced);if(spec.brush.perfectPixels){const auto perfect=perfectPixelPathPoints(points);points.clear();for(auto p:perfect)points.push_back({p.x,p.y});}return updateIndexedBrushPath(points,color,spec.brush,nullptr,0,false);}
  if(spec.kind==ShapeKind::Curve)return false;
  if(gradient_->sparse&&!sparseGradientSourceValid()){cancelGradient();return false;}
- auto& g=*gradient_;const auto* source=activeSurfaceIfPresent();const auto& baseline=g.sparse?g.sparse->canvas:previewBaseline();
+ auto& g=*gradient_;const bool maskTarget=g.mask.has_value(),resource=!maskTarget&&(g.tilemap||layer().kind=="free-tile");const auto* source=maskTarget?&activeMask()->surface:activeSurfaceIfPresent();const auto format=source?source->format:indexedGradientAvailable()?timeline::RasterFormat::Indexed:timeline::RasterFormat::Rgba;const auto& baseline=g.sparse?g.sparse->canvas:previewBaseline();
  std::size_t used=0;for(const auto& c:timeline_.state().cels)if(c.surface)shapePixels(used,c.surface->pixels.size());
  // Retained candidates, replacement candidates, geometry and point history.
- for(int i=0;i<9;++i)shapePixels(used,baseline.size());
+ for(int i=0;i<9;++i)shapePixels(used,std::size_t(width_)*height_);
  const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);
- auto packed=baseline;std::vector<Pixel> display(baseline.size());
+ auto packed=resource?std::vector<Pixel>{}:baseline;const auto count=std::size_t(width_)*height_;std::vector<Pixel> display(count);
  if(source)for(int y=0;y<height_;++y)for(int x=0;x<width_;++x)if(const auto i=raster::worldIndex(*source,x,y))display[std::size_t(y)*width_+x]=colors.rgba(source->format,source->pixels[*i]);
- auto mask=indexedShapeMask(spec,width_,height_,used);PixelRegion all,touched,visible;
+ auto mask=resource?std::optional<SelectionMask>{}:indexedShapeMask(spec,width_,height_,used);PixelRegion all,touched,visible;
  auto each=[&](const std::optional<SelectionMask>& m,bool clip,auto&& emit){if(m)for(int y=m->y;y<m->y+m->height;++y)for(int x=m->x;x<m->x+m->width;++x)if(selectionContains(m,x,y))for(auto p:symmetryPoints({x,y},width_,height_,symmetryAxes,symmetryCenter(),clip))if(p.x>=0&&p.y>=0&&p.x<width_&&p.y<height_)emit(p.x,p.y);};
- each(mask,true,[&](int x,int y){all.include(x,y);if(g.selection&&!selectionContains(g.selection,x,y))return;const auto i=std::size_t(y)*width_+x;packed[i]=colors.packedValue(timeline::RasterFormat::Indexed,raster::paintValue(timeline::RasterFormat::Indexed,baseline[i],baseline[i],color,colors));touched.include(x,y);});
+ each(mask,true,[&](int x,int y){all.include(x,y);if(g.selection&&!selectionContains(g.selection,x,y))return;const auto i=std::size_t(y)*width_+x;packed[i]=colors.packedValue(format,raster::paintValue(format,baseline[i],baseline[i],color,colors),maskTarget);touched.include(x,y);});
  std::optional<SelectionMask> painted;if(!touched.empty()){painted=SelectionMask{touched.x,touched.y,touched.w,touched.h,std::vector<unsigned char>(std::size_t(touched.w)*touched.h)};each(mask,true,[&](int x,int y){if(!g.selection||selectionContains(g.selection,x,y))painted->mask[std::size_t(y-painted->y)*painted->width+x-painted->x]=1;});}
  // canvas-render-preview-pixels uses simple ink for these tools and the
  // session brush opacity. Commit paintShape does not use either setting.
- auto contour=(spec.kind==ShapeKind::Polygon||spec.kind==ShapeKind::Freeform)?mask:indexedShapeContour(spec,used);
+ const bool pathShape=spec.kind==ShapeKind::Polygon||spec.kind==ShapeKind::Freeform;
+ auto contour=pathShape?std::optional<SelectionMask>{}:indexedShapeContour(spec,used);
+ shapeBytes(used,pathShape?count:0);std::vector<unsigned char> shown(pathShape?count:0,0);
  const int coverage=int(std::floor(255*std::clamp(spec.brush.opacity,0,100)/100.0+.5));
- each(contour,false,[&](int x,int y){if(g.selection&&!selectionContains(g.selection,x,y))return;const auto i=std::size_t(y)*width_+x;const auto local=source?raster::worldIndex(*source,x,y):std::nullopt;const auto current=local?colors.toolColor(source->format,source->pixels[*local]):g.absentRaster?colors.toolColor(timeline::RasterFormat::Indexed,0):0;const auto stamp=resolveInkStampColor(InkMode::Simple,color,coverage,100);const auto replacement=(coverage<255||((color>>24)>0&&(color>>24)<255))?raster::selectionRgbaOver(current,stamp):color;display[i]=colors.toolColor(timeline::RasterFormat::Indexed,colors.colorId(replacement));visible.include(x,y);});
+ auto show=[&](int x,int y){if(x<0||y<0||x>=width_||y>=height_||(g.selection&&!selectionContains(g.selection,x,y)))return;const auto i=std::size_t(y)*width_+x;if(pathShape){if(shown[i])return;shown[i]=1;}const auto local=source?raster::worldIndex(*source,x,y):std::nullopt;const auto current=local?colors.toolColor(source->format,source->pixels[*local]):g.absentRaster?colors.toolColor(format,0):0;const auto stamp=resolveInkStampColor(InkMode::Simple,color,coverage,100);const auto replacement=(coverage<255||((color>>24)>0&&(color>>24)<255))?(!(current>>24)&&!(stamp>>24)?Pixel(0):raster::selectionRgbaOver(current,stamp)):color;display[i]=format==timeline::RasterFormat::Indexed?colors.toolColor(format,colors.colorId(replacement)):normalizeCanvasPacked(replacement,maskTarget);visible.include(x,y);};
+ // Legacy polygonLassoPreviewPoints is unbounded until symmetry and screen
+ // clipping. Keep path cache points intact instead of clipping a mask first.
+ if(pathShape){for(auto p:spec.polygonContour)for(auto q:symmetryPoints({p.x,p.y},width_,height_,symmetryAxes,symmetryCenter(),false))show(q.x,q.y);}else each(contour,false,show);
+
+ if(resource){
+  // Actual drawShapeContourPreview is a screen overlay for every resource
+  // mode; preserve its independent authoritative commit candidate.
+  if(g.tilemap){g.shapePaintMask=g.region;g.tilemapDisplay.reset();g.tilemapRegions.clear();g.previewTileIds.clear();g.region=visible.empty()?std::optional<SelectionMask>{}:std::optional<SelectionMask>{SelectionMask{visible.x,visible.y,visible.w,visible.h,{}}};}
+  g.indexedDisplay=std::move(display);g.tilemapRawRegion=visible;++gradientRevision_;return true;
+ }
  std::optional<SelectionMask> expansion;
  if(source&&!all.empty()&&(all.x<source->offsetX||all.y<source->offsetY||all.x+all.w>source->offsetX+source->width||all.y+all.h>source->offsetY+source->height)){
   const int l=std::max(0,all.x-64),t=std::max(0,all.y-64),r=std::min(width_,all.x+all.w+64),b=std::min(height_,all.y+all.h+64);expansion=SelectionMask{l,t,r-l,b-t,{}};
  }
  g.preview=std::move(packed);g.indexedDisplay=std::move(display);g.shapePaintMask=std::move(painted);g.shapeExpansion=std::move(expansion);
- g.region=visible.empty()?std::optional<SelectionMask>{}:std::optional<SelectionMask>{SelectionMask{visible.x,visible.y,visible.w,visible.h,{}}};++gradientRevision_;return true;
+ g.region=visible.empty()?std::optional<SelectionMask>{}:std::optional<SelectionMask>{SelectionMask{visible.x,visible.y,visible.w,visible.h,{}}};if(maskTarget)publishMaskPreview();++gradientRevision_;return true;
 }
 // canvas-input-shape/useCanvasShapeCommit: Line and Curve share brush centers,
 // but their display preview and committed ink deliberately differ.
-bool Document::updateIndexedBrushPath(const std::vector<SelectionPoint>& points,Pixel color,BrushOptions brush,const PatternBrush* image,double angle,bool curve,repeat::Mode repeatMode){
- if(!shapeActive()||!gradient_->indexedDisplay||!rasterToolsAvailable())return false;
+bool Document::updateIndexedBrushPath(const std::vector<SelectionPoint>& points,Pixel color,BrushOptions brush,const PatternBrush* image,double angle,bool /*curve*/,repeat::Mode repeatMode){
+ if(!shapeActive())return false;const bool mask=gradient_->mask.has_value();if(mask?!maskPreviewValid():(!rasterToolsAvailable()||!activeMaskId_.empty()||!layer().kind.empty()))return false;
+ // The existing separate packed/display plan also serves ordinary RGBA paths.
+ // Raster format comes from the owner, never from presence of a display buffer.
+ const bool indexed=indexedGradientAvailable();
+ const auto previewOver=[](Pixel base,Pixel stamp){return !(base>>24)&&!(stamp>>24)?Pixel(0):raster::selectionRgbaOver(base,stamp);};
  if(gradient_->sparse&&!sparseGradientSourceValid()){cancelGradient();return false;}
  if(!std::isfinite(angle))throw std::invalid_argument("Invalid geometric brush angle");
- auto& g=*gradient_;const auto* source=activeSurfaceIfPresent();
+ auto& g=*gradient_;const auto* source=mask?&activeMask()->surface:activeSurfaceIfPresent();
+ // canvas-solid-brush-path: merge the exact untextured footprints once before
+ // color sampling. Keep local preview resets and existing buffers for ordinary
+ // full-canvas RGBA, instead of cloning a timeline/full image on every move.
+ const bool exact=brush.shape==BrushShape::Round||(brush.shape==BrushShape::Square&&std::fmod(angle,90.)==0)||(brush.shape==BrushShape::Line&&std::fmod(angle,360.)==0);
+ if(!indexed&&source&&raster::fullCanvas(*source,width_,height_)&&!image&&!brush.dither&&exact&&symmetryMatrices(symmetryAxes).size()==1&&repeatMode==repeat::Mode::Off){
+  brush.size=std::clamp(brush.size,1,64);brush.opacity=std::clamp(brush.opacity,0,100);const auto footprint=selectionBrushFootprint(brush,angle);const int spacing=brush.shape==BrushShape::Line?1:std::max(1,brush.size/16);
+  std::size_t used=0;shapePixels(used,source->pixels.size());shapePixels(used,g.preview.size());shapePixels(used,std::size_t(width_)*height_);
+  std::map<int,std::vector<std::pair<int,int>>> rows;int since=0;
+  for(std::size_t i=0;i<points.size();++i){if(i)++since;if(i&&i+1<points.size()&&since<spacing)continue;since=0;for(const auto& span:footprint.spans){const auto y=std::int64_t(points[i].y)-footprint.height/2+span.y;if(y<0||y>=height_)continue;const int left=int(std::max<std::int64_t>(0,std::int64_t(points[i].x)-footprint.width/2+span.left)),right=int(std::min<std::int64_t>(width_-1,std::int64_t(points[i].x)-footprint.width/2+span.right));if(left<=right){shapeBytes(used,sizeof(std::pair<int,int>));rows[int(y)].push_back({left,right});}}}
+  if(!g.indexedDisplay)g.indexedDisplay=previewBaseline();
+  if(g.region){const auto& r=*g.region;for(int y=r.y;y<r.y+r.height;++y){const auto at=std::size_t(y)*width_+r.x;std::copy_n(previewBaseline().begin()+at,r.width,g.preview.begin()+at);std::copy_n(previewBaseline().begin()+at,r.width,g.indexedDisplay->begin()+at);}}
+  PixelRegion touched;const auto previewInk=brush.ink;const int coverage=int(std::floor(255*brush.opacity/100.+.5));const auto stamp=resolveInkStampColor(previewInk,color,coverage,100);
+  auto visit=[&](int y,int left,int right){for(int x=left;x<=right;++x){if(g.selection&&!selectionContains(g.selection,x,y))continue;const auto i=std::size_t(y)*width_+x;const auto base=previewBaseline()[i];g.preview[i]=normalizeCanvasPacked(brush.ink==InkMode::Simple&&!(color>>24)?0:inkBrushComposite(base,color,100,brush.ink),mask);const auto replacement=previewInk!=InkMode::Simple?applyInkColor(previewInk,base,stamp):coverage<255||((color>>24)>0&&(color>>24)<255)?previewOver(base,stamp):color;(*g.indexedDisplay)[i]=normalizeCanvasPacked(replacement,mask);touched.include(x,y);}};
+  for(auto& [y,intervals]:rows){std::sort(intervals.begin(),intervals.end());int left=intervals.front().first,right=intervals.front().second;for(std::size_t i=1;i<intervals.size();++i){if(intervals[i].first<=right+1)right=std::max(right,intervals[i].second);else{visit(y,left,right);left=intervals[i].first;right=intervals[i].second;}}visit(y,left,right);}
+  g.region=touched.empty()?std::optional<SelectionMask>{}:std::optional<SelectionMask>{SelectionMask{touched.x,touched.y,touched.w,touched.h,{}}};g.shapePaintMask.reset();g.shapeExpansion.reset();if(mask)publishMaskPreview();++gradientRevision_;return true;
+ }
+
  std::size_t used=0;for(const auto& c:timeline_.state().cels)if(c.surface)shapePixels(used,c.surface->pixels.size());
  const auto count=std::size_t(width_)*height_;for(int i=0;i<10;++i)shapePixels(used,count);
  if(points.size()>(shapeLimit-used)/sizeof(SelectionPoint))throw std::length_error("Geometric path exceeds document pixel budget");shapeBytes(used,points.size()*sizeof(SelectionPoint));
  brush.size=std::clamp(brush.size,1,64);brush.opacity=std::clamp(brush.opacity,0,100);
  const auto imageStamp=image?std::optional<ImageBrushStamp>{prepareImageBrushStamp(*image,brush.size,angle)}:std::nullopt;
- auto footprint=selectionBrushFootprint(brush,int(std::fmod(angle,360)));
- if(!image&&angle!=std::trunc(angle)&&brush.size>1&&brush.shape!=BrushShape::Round){
-  const double rad=angle*3.14159265358979323846/180,c=std::cos(rad),sn=std::sin(rad);
-  footprint.width=footprint.height=brush.shape==BrushShape::Line?brush.size:std::max(1,int(std::ceil(brush.size*(std::abs(c)+std::abs(sn))-1e-9)));footprint.spans.clear();
-  if(brush.shape==BrushShape::Line){const int center=brush.size/2,dx=int(std::trunc(brush.size/2.0*c)),dy=int(std::trunc(-brush.size/2.0*sn));auto path=selectionContinuousLine({center-dx,center-dy},{center,center});const auto tail=selectionContinuousLine({center,center},{center+dx,center+dy});path.insert(path.end(),tail.begin(),tail.end());for(int y=0;y<brush.size;++y){BrushSpan row{y,brush.size,-1};for(auto q:path)if(q.y==y&&q.x>=0&&q.x<brush.size){row.left=std::min(row.left,q.x);row.right=std::max(row.right,q.x);}footprint.spans.push_back(row);}}
-  else{const double center=(footprint.width-1)/2.0,sc=(brush.size-1)/2.0;for(int y=0;y<footprint.height;++y){BrushSpan row{y,footprint.width,-1};for(int x=0;x<footprint.width;++x){const int sx=int(std::floor(c*(x-center)+sn*(y-center)+sc+.5)),sy=int(std::floor(-sn*(x-center)+c*(y-center)+sc+.5));if(sx>=0&&sy>=0&&sx<brush.size&&sy<brush.size){row.left=std::min(row.left,x);row.right=x;}}footprint.spans.push_back(row);}}
- }
+ const auto footprint=selectionBrushFootprint(brush,angle);
  const int sw=imageStamp?imageStamp->width:footprint.width,sh=imageStamp?imageStamp->height:footprint.height;
  const double rad=angle*3.14159265358979323846/180;const int spacingDimension=imageStamp?std::max(sw,sh):std::max(1,int(std::ceil(brush.size*(std::abs(std::cos(rad))+std::abs(std::sin(rad)))-1e-9)));
  const int spacing=brush.shape==BrushShape::Line?1:std::max(1,spacingDimension/16);std::vector<SelectionPoint> centers;centers.reserve(points.size());int since=0;
@@ -130,18 +158,24 @@ bool Document::updateIndexedBrushPath(const std::vector<SelectionPoint>& points,
  std::vector<unsigned char> touched(count),seen(count);std::unordered_map<std::uint64_t,int> coverage;PixelRegion dirty,visible;
  for(std::size_t c=0;c<centers.size();++c)if(enabled[c])samples(centers[c],false,[&](int x,int y,int amount,std::optional<Pixel> sample){for(auto q:symmetryPoints({x,y},width_,height_,symmetryAxes,symmetryCenter(),repeatMode==repeat::Mode::Off)){const auto local=repeat::wrap({double(q.x),double(q.y)},width_,height_,repeatMode);q={int(local.x),int(local.y)};if(q.x<0||q.y<0||q.x>=width_||q.y>=height_)continue;if((g.selection&&!selectionContains(g.selection,q.x,q.y))||(prepared&&!raster::worldIndex(*prepared,q.x,q.y)))continue;const auto i=std::size_t(q.y)*width_+q.x;const Pixel paint=sample.value_or(color);const bool erase=brush.ink==InkMode::Simple&&!(color>>24),direct=imageStamp&&imageStamp->intrinsicSize&&!pattern&&brush.ink==InkMode::Simple&&!erase;
    if(!direct){const auto key=(std::uint64_t(i)<<32)|((color>>24)?paint:0u);auto previous=coverage.find(key);if(previous!=coverage.end()&&(previous->second>amount||(previous->second==amount&&brush.ink!=InkMode::LockAlpha)))continue;if(previous==coverage.end())shapeBytes(used,48);coverage[key]=amount;}
-   const auto value=raster::indexedBrushValue(packed[i],baseline[i],paint,amount,100,brush.ink,colors,erase,direct,false,false,sample?*sample>>24:255);if(!value)continue;packed[i]=*value;touched[i]=1;dirty.include(q.x,q.y);
+   std::optional<Pixel> value;
+   if(indexed)value=raster::indexedBrushValue(packed[i],baseline[i],paint,amount,100,brush.ink,colors,erase,direct,false,false,sample?*sample>>24:255);
+   else if(brush.ink!=InkMode::Simple){const auto stamp=resolveInkStampColor(brush.ink,paint,amount,100);const auto destination=brush.ink==InkMode::LockAlpha?baseline[i]:packed[i];if(brush.ink!=InkMode::LockAlpha||((destination>>24)&&(stamp>>24)))value=applyInkColor(brush.ink,destination,stamp);}
+   else if(erase){const int erased=sample?int(std::floor(amount*(*sample>>24)/255.+.5)):amount;if(erased)value=erased==255?0:(baseline[i]&0xffffff)|(Pixel(std::floor((baseline[i]>>24)*(1-erased/255.)+.5))<<24);}
+   else if(direct)value=imageBrushDirectPixel(paint,amount,100);
+   else {const auto stamp=resolveInkStampColor(InkMode::Simple,paint,amount,100);value=stamp>>24?brushComposite(baseline[i],stamp,100):stamp;}
+   if(!value)continue;packed[i]=indexed?*value:normalizeCanvasPacked(*value,mask);touched[i]=1;dirty.include(q.x,q.y);
   }});
  // drawBrushPathPreview: intrinsic image stamps are visited in reverse order,
  // each visible destination is drawn once, erase=false even for alpha zero.
- const bool overwrite=imageStamp&&imageStamp->intrinsicSize&&!pattern;const InkMode previewInk=curve?InkMode::Simple:brush.ink;
+ const bool overwrite=imageStamp&&imageStamp->intrinsicSize&&!pattern;const InkMode previewInk=brush.ink;
  for(std::size_t c=0;c<centers.size();++c)samples(centers[overwrite?centers.size()-1-c:c],true,[&](int x,int y,int amount,std::optional<Pixel> sample){for(auto q:symmetryPoints({x,y},width_,height_,symmetryAxes,symmetryCenter())){if(g.selection&&!selectionContains(g.selection,q.x,q.y))continue;const auto i=std::size_t(q.y)*width_+q.x;if(seen[i])continue;seen[i]=1;
    const auto local=source?raster::worldIndex(*source,q.x,q.y):std::nullopt;const auto base=local?colors.toolColor(source->format,source->pixels[*local]):g.absentRaster?colors.toolColor(timeline::RasterFormat::Indexed,0):0;const Pixel paint=sample.value_or(color);const int effective=int(std::floor(amount*brush.opacity/100.0+.5));const auto stamp=resolveInkStampColor(previewInk,paint,effective,100);
-   const Pixel replacement=previewInk!=InkMode::Simple?applyInkColor(previewInk,base,stamp):overwrite?stamp:effective<255||((paint>>24)>0&&(paint>>24)<255)?raster::selectionRgbaOver(base,stamp):paint;display[i]=colors.toolColor(timeline::RasterFormat::Indexed,colors.colorId(replacement));visible.include(q.x,q.y);
+   const Pixel replacement=previewInk!=InkMode::Simple?applyInkColor(previewInk,base,stamp):overwrite?stamp:effective<255||((paint>>24)>0&&(paint>>24)<255)?previewOver(base,stamp):paint;display[i]=indexed?colors.toolColor(timeline::RasterFormat::Indexed,colors.colorId(replacement)):normalizeCanvasPacked(replacement,mask);visible.include(q.x,q.y);
   }});
  std::optional<SelectionMask> painted;if(!dirty.empty()){painted=SelectionMask{dirty.x,dirty.y,dirty.w,dirty.h,std::vector<unsigned char>(std::size_t(dirty.w)*dirty.h)};for(int y=dirty.y;y<dirty.y+dirty.h;++y)for(int x=dirty.x;x<dirty.x+dirty.w;++x)painted->mask[std::size_t(y-dirty.y)*dirty.w+x-dirty.x]=touched[std::size_t(y)*width_+x];}
  std::optional<SelectionMask> expansion;if(requested)expansion=SelectionMask{raster::coordinate(requested->left),raster::coordinate(requested->top),raster::coordinate(requested->right-requested->left),raster::coordinate(requested->bottom-requested->top),{}};
- g.preview=std::move(packed);g.indexedDisplay=std::move(display);g.shapePaintMask=std::move(painted);g.shapeExpansion=std::move(expansion);g.region=visible.empty()?std::optional<SelectionMask>{}:std::optional<SelectionMask>{SelectionMask{visible.x,visible.y,visible.w,visible.h,{}}};++gradientRevision_;return true;
+ g.preview=std::move(packed);g.indexedDisplay=std::move(display);g.shapePaintMask=std::move(painted);g.shapeExpansion=std::move(expansion);g.region=visible.empty()?std::optional<SelectionMask>{}:std::optional<SelectionMask>{SelectionMask{visible.x,visible.y,visible.w,visible.h,{}}};if(mask)publishMaskPreview();++gradientRevision_;return true;
 }
 bool Document::beginSparseShape(){
  const auto r=timeline_.resolveSurface(cel().id);if(r.issue!=timeline::LinkIssue::None||!r.source||!r.surface)throw std::logic_error("Invalid shape owner");const auto& s=*r.surface;raster::validate(s);

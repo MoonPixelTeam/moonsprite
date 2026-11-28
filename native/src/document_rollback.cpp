@@ -12,7 +12,7 @@ void Document::exchangeRollbackPayload(RollbackReplay& prepared)noexcept{
  std::swap(timeline_,prepared.timeline);displayedLayerGeometry_.swap(value.displayedLayerGeometry);
  outlineSettings_.swap(value.outline);std::swap(palette_,value.palette);projectBrushes_.swap(value.brushes);
  std::swap(projectBrushRevision_,prepared.brushRevision);std::swap(referenceImages_,value.references);canvasReferences_.swap(value.canvasReferences);
- std::swap(sliceState_,value.slices);symmetryCenter_.swap(value.symmetry);std::swap(animationLoop_,value.loop);
+ std::swap(sliceState_,value.slices);symmetryCenter_.swap(value.symmetry);symmetryPreviewCenter_.swap(prepared.symmetryPreview);std::swap(animationLoop_,value.loop);
  std::swap(showPixelGrid_,value.pixelGrid);std::swap(showCustomGrid_,value.customGridVisible);std::swap(customGrid_,value.grid);
  activeLayerId_.swap(value.activeLayer);activeFrameId_.swap(value.activeFrame);collapsedGroupIds_.swap(value.collapsed);sourceArchive_.swap(value.archive);
  selection_.swap(prepared.pixelsSelection);std::swap(selectionRevision_,prepared.selectionRevision);

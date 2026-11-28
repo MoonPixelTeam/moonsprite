@@ -12,6 +12,10 @@
 #include <iostream>
 namespace moon {
 PixelFont::PixelFont(const std::string& path) {
+  load(path,false);
+  load((std::filesystem::u8path(path).parent_path()/"moonsprite-ui-fallback-10px.bdf").u8string(),true);
+}
+void PixelFont::load(const std::string& path,bool fallback) {
   std::ifstream file(std::filesystem::u8path(path));
   if (!file) throw std::runtime_error("Cannot load Fusion font: " + path);
   std::string line;
@@ -36,8 +40,10 @@ PixelFont::PixelFont(const std::string& path) {
       if(columns){unsigned long first=0,last=0;_BitScanForward(&first,columns);_BitScanReverse(&last,columns);
         glyph.ink={glyph.x+glyph.width-1-int(last),9-glyph.height-glyph.y+top,int(last-first+1),bottom-top};
       }
-      if(bitmapRow!=glyph.height || glyph.advance<1 || glyph.advance>32 || !glyphs_.emplace(code,glyph).second)
+      if(bitmapRow!=glyph.height || glyph.advance<1 || glyph.advance>32)
         throw std::runtime_error("Invalid Fusion glyph");
+      if(!fallback&&!glyphs_.emplace(code,glyph).second)throw std::runtime_error("Duplicate Fusion glyph");
+      if(fallback)glyphs_.emplace(code,glyph); // Primary font always wins.
       bitmapRow=-1;
     } else if(bitmapRow>=0) {
       const auto bytes=(glyph.width+7)/8;
@@ -46,7 +52,7 @@ PixelFont::PixelFont(const std::string& path) {
       glyph.rows.push_back(value>>(bytes*8-glyph.width)); ++bitmapRow;
     }
   }
-  if (!sizeFound || !glyphs_.count(65534)) throw std::runtime_error("Fusion 10px font or missing-glyph marker unavailable");
+  if (!sizeFound || (!fallback&&!glyphs_.count(65534))) throw std::runtime_error("Fusion 10px font or missing-glyph marker unavailable");
 }
 void PixelFont::draw(ui::Graphics& g,const std::u32string& text,int x,int y,gfx::Color color) const {
   for(char32_t c:text) {
@@ -88,7 +94,7 @@ void PixelFont::smokeRasterEquivalent() const {
   const auto rowStart=std::chrono::steady_clock::now();
   for(int i=0;i<20000;++i){gfx::Rect ink;int pen=0;for(auto c:sample){const auto it=glyphs_.find(c);const auto& glyph=it==glyphs_.end()?glyphs_.at(65534):it->second;unsigned columns=0;int top=glyph.height,bottom=0;for(int y=0;y<glyph.height;++y)if(const auto row=glyph.rows[y]){columns|=row;top=std::min(top,y);bottom=y+1;}if(columns){unsigned long first=0,last=0;_BitScanForward(&first,columns);_BitScanReverse(&last,columns);const gfx::Rect r(pen+glyph.x+glyph.width-1-int(last),9-glyph.height-glyph.y+top,int(last-first+1),bottom-top);ink=ink.isEmpty()?r:ink.createUnion(r);}pen+=glyph.advance;}checksum+=ink.w;}
   std::cout<<"Fusion ink row reduction 20000: previous_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-rowStart).count()<<" cached_ms="<<newMs<<" checksum="<<checksum<<'\n';
-  const std::u32string text=U"Aa09% 未命名 颜色板 图层 恢复\U0001ffff";
+  const std::u32string text=U"Aa09% 未命名 颜色板 图层 恢复 Русский Ёё ⁇\U0001ffff";
   for(int scale:{1,2}) for(const auto color:{gfx::rgba(220,180,140),gfx::rgba(100,170,250,128),gfx::rgba(100,170,250,1),gfx::rgba(100,170,250,254)}) for(bool narrow:{false,true}) {
     const int w=(measure(text)+20)*scale,h=24*scale;
     auto before=os::instance()->makeRgbaSurface(w,h),after=os::instance()->makeRgbaSurface(w,h);

@@ -41,12 +41,13 @@ public:
  void begin(Context context,std::shared_ptr<const std::vector<std::uint32_t>> source){
   cancel();context_=std::move(context);source_=std::move(source);lastPoint_.reset();gesture_.begin();
  }
- void cancel(){++generation_;pending_.reset();gesture_.cancel();source_.reset();}
+ void cancel(){++previewRevision_;++generation_;pending_.reset();gesture_.cancel();source_.reset();}
  bool hasSource()const{return bool(source_);}
  std::size_t pendingCount()const{return std::size_t(worker_.valid())+std::size_t(pending_.has_value());}
  bool matches(const Context& context)const{return context_==context;}
  bool matches(std::uint64_t document,std::uint64_t revision,const std::string& layer,const std::string& frame)const{return context_.document==document&&context_.contentRevision==revision&&context_.layer==layer&&context_.frame==frame;}
  std::uint64_t document()const{return context_.document;}
+ std::uint64_t previewRevision()const{return previewRevision_;}
  const std::shared_ptr<const std::vector<std::uint32_t>>& source()const{return source_;}
  bool request(SelectionPoint point){
   if(lastPoint_&&lastPoint_->x==point.x&&lastPoint_->y==point.y)return false;
@@ -66,7 +67,7 @@ public:
    }
    if(accepting&&workerGeneration_==generation_&&!pending_){
     const auto action=gesture_.accept(workerSequence_);
-    if(action!=WandGesture::Action::Discard)update={action==WandGesture::Action::Commit?Update::Commit:Update::Preview,std::move(selection),{}};
+    if(action!=WandGesture::Action::Discard){++previewRevision_;update={action==WandGesture::Action::Commit?Update::Commit:Update::Preview,std::move(selection),{}};}
    }
   }
   if(pending_&&!worker_.valid()){
@@ -85,6 +86,6 @@ private:
  std::shared_ptr<const std::vector<std::uint32_t>> source_;
  std::future<std::optional<SelectionMask>> worker_;
  std::optional<SelectionPoint> pending_,lastPoint_;
- std::uint64_t generation_=0,workerGeneration_=0,pendingSequence_=0,workerSequence_=0;
+ std::uint64_t previewRevision_=0,generation_=0,workerGeneration_=0,pendingSequence_=0,workerSequence_=0;
 };
 }

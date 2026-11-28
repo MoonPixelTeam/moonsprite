@@ -3,11 +3,10 @@
 #endif
 #include <windows.h>
 #include "extension_storage.h"
-#include "atomic_file.h"
+#include "system_atomic_file.h"
 #include "javascript_text.h"
 #include <algorithm>
 #include <system_error>
-#include <atomic>
 #include <stdexcept>
 #include <unordered_set>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -35,17 +34,11 @@ Storage::Storage(std::filesystem::path path):path_(std::move(path)){
 }
 void Storage::publish(std::vector<std::pair<std::u16string,std::string>> next){
  JsonArray rows;for(const auto& p:next){JsonArray row;row.Append(JsonValue::CreateStringValue(wide(p.first)));row.Append(JsonValue::CreateStringValue(winrt::to_hstring(p.second)));rows.Append(row);}
- const auto json=javascriptJsonUtf8(rows.Stringify().c_str());if(!path_.parent_path().empty())std::filesystem::create_directories(path_.parent_path());// ReplaceFile supports replacing an existing file while cooperating readers
- // retain the previous snapshot. Keep the common writer for flushed staging.
- static std::atomic<unsigned> serial{0};
- const auto staging=path_.parent_path()/(path_.filename().wstring()+L".storage-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(++serial)+L".tmp");
- writeBinaryFileAtomic(staging,{json.begin(),json.end()});
- bool published=false;
- try{
-  if(ReplaceFileW(path_.c_str(),staging.c_str(),nullptr,0,nullptr,nullptr))published=true;
-  else {const auto error=GetLastError();if(error!=ERROR_FILE_NOT_FOUND)throw std::system_error(int(error),std::system_category(),"Cannot replace extension storage ["+path_.string()+", code="+std::to_string(error)+"]");
-   if(!MoveFileExW(staging.c_str(),path_.c_str(),MOVEFILE_WRITE_THROUGH))throw std::system_error(int(GetLastError()),std::system_category(),"Cannot publish extension storage");published=true;}
- }catch(...){if(!published)DeleteFileW(staging.c_str());throw;}
+ const auto json=javascriptJsonUtf8(rows.Stringify().c_str());if(!path_.parent_path().empty())std::filesystem::create_directories(path_.parent_path());
+ // Flush one unpublished temporary, then publish once. The snapshot writer
+ // retains delete-sharing readers without ReplaceFileW's metadata merge.
+ io::AtomicWritePolicy policy;policy.domain="extension-storage";policy.replace="Cannot replace extension storage";
+ io::commitAtomicSnapshotBytes(path_,{json.begin(),json.end()},std::move(policy));
  values_.swap(next);
 }
 IJsonValue Storage::get(const std::u16string& extension,const std::u16string& key)const{

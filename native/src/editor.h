@@ -1,5 +1,7 @@
 #pragma once
+#include "native_tool_icon_size.h"
 #include "tile_repeat.h"
+#include "painting_cursor.h"
 #include "document_pane_workspace.h"
 #include "isometric_settings.h"
 #include "project_backup.h"
@@ -98,8 +100,18 @@ class LayerLabelSeparator;
 class CanvasReferenceController;
 class Editor : public ui::Widget {
   friend class CanvasReferenceController;
+  friend class KeyDisplayController;
+  friend class DeviceToolController;
+  friend class TouchController;
+  friend class ThemeController;
+  friend bool& popupVisibility(Editor&,int);
+  friend void closeTemporaryColumn(Editor&);
+  friend bool toggleTemporaryColumn(Editor&,int);
 public:
   void smokeCanvasReferences();
+  void smokeKeyDisplay();
+  void smokeDeviceTools();
+  void smokeBrushRotation();
   void smokeAsepriteSaveLifecycle();
   void smokeLargeImageIo();
   void smokeNativeSaveLifecycle();
@@ -124,12 +136,13 @@ public:
   void showUsageStatistics(bool verify=false);
   void smokeUsageStatistics();
 
-  Document& currentDocument(){return *activeDocument_;}
+  Document& currentDocument(){if(!activeDocument_->textRasterizerConfigured())activeDocument_->setTextRasterizer([this](const TextCelData& data,int x,int y){return rasterizeDocumentText(data,x,y);});return *activeDocument_;}
   const Document& currentDocument()const{return *activeDocument_;}
 
   std::function<void()> closeRequested;
 
 private:
+  timeline::Surface rasterizeDocumentText(const TextCelData&,int,int);
 
   const PixelFont& font_; Skin& skin_; std::filesystem::path assets_;
 
@@ -189,7 +202,7 @@ private:
   // Persistent UI values belong to the session; gestures and caches remain
   // Editor-owned and are settled/rebound explicitly at a switch.
   struct ProjectViewState {
-    gfx::Rect canvas;
+    VirtualCanvasRect canvas;
 
     double zoom=8;view::Rotation rotation;repeat::Mode tileRepeat=repeat::Mode::Off;
 
@@ -199,7 +212,7 @@ private:
     bool relativeLuminance=false,showSelectionOutline=true,isoViewEnabled=false;
     std::uint64_t displayIdentity=0;
 
-    RecentColors recent;
+
 
     // Legacy DocumentSession owns mask cells and their range anchor.
     std::vector<Document::MaskSlotKey> maskSlots;
@@ -270,6 +283,7 @@ private:
   int projectTabScroll_=0;
 
   bool revealProjectTab_=false,closingWorkspace_=false;
+  std::vector<std::uint64_t> workspaceCloseConfirmed_;
 
   bool projectTabDragging_=false;
 
@@ -317,6 +331,11 @@ private:
   std::vector<PixelButton*> exportScaleButtons_;PixelScrollBar* exportScaleBar_=nullptr;int exportScaleScroll_=0;gfx::Rect exportScaleViewport_;
 
   std::vector<std::pair<PixelButton*,PixelButton*>> preferenceColorRows_;int preferenceColorRowsY_=0;
+  struct PreferenceSizeRow{PixelEntry* width;PixelEntry* height;PixelButton* remove;};
+  std::vector<PreferenceSizeRow> preferenceSizeRows_;int preferenceSizeRowsY_=0;
+  std::vector<std::array<double,2>> preferenceSizeDraft_;
+  std::vector<double> preferenceScaleDraft_;
+  void resetPreferencePresetDrafts();
   std::vector<std::pair<PixelEntry*,PixelButton*>> preferenceScaleRows_;int preferenceScaleRowsY_=0;
 
   PixelPresetControls exportPresets_;
@@ -331,7 +350,7 @@ private:
 
   std::filesystem::path exportPresetPathOverride_;
 
-  struct RememberedExport {std::string identity,filename,directory;ExportPreset settings;};
+  struct RememberedExport {std::string identity,filename,directory;ExportPreset settings;std::vector<std::string> identities;};
 
   std::filesystem::path exportMemoryPathOverride_;
 
@@ -408,6 +427,13 @@ private:
   SheetImportOptions importSheetOptions_;std::array<PixelEntry*,8> importSheetInputs_{};PixelButton *importSheetLayout_=nullptr,*importSheetPartial_=nullptr,*importSheetPadding_=nullptr;bool importAfterOpen_=false,importSheetUpdating_=false,importSheetPaddingEnabled_=false;
 
   bool sheetOutputFile_=false,sheetOpenAfterExport_=false;std::filesystem::path sheetExportedPath_;
+  int sheetPage_=0;
+  bool sheetPreviewEnabled_=false;
+  std::filesystem::path sheetDirectory_;
+  PixelEntry* sheetName_=nullptr;
+  std::array<PixelButton*,3> sheetPages_{};
+  std::array<PixelButton*,4> sheetLayouts_{};
+  PixelButton *sheetSplitLayers_=nullptr,*sheetSplitLoops_=nullptr,*sheetFile_=nullptr,*sheetOpenAfter_=nullptr,*sheetLocation_=nullptr,*sheetLivePreview_=nullptr;
 
   std::function<void(const std::filesystem::path&)> openSheetOutput_;
 
@@ -521,6 +547,8 @@ private:
 
   Pixel eyedropperLensPrevious_=0;
 
+  EyedropperSource eyedropperSource_=EyedropperSource::Composite;
+  void setEyedropperSource(EyedropperSource);
   PixelButton* eyedropperSourceButton_=nullptr;
   PixelButton *eyedropperForegroundButton_=nullptr,*eyedropperBackgroundButton_=nullptr,*eyedropperReplaceButton_=nullptr;
 
@@ -566,6 +594,8 @@ private:
 
   std::u32string preferenceFeedback_;
 
+  RecentColors recentColors_;bool recentColorsEphemeral_=true;
+  void initializeRecentColors(bool testing);void persistRecentColors();void paintedRecent(RecentPaintKind kind,Pixel color,bool changes,std::optional<Pixel> end={});
   RecentPaintDrag recentDrag_;
 
   Pixel strokeColor_=0;
@@ -612,7 +642,7 @@ private:
 
   mutable std::map<std::pair<int,int>,std::vector<Pixel>> selectionColorTiles_;
 
-  mutable std::uint64_t selectionColorIdentity_=0,selectionColorRevision_=0,selectionColorFloatingRevision_=0;
+  mutable std::uint64_t selectionColorIdentity_=0,selectionColorRevision_=0,selectionColorDocumentRevision_=0,selectionColorFloatingRevision_=0;
 
   mutable std::string selectionColorFrame_;
 
@@ -1142,7 +1172,8 @@ private:
 
   bool processLockGesture(ui::Message* msg);
 
-  std::vector<TimelineButton*> layerRows_,layerEyes_,layerLocks_,layerAutoLinks_;
+  std::vector<TimelineButton*> layerRows_,layerEyes_,layerLocks_,layerAutoLinks_,layerContentIcons_;
+  void layoutLayerContentIcons();void openLayerContentIcon(int row,const std::string& icon);void smokeLayerContentIcons();
 
 
 
@@ -1491,7 +1522,7 @@ public:
 
     // Neighbors overlap only the outer black pixel; colored frames stay whole.
 
-    static constexpr int edge=uiGap,gap=uiGap,toolSize=15,toolHeight=16,toolGap=-1,tabHeight=18,projectTabHeight=16,frame=3;
+    static constexpr int edge=uiGap,gap=uiGap,toolGap=-1,tabHeight=18,projectTabHeight=16,frame=3;
 
     // Fusion's current Chinese labels occupy ink rows 1..9 in the 10px cell.
 
@@ -1504,14 +1535,18 @@ public:
     int right,rightX,workX,workW,tabY=optionsY,top=workY+gap,bottom,split,layerTop,pickerTop=-1;
 
 
-    struct RailGeometry {gfx::Rect viewport,main,bar;bool horizontal=false,overflow=false;int step=15,total=1,page=1;};
+    struct RailGeometry {gfx::Rect viewport,main,bar,grip;bool horizontal=false,overflow=false;int step=15,total=1,page=1;};
     static RailGeometry rail(gfx::Rect rc,int side,int count){
-      RailGeometry r;r.horizontal=side>=2;r.step=r.horizontal?toolSize-1:toolHeight+toolGap;r.total=std::max(1,count*r.step+1);const int available=std::max(1,r.horizontal?rc.w-2*edge:rc.h-statusHeight-optionsY);r.page=available;r.overflow=r.total>available;const int scroll=r.overflow?6:0;const int thickness=(r.horizontal?toolHeight:toolSize)+gap+scroll;
+      const int toolSize=tool_icon_size::width(),toolHeight=tool_icon_size::height();
+      RailGeometry r;r.horizontal=side>=2;r.step=r.horizontal?toolSize-1:toolHeight+toolGap;r.total=std::max(1,count*r.step+1);const int available=std::max(1,r.horizontal?rc.w-2*edge:rc.h-statusHeight-optionsY);const int gripStep=r.horizontal?14:15;r.page=std::max(1,available-gripStep);r.overflow=r.total>r.page;const int scroll=r.overflow?6:0;const int thickness=(r.horizontal?toolHeight:toolSize)+gap+scroll;
       r.main={edge,optionsY,std::max(0,rc.w-2*edge),std::max(0,rc.h-statusHeight-optionsY)};
       if(side==0){r.viewport={edge,optionsY,toolSize,available};r.main.x+=thickness;r.main.w=std::max(0,r.main.w-thickness);r.bar={r.viewport.x2(),r.viewport.y,7,available};}
       else if(side==1){r.viewport={rc.w-edge-toolSize,optionsY,toolSize,available};r.main.w=std::max(0,r.main.w-thickness);r.bar={r.viewport.x-6,r.viewport.y,7,available};}
       else if(side==2){r.viewport={edge,optionsY,available,toolHeight};r.main.y+=thickness;r.main.h=std::max(0,r.main.h-thickness);r.bar={r.viewport.x,r.viewport.y2(),available,7};}
       else{r.viewport={edge,rc.h-statusHeight-toolHeight,available,toolHeight};r.main.h=std::max(0,r.main.h-thickness);r.bar={r.viewport.x,r.viewport.y-6,available,7};}
+      r.grip={r.viewport.x,r.viewport.y,r.horizontal?15:toolSize,r.horizontal?toolHeight:16};
+      if(r.horizontal){r.viewport.x+=gripStep;r.viewport.w=r.page;r.bar.x+=gripStep;r.bar.w=r.page;}
+      else{r.viewport.y+=gripStep;r.viewport.h=r.page;r.bar.y+=gripStep;r.bar.h=r.page;}
       return r;
     }
     explicit Layout(gfx::Rect rc,bool layers=true,int dockWidth=0,double paletteShare=0,int timelineHeight=109,int railSide=0,int railCount=13){
@@ -1635,9 +1670,9 @@ public:
 
   void storeActiveProject();
 
-  void restoreProject(std::size_t index);
+  void restoreProject(std::size_t index,bool reveal=true);
 
-  void activateProject(std::size_t index);
+  void activateProject(std::size_t index,bool reveal=true);
 
   gfx::Rect aboutDialogGeometry_;bool aboutGeometryLoaded_=false,aboutGeometryReadable_=true;
   std::function<void(AboutDialog&)> aboutDialogCheckForSmoke_;
@@ -1655,6 +1690,7 @@ public:
   void layoutDocumentTab();
 
   void closeDocumentTab();
+  void continueWorkspaceClose(bool discard);
 
   bool processProjectTabs(ui::Message* msg);
 
@@ -1979,8 +2015,7 @@ private:
 
   bool liquifyDragging_=false;
   liquify::Mode liquifyGestureMode_=liquify::Mode::Push;
-  std::uint64_t liquifyGestureIdentity_=0,liquifyResetIdentity_=0,liquifyResetRevision_=0;
-  std::optional<std::size_t> liquifyResetPosition_;
+  std::uint64_t liquifyGestureIdentity_=0;
   std::chrono::steady_clock::time_point liquifyNextTick_;
   std::filesystem::path liquifyPreferenceOverride_,liquifyPreferencePath()const;
   std::vector<std::pair<ui::Widget*,int>> liquifyControls_;
@@ -1989,7 +2024,7 @@ private:
   PixelEntry *liquifyRadiusInput_=nullptr,*liquifyStrengthInput_=nullptr,*liquifySmoothingInput_=nullptr;
   void createLiquifyOptions();bool layoutLiquifyOptions();void showLiquifyRange(int);
   void loadLiquifyPreferences();void saveLiquifyPreferences();bool processLiquifyInput(ui::Message*);void finishLiquifyGesture(bool);void liquifyTick();
-  void smokeLiquify();void paintLiquifyPreview(ui::Graphics&,const gfx::Rect&);
+  void smokeLiquify();void paintLiquifyPreview(ui::Graphics&,const VirtualCanvasRect&);
   std::uint64_t tileRepeatIdentity_=0;
   void bindTileRepeat(repeat::Mode);
   void setTileRepeat(repeat::Mode);
@@ -1999,7 +2034,7 @@ private:
   double isoGuideTileStep_=0,isoGuideTileSpacing_=0;
   Pixel isoGuideTileColor_=0;
   void initializeIsometric();void showIsometricSettings(int verify=0);void saveIsometricSettings(iso::Settings);
-  void paintIsometricGuides(ui::Graphics&,const gfx::Rect&);
+  void paintIsometricGuides(ui::Graphics&,const VirtualCanvasRect&);
   Point isoSnapPoint(Point)const;
   iso::Point isoPointerAt(gfx::Point,bool continuous)const;
   Point isoSnapBrush(gfx::Point)const;
@@ -2015,8 +2050,8 @@ private:
   void updateIsometricBrush(ui::MouseMessage*,Point);
   bool isoGridSnapActive()const{return currentView().isoViewEnabled&&isoSettings_.snapToGrid;}
   bool isoLineAlignmentActive()const{return currentView().isoViewEnabled&&(isoSettings_.forceLineAlignment||isoSettings_.snapToGrid);}
-  bool rotationDragging_=false;double rotationStart_=0,rotationAngle_=0;gfx::Rect rotationCanvas_;view::Point rotationPivot_;
-  gfx::Rect canvasPaintViewport(gfx::Rect)const;gfx::Rect canvasDisplayBounds()const;void panCanvasDisplay(double,double);void paintViewRotationIndicator(ui::Graphics&);
+  bool rotationDragging_=false;double rotationStart_=0,rotationAngle_=0;VirtualCanvasRect rotationCanvas_;view::Point rotationPivot_;
+  gfx::Rect canvasPaintViewport(gfx::Rect)const;gfx::RectT<double> canvasDisplayBounds()const;void panCanvasDisplay(double,double);void paintViewRotationIndicator(ui::Graphics&);
   view::Point canvasRotationPivot()const;gfx::Matrix canvasRotationMatrix()const;gfx::Point canvasUnrotatedDisplay(gfx::Point)const;gfx::Point textBoxDisplayPoint(gfx::Point)const;TransformPoint canvasDocumentPoint(gfx::Point)const;gfx::Point canvasDocumentToDisplay(TransformPoint)const;bool canvasDocumentContains(gfx::Point)const;void setViewRotation(double);void initializeViewRotation();bool processViewRotation(ui::Message*);void saveDocumentView();void loadDocumentView();
 
   double canvasScale() const;
@@ -2102,7 +2137,7 @@ private:
   static const char* modalSizeKey(Pending action);
 
   PixelButton* workspaceMenuButton_=nullptr;
-  std::string workspaceBaseline_,activeWorkspacePreset_="builtin-default",activeWorkspacePresetName_="默认工作区";
+  std::string workspaceBaseline_,workspaceNormalBaseline_,activeWorkspacePreset_="builtin-default",activeWorkspacePresetName_="默认工作区";
   bool workspacePresetReady_=false,workspacePresetApplying_=false,workspacePresetDirty_=false,workspacePresetDialogOpen_=false;
   ui::Timer workspacePresetTimer_{800,this};
   std::optional<std::filesystem::path> workspacePresetTestDirectory_;
@@ -2162,7 +2197,7 @@ private:
   std::optional<gfx::Point> smoothPointer_;
   std::vector<std::pair<ui::Widget*,int>> smoothControls_;
   PixelEntry *smoothStrengthInput_=nullptr,*smoothAngleInput_=nullptr;
-  void useSmoothTool();bool processSmoothInput(ui::Message*);void createSmoothOptions();void saveSmoothPreferences();void paintSmoothCoverage(ui::Graphics&,const gfx::Rect&);
+  void useSmoothTool();bool processSmoothInput(ui::Message*);void createSmoothOptions();void saveSmoothPreferences();void paintSmoothCoverage(ui::Graphics&,const VirtualCanvasRect&);
 
   dynamics::Input dynamicsInput_;std::optional<dynamics::SpeedState> dynamicsSpeed_;std::optional<double> dynamicsPreviousPressure_;bool dynamicsPressureProved_=false,dynamicsStroke_=false;dynamics::Resolved dynamicsLast_;double dynamicsRasterDistance_=1;std::filesystem::path dynamicsPreferenceOverride_;PixelButton* dynamicsButton_=nullptr;std::unique_ptr<ToolPropertyPopup> dynamicsPopup_;ui::Widget* dynamicsChart_=nullptr;int dynamicsEffect_=0;std::array<std::array<PixelButton*,2>,4> dynamicsMatrix_{};std::array<PixelEntry*,4> dynamicsFields_{};std::array<PixelButton*,3> dynamicsCurveButtons_{};std::array<PixelButton*,2> dynamicsDirectionButtons_{};PixelButton* dynamicsDitherButton_=nullptr;
   void loadDynamicsPreferences();void saveDynamicsPreferences();void showDynamicsOptions(bool smokeOnly=false);void syncDynamicsOptions();void observeDynamicsInput(ui::Message*);dynamics::Resolved resolveDynamics(bool initial=false);void beginDynamicBrush(ui::MouseMessage*,Point,const std::unordered_map<std::size_t,Pixel>* baseline=nullptr,bool initial=true);void updateDynamicBrush(ui::MouseMessage*,Point);void smokeBrushDynamics();
@@ -2179,7 +2214,7 @@ private:
   std::vector<std::pair<ui::Widget*,int>> airbrushControls_;
   std::array<PixelEntry*,5> airbrushFields_{};
   PixelButton* airbrushShapeButton_=nullptr;
-  void paintAirbrushPreview(ui::Graphics&,const gfx::Rect&);void useAirbrushTool();void sprayAirbrush();void createAirbrushOptions();void layoutAirbrushOptions();void saveAirbrushPreferences();void smokeAirbrush();void smokeSmoothBrush();
+  void paintAirbrushPreview(ui::Graphics&,const VirtualCanvasRect&);void useAirbrushTool();void sprayAirbrush();void createAirbrushOptions();void layoutAirbrushOptions();void saveAirbrushPreferences();void smokeAirbrush();void smokeSmoothBrush();
   bool processAirbrushInput(ui::Message*);
 
   void commitBrushField(bool opacity);
@@ -2469,6 +2504,8 @@ private:
   bool saveSpriteSheet();
 
   void createSpriteSheetControls();
+  void layoutSpriteSheet(gfx::Rect modal);
+  void setSpriteSheetLayout(int layout);
 
   bool staticBmp_=false,staticIco_=false,staticSvg_=false,staticJpeg_=false;
   int exportProjectFormat_=0; // 7 PSD, 8 ASE, 9 ASEPRITE, 10 MoonSprite.
@@ -2597,6 +2634,9 @@ void layoutStoredPaletteControls(const gfx::Rect& modal);
   void showPaletteActions();
 
   std::string activeRailTool() const;
+  void syncToolRailMemory();
+  std::string primaryRailTool(std::size_t index) const;
+  void activateRailTool(const std::string& id);
 
   enum class RefreshScope : unsigned { None=0, Canvas=1, Timeline=2, Palette=4, Tools=8, Commands=16, Layout=32, Resources=64, Reference=128, All=255 };
   void applyDocumentPreferences(Document& target,bool initializeSymmetry=false);
@@ -2639,6 +2679,9 @@ void layoutStoredPaletteControls(const gfx::Rect& modal);
   bool savePath(const std::filesystem::path& path,bool background=false,bool sourceOnly=false,std::uint64_t identity=0);
 
   bool saveProject(bool saveAs,std::uint64_t identity=0,std::optional<std::string> optionsJson={});
+  void showSaveAs();
+  std::filesystem::path recentSavePathsPathOverride_;
+  std::filesystem::path recentSavePathsPath()const{return recentSavePathsPathOverride_.empty()?palettePreferencePath().parent_path()/"recent-save-paths-v1.txt":recentSavePathsPathOverride_;}
 
   std::filesystem::path recoveryDirectory();
 
@@ -2658,6 +2701,7 @@ void layoutStoredPaletteControls(const gfx::Rect& modal);
   void openLayerPropertiesFor(std::size_t index);
 
   void showLayerOpacity(const std::vector<std::string>& targets={});
+  void syncLayerPropertiesSelection();
 
   void showRecoveryPreferences();
 
@@ -2680,6 +2724,9 @@ void layoutStoredPaletteControls(const gfx::Rect& modal);
   void readPreferenceScales(bool normalize=false);
 
   void syncPreferenceScales();
+  void syncPreferenceSizes();
+  void readPreferenceSizes(bool normalize=true);
+  void addPreferenceSize();
 
   void addPreferenceScale();
 
@@ -2738,7 +2785,7 @@ private:
 
   bool& symmetryFlag(int i);
 
-  void saveSymmetryPreferences();
+  bool saveSymmetryPreferences();
 
   void toggleSymmetry(int i);
 
@@ -2832,6 +2879,10 @@ public:
   bool selectionPointerVisible(gfx::Point position) const;
 
   void refreshCanvasPointerFeedback();
+  PaintingCursorPlan paintingPointerPlan(gfx::Point,const char*)const;
+  void paintPaintingPointer(ui::Graphics&);
+  double preferredCursorScale()const{return std::array<double,6>{1,2,3,4,1.25,1.5}.at(runtimePreferences_.index("cursor.cursorScale.Select"));}
+  bool preferredLocalCursors()const{return runtimePreferences_.flag("cursor.useLocalCursors");}
 
   gfx::Rect brushPreviewDamage(std::optional<gfx::Point> position);
 
@@ -2874,6 +2925,8 @@ public:
   Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std::function<void()> refreshCursor,std::filesystem::path recoveryRoot={},bool skipWorkspaceRestore=false);
 
   void requestClose();
+  void initializeEmptyWorkspace();
+  void smokeDesktopStartup();
 
   void smokeMenuPointerOwnership();
 
@@ -2942,6 +2995,7 @@ public:
   void smokeTemporaryBrushCapture();
   void smokeCanvasResize();
   void smokeLayerColorPresets();
+  void smokeDocumentSizePresets();
   void smokeReferenceImages();
   ReferenceImagePanel* referencePanel_=nullptr;
   bool referencePanelOpen_=false;
@@ -3009,7 +3063,7 @@ public:
   void observeShortcutInputs(ui::Message*);
   void syncShortcutTools(const ui::Message&);
   bool routePointerShortcut(ui::Message*);
-  void smokeShortcutInputs();
+  void smokeShortcutInputs();void smokeToolBrushProfiles();
   void smokeShortcutSettings();
   bool moveDragging_=false,moveMoved_=false,moveClickCollapse_=false;
   std::array<PixelButton*,3> moveOptions_{};
@@ -3033,16 +3087,16 @@ public:
   os::SurfaceRef freeTileFlashSurface_;
   PixelRegion freeTileFlashBounds_;
   void showFreeTileInstanceFeedback(const std::string&);
-  void paintFreeTileInstanceFeedback(ui::Graphics&,const gfx::Rect&);
-    void paintFreeTilePlacementPreview(ui::Graphics&,const gfx::Rect&);
+  void paintFreeTileInstanceFeedback(ui::Graphics&,const VirtualCanvasRect&);
+    void paintFreeTilePlacementPreview(ui::Graphics&,const VirtualCanvasRect&);
   std::set<std::string> moveHeldKeys_;
   bool moveModifierHeld(const std::string&,const ui::Message&)const;
   bool textCreating_=false,textTransforming_=false,textTransformMoved_=false;std::string textTransformId_,textHandle_;TextCelData textTransformData_;SelectionTransform textTransformStart_,textTransformPreview_;Point textStart_;gfx::Point textPointer_;std::unique_ptr<TextFontService> textFonts_;
-  void useTextTool();void editText(TextCelData,const std::string& id={},bool smokeAccept=false);bool processTextInput(ui::Message*);void paintTextBox(ui::Graphics&,const gfx::Rect&);void smokeTextTool();void smokeTextRasterization();void smokeLinkedLayers();
+  void useTextTool();void editText(TextCelData,const std::string& id={},bool smokeAccept=false);bool processTextInput(ui::Message*);void paintTextBox(ui::Graphics&,const VirtualCanvasRect&);void smokeTextTool();void smokeTextRasterization();void smokeLinkedLayers();
   void useMoveTool();void createMoveOptions();void layoutMoveOptions();
   const DocumentLayer* moveLayerAt(Point)const;
   void finishMoveGesture(bool);bool processMoveInput(ui::Message*);
-  void paintMoveFeedback(ui::Graphics&,const gfx::Rect&);
+  void paintMoveFeedback(ui::Graphics&,const VirtualCanvasRect&);
   void smokeLayerMove();
   void smokeFilterPresets();
   void smokeCurrentMigrationBatch();
@@ -3148,6 +3202,14 @@ void smokePaletteLibrary();
   void smokeAppendExtractionCount();
 
   void smokeCustomExportScales();
+  void smokeResetPreferences();
+private:
+  void showResetPreferences();
+  bool resetPreferences();
+  void waitToolPreferenceWrites();
+  std::filesystem::path resetPreferenceRootForSmoke_;
+  int resetPreferenceChoiceForSmoke_=-1;
+public:
 
   std::vector<int> paletteBlurSlots_,paletteBlurExpected_,paletteBlurSelected_;std::size_t paletteBlurHistory_=0;Pixel paletteBlurPrimary_=0,paletteBlurSecondary_=0;
 
@@ -3414,8 +3476,8 @@ public:
   void smokePreviewPanel();
   void showBackgroundLayer(bool verify=false);void smokeBackgroundLayers();
   void showReleaseNoticeOnce();void smokeReleaseNotes();void smokeHomeAnnouncements(int phase=0);void smokeAsepriteIo();void smokeAttachedMasks();
-  void timelapseTick();bool flushTimelapse();void showTimelapse();void exportTimelapseImages();int chooseTimelapsePortability();
-  std::string timelapseLastError_;bool portableTimelapseSave_=false;int requestedSaveScale_=100;bool scriptSaving_=false,scriptSaveClose_=false;
+  void timelapseTick();bool flushTimelapse(Document* target=nullptr);void showTimelapse();void exportTimelapseImages();int chooseTimelapsePortability();
+  std::string timelapseLastError_;bool portableTimelapseSave_=false;int requestedSaveScale_=100;bool requestedSavePngRgba_=false;bool scriptSaving_=false,scriptSaveClose_=false;
   void smokeClippingMask();void smokeMaskResize();void smokeProjectInformation();void smokeSlices();void smokeHelp();void smokeViewRotation();
 
   void smokeDismissDialog();
@@ -3514,17 +3576,17 @@ public:
 
   void ensureContentCache();
 
-  void paintSelectionAnts(ui::Graphics& g,gfx::Rect cv,gfx::Rect viewport,int phase);
+  void paintSelectionAnts(ui::Graphics& g,VirtualCanvasRect cv,gfx::Rect viewport,int phase);
 
   gfx::Color selectionPreviewColor(int x,int y,bool selection=true) const;
 
-  void paintSelectionFeedback(ui::Graphics& g,const gfx::Rect& cv,const gfx::Rect& viewport);
+  void paintSelectionFeedback(ui::Graphics& g,const VirtualCanvasRect& cv,const gfx::Rect& viewport);
 
   // legacy useCanvasBrushOverlay, canvas-render-brush and connected-line preview.
 
   // Display-only replacement pixels: never mutate the document/cache/history.
 
-  void paintBrushPreview(ui::Graphics& g,const gfx::Rect& cv,bool outlinePass=false);
+  void paintBrushPreview(ui::Graphics& g,const VirtualCanvasRect& cv,bool outlinePass=false);
 
   void paintCanvasBackdrop(ui::Graphics& g);
 

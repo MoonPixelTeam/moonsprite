@@ -1,0 +1,11 @@
+# 对称中心预览与工程回档（2026-11-27）
+
+旧workspace-commands-document-io.ts::restoreProjectRollbackSnapshot通过sessionFromDocument(cloneProjectRollbackSnapshot(snapshot))重建会话，再恢复history/recoveryOrigin与单调revision等。workspace-session.ts以document.displaySettings.symmetryCenter优先恢复中心。恢复、撤销、重做均不沿用被替换会话的未提交预览。
+
+原生分离了运行时预览与工程中心后，Document::exchangeRollbackPayload仍只交换工程中心；旧预览可能遮住已恢复中心，甚至超出备份画布。不能只把预览reset塞进成功路径，因为后续回放失败补偿还需要恢复原预览。
+
+本轮在已有RollbackReplay计划中增加临时preview位移槽，随工程中心一起执行noexcept swap。新计划的槽为空，因此正向回档/Undo/Redo切换到对应工程中心；原预览只由当前回放计划持有，反向补偿时同一交换能恢复，不进入RollbackPayload持久快照或历史记录，不扩大保存格式。备份自身的运行时预览同样不被captureRollbackPayload捕获，当前/备份两边都只恢复工程值。现有像素/资源/录制恢复顺序与历史费用算法不变。
+
+新增实际Document回档：当前与备份具有不同画布、非半整数工程中心和各自未提交预览；恢复后可见/保存中心均来自备份，身份保持且单次历史；Undo与Redo前再制造新预览，回放后分别恢复对应工程中心。录制恢复回调拒绝及活动笔画拒绝时，原预览/工程中心/修订/历史保持。测试使用内存Document和自有故障回调，不读取真实用户备份。回放计划反向swap的异常补偿设计为源码核对，新增故障用例覆盖交换前回调拒绝，不能据此宣称本轮已运行所有交换后补偿组合。
+
+完整project-save CTest通过1.38秒（总1.48秒），日志build/symmetry-preview-rollback-ctest.log；来源1273文件、编辑器753源码及架构753源码/310目标、diff检查通过。正式Release构建退出0，日志 `build/symmetry-preview-rollback-build.log`；唯一正式exe SHA256为 `46BB66D2C955B7DF9FAFFE8B76BF93A1FB826DA6BE9B5EB080116655BFBDF340`。桌面保持停止，未运行实际回档弹窗或多文档物理操作，全部迁移保持INCOMPLETE。

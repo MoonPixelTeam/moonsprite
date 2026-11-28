@@ -1,4 +1,5 @@
 #include "lua_script_result.h"
+#include "history_label_language.h"
 #include "raster_geometry.h"
 #include <unordered_set>
 #include <set>
@@ -28,6 +29,22 @@ struct ScriptDocumentBuilder {
   for(auto it=draft.displayedLayerGeometry_.begin();it!=draft.displayedLayerGeometry_.end();)if(!draft.timeline_.hasLayer(it->first))it=draft.displayedLayerGeometry_.erase(it);else ++it;
   for(const auto& l:draft.timeline_.state().layers)if(!draft.displayedLayerGeometry_.count(l.id)){const auto* c=draft.timeline_.findCel(l.id,draft.activeFrameId_);const auto r=c?draft.timeline_.resolveSurface(c->id):timeline::Resolution{};draft.displayedLayerGeometry_[l.id]=r.surface?std::array<int,4>{r.surface->width,r.surface->height,r.surface->offsetX,r.surface->offsetY}:std::array<int,4>{1,1,0,0};}
   context=ui(draft);geometry=std::move(draft.displayedLayerGeometry_);timeline=std::move(draft.timeline_);return changed;
+ }
+ static bool parent(const Document& source,timeline::Timeline& timeline,const std::string& id,const std::optional<std::string>& group){
+  if(!timeline.hasLayer(id))throw std::invalid_argument("Lua parent target layer does not exist");const auto& layer=timeline.state().layers[timeline.layerIndex(id)];if(layer.groupId==group)return false;
+  if(group&&std::none_of(timeline.state().groups.begin(),timeline.state().groups.end(),[&](const auto& value){return value.id==*group;}))throw std::invalid_argument("Lua parent group does not exist");
+  Document draft(1,1);draft.pixelFormat_=source.pixelFormat_;draft.colorMode_=source.colorMode_;draft.width_=source.width_;draft.height_=source.height_;draft.timeline_=std::move(timeline);draft.activeLayerId_=id;draft.activeFrameId_=source.frame().id;draft.timelineSelection_.layers={id};draft.timelineSelection_.layerAnchor=id;
+  const LayerPanelDropTarget destination=group?LayerPanelDropTarget{LayerPanelDropTarget::Kind::Inside,LayerPanelKind::Group,*group}:LayerPanelDropTarget{LayerPanelDropTarget::Kind::Top,LayerPanelKind::Layer,{}};
+  const bool changed=draft.moveLayerPanelRows(destination);timeline=std::move(draft.timeline_);if(timeline.state().layers[timeline.layerIndex(id)].groupId!=group)throw std::invalid_argument("Cannot apply Lua layer parent");return changed;
+ }
+ static bool stack(const Document& source,timeline::Timeline& timeline,const std::string& id,std::size_t requested){
+  if(!timeline.hasLayer(id))throw std::invalid_argument("Lua stack target layer does not exist");const auto& layers=timeline.state().layers;const auto current=timeline.layerIndex(id),destination=layers.size()-std::clamp(requested,std::size_t(1),layers.size());if(current==destination)return false;
+  const auto parent=layers[current].groupId;std::optional<std::string> anchor;
+  if(destination<current){for(std::size_t i=destination;i<current;++i)if(layers[i].groupId==parent){anchor=layers[i].id;break;}}
+  else for(std::size_t i=current+1;i<=destination;++i)if(layers[i].groupId==parent)anchor=layers[i].id;
+  if(!anchor)return false;
+  Document draft(1,1);draft.pixelFormat_=source.pixelFormat_;draft.colorMode_=source.colorMode_;draft.width_=source.width_;draft.height_=source.height_;draft.timeline_=std::move(timeline);draft.activeLayerId_=id;draft.activeFrameId_=source.frame().id;draft.timelineSelection_.layers={id};draft.timelineSelection_.layerAnchor=id;
+  const bool changed=draft.moveLayerPanelRows({destination<current?LayerPanelDropTarget::Kind::Above:LayerPanelDropTarget::Kind::Below,LayerPanelKind::Layer,*anchor});timeline=std::move(draft.timeline_);return changed;
  }
  static void orderedWorkspace(std::uint64_t identity,const std::function<Document*(std::uint64_t)>& find,const std::u32string& label,const std::function<void()>& apply){
   auto* initial=find(identity);if(!initial)throw std::logic_error("Lua source session missing");
@@ -76,19 +93,19 @@ struct ScriptDocumentBuilder {
   d.floating_=std::move(floating);
  }
  static Document build(const script::CreatedDocument& value){
-  if(!color_mode::rgbaStorageMode(value.colorMode))throw std::invalid_argument("Native Lua document color mode is not yet supported");
+  if(!color_mode::supportedMode(value.colorMode))throw std::invalid_argument("Native Lua document color mode is not yet supported");
   if(value.name.empty()||value.width<1||value.height<1||std::uint64_t(value.width)*value.height>script::InvocationCapture::maxImagePixels||value.layers.empty())throw std::invalid_argument("Invalid Lua created document");
   constexpr std::uint64_t limit=256ull*1024*1024;std::uint64_t bytes=std::uint64_t(value.width)*value.height*sizeof(Pixel);std::size_t frames=1;std::unordered_set<std::string> ids;
-  for(const auto& l:value.layers){const auto& s=l.surface;if(l.id.empty()||l.name.empty()||!ids.insert(l.id).second||l.opacity<0||l.opacity>255||!std::isfinite(l.frameNumber)||l.frameNumber<1||std::floor(l.frameNumber)!=l.frameNumber||l.frameNumber>double(limit/sizeof(DocumentFrame))||!s.pixels||s.width<1||s.height<1||std::uint64_t(s.width)*s.height!=s.pixels->size()||s.pixels->size()>script::InvocationCapture::maxImagePixels)throw std::invalid_argument("Invalid Lua created document layer");
+  for(const auto& l:value.layers){const auto& s=l.surface;if(s.format!=(value.colorMode=="indexed"?timeline::RasterFormat::Indexed:timeline::RasterFormat::Rgba))throw std::invalid_argument("Lua created raster format differs from document mode");if(l.id.empty()||l.name.empty()||!ids.insert(l.id).second||l.opacity<0||l.opacity>255||!std::isfinite(l.frameNumber)||l.frameNumber<1||std::floor(l.frameNumber)!=l.frameNumber||l.frameNumber>double(limit/sizeof(DocumentFrame))||!s.pixels||s.width<1||s.height<1||std::uint64_t(s.width)*s.height!=s.pixels->size()||s.pixels->size()>script::InvocationCapture::maxImagePixels)throw std::invalid_argument("Invalid Lua created document layer");
    raster::coordinate(std::int64_t(s.x)+s.width);raster::coordinate(std::int64_t(s.y)+s.height);frames=std::max(frames,std::size_t(l.frameNumber));const auto n=s.pixels->size()*sizeof(Pixel);if(n>limit-bytes)throw std::length_error("Lua created document exceeds native budget");bytes+=n;
   }
   if(frames>(limit-bytes)/(sizeof(DocumentFrame)+64))throw std::length_error("Lua created document frame metadata exceeds native budget");
   // Native constructor supplies IDs/statistics/role colors; replace its default
   // bitmap with the exact sparse per-frame result, no creation undo entries.
-  Document d(value.width,value.height);d.colorMode_=color_mode::editableMode(value.colorMode);if(d.colorMode_==color_mode::Mode::Grayscale)d.palette_.entries={{1,U"墨黑",0xff181818},{2,U"颜色 2",0xffffffff}};timeline::State state;state.canvasWidth=value.width;state.canvasHeight=value.height;
+  Document d(value.width,value.height);d.colorMode_=color_mode::editableMode(value.colorMode);if(d.colorMode_==color_mode::Mode::Grayscale)d.palette_.entries={{1,U"墨黑",0xff181818},{2,U"颜色 2",0xffffffff}};if(d.colorMode_==color_mode::Mode::Indexed){d.palette_.entries.insert(d.palette_.entries.begin(),{0,U"透明",0});d.palette_.slots={0,1,2,EmptyPaletteSlot,EmptyPaletteSlot,EmptyPaletteSlot,EmptyPaletteSlot,EmptyPaletteSlot};d.palette_.nextId=3;}timeline::State state;state.canvasWidth=value.width;state.canvasHeight=value.height;
   for(std::size_t i=0;i<frames;++i)state.frames.push_back({"frame-"+std::to_string(i+1),100,false});
-  for(const auto& l:value.layers){DocumentLayer layer;layer.id=l.id;layer.name=l.name;layer.opacity=l.opacity/255.;layer.visible=l.visible;layer.locked=l.locked;layer.groupId=l.parentGroupId;state.layers.push_back(std::move(layer));
-   timeline::Surface s;s.width=l.surface.width;s.height=l.surface.height;s.offsetX=l.surface.x;s.offsetY=l.surface.y;s.storageOriginX=s.storageOriginY=0;s.pixels=*l.surface.pixels;
+  for(const auto& l:value.layers){DocumentLayer layer;layer.id=l.id;layer.name=l.name;layer.opacity=l.opacity/255.;layer.visible=l.visible;layer.locked=l.locked;layer.autoLinkAnimationCels=l.autoLinkAnimationCels;layer.groupId=l.parentGroupId;state.layers.push_back(std::move(layer));
+   timeline::Surface s;s.format=l.surface.format;s.width=l.surface.width;s.height=l.surface.height;s.offsetX=l.surface.x;s.offsetY=l.surface.y;s.storageOriginX=s.storageOriginY=0;s.pixels=*l.surface.pixels;
    DocumentCel c;c.id="script-cel-"+std::to_string(d.identity_)+"-"+std::to_string(state.cels.size()+1);c.layerId=l.id;c.frameId=state.frames[std::size_t(l.frameNumber)-1].id;c.opacity=l.opacity/255.;c.surface=std::move(s);state.cels.push_back(std::move(c));
    d.displayedLayerGeometry_[l.id]={l.surface.width,l.surface.height,l.surface.x,l.surface.y};
   }
@@ -103,9 +120,11 @@ void orderedBrushBatch(Document& d,const std::u32string& label,const std::functi
 std::function<void()> brushBatchRollback(Document& d,const std::function<Document*(std::uint64_t)>& find){return ScriptDocumentBuilder::brushRollback(d,find);}
 LayerStructureUi captureLayerStructureUi(const Document& d){return ScriptDocumentBuilder::ui(d);}
 void restoreLayerStructureUi(Document& d,const LayerStructureUi& u){ScriptDocumentBuilder::restore(d,u);}
+bool planLayerStack(const Document& d,timeline::Timeline& timeline,const std::string& id,std::size_t index){return ScriptDocumentBuilder::stack(d,timeline,id,index);}
+bool planLayerParent(const Document& d,timeline::Timeline& timeline,const std::string& id,const std::optional<std::string>& group){return ScriptDocumentBuilder::parent(d,timeline,id,group);}
 bool planLayerStructure(const Document& d,timeline::Timeline& t,std::unordered_map<std::string,std::array<int,4>>& g,LayerStructureUi& u,const std::string& op,const std::string& id,const std::optional<std::u32string>& name,const std::optional<double>& opacity){return ScriptDocumentBuilder::structure(d,t,g,u,op,id,name,opacity);}
 Document buildCreatedDocument(const CreatedDocument& value){return ScriptDocumentBuilder::build(value);}}
-void Document::commitScriptCreatedLayer(const script::CreatedLayer& value,std::u32string label){auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_);
+void Document::commitScriptCreatedLayer(const script::CreatedLayer& value,std::u32string label){LiteralHistoryLabels literalLabels;auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_);
  if(active())throw std::logic_error("Finish active edit before script layer creation");
  const auto& s=value.surface;
  if(value.id.empty()||value.name.empty()||timeline_.hasLayer(value.id)||value.opacity<0||value.opacity>255||(value.stackIndex&&!*value.stackIndex)||!std::isfinite(value.frameNumber)||value.frameNumber<1||std::floor(value.frameNumber)!=value.frameNumber||!s.pixels||s.width<1||s.height<1||std::uint64_t(s.width)*s.height!=s.pixels->size()||s.pixels->size()>script::InvocationCapture::maxImagePixels)throw std::invalid_argument("Invalid Lua created layer");
@@ -121,7 +140,7 @@ void Document::commitScriptCreatedLayer(const script::CreatedLayer& value,std::u
  const auto& frames=timeline_.state().frames;const auto frameIndex=value.frameNumber<=frames.size()?std::size_t(value.frameNumber)-1:0;
  const auto frameId=frames.at(frameIndex).id;
  const auto size=timeline_.state().layers.size();const auto legacyIndex=value.stackIndex?std::min(*value.stackIndex-1,size):size;const auto index=size-legacyIndex;
- DocumentLayer layer;layer.id=value.id;layer.name=value.name;layer.opacity=value.opacity/255.;layer.visible=value.visible;layer.locked=value.locked;layer.groupId=value.parentGroupId;
+ DocumentLayer layer;layer.id=value.id;layer.name=value.name;layer.opacity=value.opacity/255.;layer.visible=value.visible;layer.locked=value.locked;layer.autoLinkAnimationCels=value.autoLinkAnimationCels;layer.groupId=value.parentGroupId;
  timeline::Surface surface;surface.format=s.format;surface.width=s.width;surface.height=s.height;surface.offsetX=s.x;surface.offsetY=s.y;surface.storageOriginX=surface.storageOriginY=0;surface.pixels=*s.pixels;
  DocumentCel c;c.id="cel-"+value.id+"-"+frameId;for(std::size_t suffix=1;timeline_.findCelById(c.id);++suffix)c.id="cel-"+value.id+"-"+frameId+"-"+std::to_string(suffix);c.layerId=layer.id;c.frameId=frameId;c.opacity=layer.opacity;c.surface=std::move(surface);
  Edit edit{{},state_,nextState_};edit.beforeFrame=activeFrameId_;edit.afterFrame=frameId;edit.beforeActive=activeLayerId_;edit.afterActive=layer.id;for(const auto& l:timeline_.state().layers)edit.layerHistory.beforeOrder.push_back(l.id);edit.layerHistory.afterOrder=edit.layerHistory.beforeOrder;edit.layerHistory.afterOrder.insert(edit.layerHistory.afterOrder.begin()+index,layer.id);edit.layerHistory.detachedLayer=layer;edit.contentHistory.detachedCels.push_back(c);
@@ -134,8 +153,8 @@ void Document::commitScriptCreatedLayer(const script::CreatedLayer& value,std::u
  catch(...){if(revision_==oldRevision){std::swap(timeline_,prepared);activeLayerId_=std::move(beforeLayer);activeFrameId_=std::move(beforeFrame);timelineSelection_=std::move(oldSelection);selectedGroupIds_=std::move(oldGroups);selectedGroupId_=std::move(oldGroup);}change_={0,0,width_,height_};publishChange();throw;}
  change_={0,0,width_,height_};publishChange();
 }
-bool Document::commitScriptRasterBatch(const script::RasterBatch& batch){auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_);
- if(active()||!activeMaskId_.empty()||(!layer().kind.empty()&&!batch.operationsOnly)||layerEffectivelyLocked(layer()))throw std::logic_error("Lua raster target is not editable");
+bool Document::commitScriptRasterBatch(const script::RasterBatch& batch){LiteralHistoryLabels literalLabels;auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_);
+ if(active()||!activeMaskId_.empty()||(!batch.operationsOnly&&(!layer().kind.empty()||layerEffectivelyLocked(layer()))))throw std::logic_error("Lua raster target is not editable");
  if(batch.operationsOnly&&!batch.changes.empty())throw std::invalid_argument("Operation-only Lua adapter cannot write raster pixels");
  const auto& expected=batch.before;
  auto validate=[](const script::SurfaceSnapshot& s){if(s.width<1||s.height<1||!s.pixels||std::uint64_t(s.width)*s.height!=s.pixels->size()||s.pixels->size()>script::InvocationCapture::maxImagePixels)throw std::invalid_argument("Invalid Lua raster snapshot");raster::coordinate(std::int64_t(s.x)+s.width);raster::coordinate(std::int64_t(s.y)+s.height);};

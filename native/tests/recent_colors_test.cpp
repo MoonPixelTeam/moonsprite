@@ -5,8 +5,8 @@
 #include <stdexcept>
 #include <string>
 using namespace moon;
-static void require(bool condition) {if(!condition) throw std::runtime_error("Recent color legacy contract failed");}
-int main() {
+static void require(bool condition) {if(!(condition)) throw std::runtime_error("Recent color legacy contract failed");}
+int main() {try{
   RecentColors recent;std::vector<std::uint32_t> colors;
   for(unsigned r=0;r<30;++r) colors.push_back(0xff000000|r);
   require(recent.remember(colors));require(recent.values().size()==24);
@@ -27,6 +27,9 @@ int main() {
   require(!drag.observe(painted,RecentPaintKind::Navigation,false,red,true));
   require(drag.observe(painted,RecentPaintKind::Gradient,false,red,true,blue));
   require(painted.values()==std::vector<std::uint32_t>({red,blue}));
+  // Actual gradient commit records endpoints without the live-paint alpha gate.
+  require(painted.remember({blue,0}));require(painted.values()[0]==0&&painted.values()[1]==blue);
+  painted.remember({blue,red});
   // Head-color no-op still consumes the per-drag gate.
   drag.reset();require(!drag.observe(painted,RecentPaintKind::Draw,false,red,true));
   require(!drag.observe(painted,RecentPaintKind::Draw,false,blue,true));
@@ -46,4 +49,5 @@ int main() {
   // Delete only the two paths created by this test, never recursive user data.
   std::filesystem::remove(file);std::filesystem::remove(directory);
   std::cout<<"Recent colors: RGBA MRU24, alpha identity, first changed paint only, exclusions, gradient order, persistence and invalid rows passed.\n";
+}catch(const std::exception& error){std::cerr<<error.what()<<"\n";return 1;}
 }

@@ -5,10 +5,21 @@
 #include <chrono>
 #include <locale.h>
 #include "native_widgets.h"
+#include "dropdown_pixel_previews.h"
+#include "native_ui_motion_widgets.h"
+#include "native_switch_motion.h"
+#include "native_control_motion.h"
+#include "native_progress_motion.h"
+#include "legacy_progress_mask.h"
+#include "include/core/SkColorFilter.h"
+#include "native_tool_icon_size.h"
+#include "native_preference_search.h"
+#include "native_tooltip_content.h"
 #include "native_global_color_drag.h"
 #include "native_text_clipboard.h"
 #include "pixel_input_menu.h"
 #include "entry_edit_history.h"
+#include "native_ime_message.h"
 #include "javascript_text.h"
 #include "text_edit_navigation.h"
 #include "os/system.h"
@@ -47,6 +58,7 @@ void PixelPopupWindow::setBounds(const gfx::Rect& requested) {
   }
 }
 int PixelPopupWindow::geometryEdges(gfx::Point p) const {
+  if(getProperty("moonsprite.dialog.fixed-size"))return 0;
   auto r=bounds();if(!r.contains(p))return 0;const int edge=3*uiScale;
   return (p.x<r.x+edge?1:p.x>=r.x2()-edge?2:0)|(p.y<r.y+edge?4:p.y>=r.y2()-edge?8:0);
 }
@@ -221,7 +233,7 @@ bool Skin::selectionContains(gfx::Rect material,gfx::Point point) const {
 void Skin::drawSelectionBorder(ui::Graphics& g,gfx::Rect border,bool hover) const {
   drawSelection(g,uiLogical(selectionMaterialBounds(border)),hover);
 }
-bool Skin::draw(ui::Graphics& g,const std::string& slot,gfx::Rect rc,bool icon,int opacity) const {
+bool Skin::draw(ui::Graphics& g,const std::string& slot,gfx::Rect rc,bool icon,int opacity,bool scaleIcon) const {
   auto it=assets.patches.find(slot); if(it==assets.patches.end()) return false;
   const auto& p=it->second; const auto& b=*p.bitmap;
   const bool tint=icon && (monochromeIcons || slot=="dropdown.arrow") && slot!="gradient-stop" && slot!="gradient-stop-disabled" && slot!="selection-pivot" && slot!="selection-pivot-disabled";
@@ -237,6 +249,7 @@ bool Skin::draw(ui::Graphics& g,const std::string& slot,gfx::Rect rc,bool icon,i
     }
     surface->setImmutable(); c={};c.bitmap=p.bitmap;c.surface=surface;c.ink=ink;
   }
+  if(icon && scaleIcon){ui::Paint paint;paint.skPaint().setAlpha(opacity);g.drawSurface(c.surface.get(),gfx::Rect(0,0,b.width,b.height),rc,os::Sampling(),&paint);return true;}
   if(icon) {
     auto drawIcon=[&](int sx,int sy,int dx,int dy,int w,int h){
       if(opacity==255)g.drawRgbaSurface(c.surface.get(),sx,sy,dx,dy,w,h);
@@ -259,6 +272,7 @@ bool Skin::draw(ui::Graphics& g,const std::string& slot,gfx::Rect rc,bool icon,i
     drawIcon((b.width-w)/2,(b.height-h)/2,rc.x+(rc.w-w)/2,rc.y+(rc.h-h)/2,w,h); return true;
   }
   if(rc.isEmpty()) return true;
+  ui_motion::OpacityLayer materialOpacity(g,opacity/255.);
   const std::array<int,4> borders{p.left,p.top,p.right,p.bottom};
   if(c.borders!=borders) {
     c.borders=borders;c.tiles.clear();c.stretchEquivalent=true;
@@ -445,6 +459,7 @@ bool PixelScrollBar::onProcessMessage(ui::Message* msg) {
 // only after a decimal mantissa. Run inside the existing input transaction so
 // typing, paste and Undo share one filtered edit and retain caret direction.
 void PixelEntry::onChange() {
+  if(hasProperty("moonsprite.ime-result-inserting"))return;
   if(numericExpressionFilter){
     const auto source=unicodeText(text());std::u32string filtered;
     std::vector<int> positions(source.size()+1);bool digit=false,dot=false,valid=true;
@@ -534,14 +549,14 @@ std::optional<double> PixelEntry::evaluateExpression() const {
 bool PixelEntry::commitExpression() {
   if(!(numeric || wheel) || !isEnabled() || isReadOnly())return false;
   const auto parsed=evaluateExpression();if(!parsed){if(deferredNumeric&&numericValue)restoreNumericDraft();return false;}
-  try{double value=*parsed;if(deferredNumeric)value=std::clamp(value,numericMinimum,numericMaximum);std::ostringstream out;out.precision(numericExpressionFilter?17:12);out<<value;setText(out.str());if(deferredNumeric&&deferredCommit)deferredCommit();else if(!deferredNumeric||!numericValue||value!=numericValue())Change();if(deferredNumeric&&numericValue)restoreNumericDraft();return true;}catch(...){if(deferredNumeric&&numericValue)restoreNumericDraft();return false;}
+  try{double value=*parsed;if(deferredNumeric)value=std::min(numericMaximum,std::max(numericMinimum,value));std::ostringstream out;out.precision(numericExpressionFilter?17:12);out<<value;setText(out.str());if(deferredNumeric&&deferredCommit){if(!numericValue||value!=numericValue()||(numericMixed&&numericMixed()))deferredCommit();}else if(!deferredNumeric||!numericValue||value!=numericValue())Change();if(deferredNumeric&&numericValue)restoreNumericDraft();return true;}catch(...){if(deferredNumeric&&numericValue)restoreNumericDraft();return false;}
 }
 
 void PixelEntry::adjustNumber(int delta) {
   if(!isEnabled() || isReadOnly() || !delta)return;
   if(wheel){wheel(delta);return;}
   if(!numeric)return;
-  try{if(deferredNumeric&&numericValue){const double next=std::clamp(numericValue()+delta*numericStep,numericMinimum,numericMaximum);std::ostringstream out;out.precision(numericExpressionFilter?17:12);out<<next;setText(out.str());Change();invalidate();return;}std::size_t used=0;const double value=text().empty()?0:std::stod(text(),&used);
+  try{if(deferredNumeric&&numericValue){const double current=numericValue(),next=std::min(numericMaximum,std::max(numericMinimum,current+delta*numericStep));if(next==current&&!(numericMixed&&numericMixed()))return;std::ostringstream out;out.precision(numericExpressionFilter?17:12);out<<next;setText(out.str());Change();invalidate();return;}std::size_t used=0;const double value=text().empty()?0:std::stod(text(),&used);
     if(used!=text().size() || !std::isfinite(value))return;
     std::ostringstream out;out.precision(numericExpressionFilter?17:12);out<<value+delta*numericStep;
     setText(out.str());Change();invalidate();
@@ -667,6 +682,17 @@ bool PixelEntry::onProcessMessage(ui::Message* msg) {
         if(msg->type()==ui::kMouseMoveMessage){if(!hover||!mouse->left()){stopStepper();stepperHeld_=false;releaseMouse();}else if(stepperDirection_&&hover!=stepperDirection_)startStepper(hover);return true;}
       }
     }
+  }
+  if(msg->type()==ImeResultMessage::messageType()){
+    if(isVisible()&&isEnabled()&&!isReadOnly()){
+      EntryEditHistory::Record edit(*this,0);
+      const auto before=text();
+      {
+        struct BatchChange {PixelEntry& input;explicit BatchChange(PixelEntry& value):input(value){input.setProperty(std::make_shared<ui::Property>("moonsprite.ime-result-inserting"));}~BatchChange(){input.removeProperty("moonsprite.ime-result-inserting");}} batch(*this);
+        for(const auto cp:static_cast<ImeResultMessage*>(msg)->text)if(cp>=32)executeCmd(Cmd::InsertChar,int(cp));
+      }
+      if(text()!=before)onChange();
+    }return true;
   }
   // Legacy text/decimal inputs retain selection across blur and programmatic
   // refocus. Keep explicit form focus callbacks free to select their own range.
@@ -944,8 +970,9 @@ gfx::Rect PixelEntry::onGetEntryTextBounds() const {
   return rc;
 }
 void PixelEntry::onPaint(ui::PaintEvent& ev) {
+  PreferenceSearchPaint searchPaint(*ev.graphics(),*this);
   auto& g=*ev.graphics();PhysicalViewportClip viewportClip(g,paletteViewport?std::optional<gfx::Rect>(paletteViewport().offset(-bounds().origin())):std::nullopt);UiPaintScale scale(g);const auto rc=uiLogical(clientBounds());
-  drawInputFrame(g,skin_,uiPhysical(rc),isEnabled() && frameHover_);
+  ui_motion::stateMaterials(*this,g,"entry-frame",isEnabled()&&frameHover_?"hover":"normal",ui_motion::Channel::Fast,[&](const auto& visual){drawInputFrame(g,skin_,uiPhysical(rc),visual=="hover");});
   if(numericSteppers&&rc.w>=20){
     const int left=rc.x2()-19;g.fillRect(skin_["border"],{left,rc.y+1,1,rc.h-2});
     for(int direction:{1,-1}){const int top=direction>0?rc.y+1:rc.y+rc.h/2;const int height=direction>0?rc.h/2-1:rc.h-rc.h/2-1;
@@ -960,6 +987,7 @@ void PixelEntry::onPaint(ui::PaintEvent& ev) {
   int x=textBounds.x;const int y=textBounds.y;
   const int suffixWidth=font_.measure(suffix);
   g.saveClip();g.clipRect(textBounds);
+  if(value.empty()&&!placeholder().empty())font_.draw(g,unicodeText(placeholder()),x,y,skin_["muted"]);
   for(int i=start;i<int(value.size());++i) {
     const auto glyph=value.substr(i,1);const int width=font_.measure(glyph);
     if(!selection.isEmpty() && i>=selection.from && i<selection.to) g.fillRect(skin_["accent"],gfx::Rect(x,y,width,10));
@@ -1024,6 +1052,7 @@ bool PixelSlider::onProcessMessage(ui::Message* msg) {
 }
 void PixelSlider::onResize(ui::ResizeEvent& ev) {auto rect=ev.bounds();rect.h=textControlHeight*uiScale;setBoundsQuietly(rect);}
 void PixelSlider::onPaint(ui::PaintEvent& ev) {
+  PreferenceSearchPaint searchPaint(*ev.graphics(),*this);
   auto& g=*ev.graphics();UiPaintScale scale(g);const auto rc=uiLogical(clientBounds());
   // Normal material bounds own layout; selection pixels extend outward.
   const char* slot="slider.normal";
@@ -1127,17 +1156,15 @@ void PixelMenuItem::onSizeHint(ui::SizeHintEvent& ev) {
 }
 void PixelMenuItem::onPaint(ui::PaintEvent& ev) {
   auto& g=*ev.graphics();UiPaintScale scale(g);const auto rc=uiLogical(clientBounds());
+  tooltips::PaintedText tooltipText(*this,font_,rc);
   // Each menu item owns its paint region; cover content behind the popup.
   g.fillRect(skin_["background"],rc);
   if(inBar()) g.fillRect(skin_["background"],rc); else skin_.draw(g,"menu_item",rc);
-  if((isHighlighted() || (inBar() && hasMouse())) && isEnabled()) {
-    if(inBar()) {
-      if(!skin_.draw(g,"menu_hover",rc)) g.fillRect(skin_["border"],rc);
-    } else {
-      // A flat menu highlight, not another framed button inside the popup.
-      if(!skin_.draw(g,"menu_item_hover",rc)) g.fillRect(skin_["panel"],rc);
-    }
-  }
+  const bool highlighted=(isHighlighted()||(inBar()&&hasMouse()))&&isEnabled();
+  ui_motion::stateMaterials(*this,g,"menu-material",highlighted?"hover":"normal",ui_motion::Channel::Fast,[&](const auto& visual){
+    if(inBar())g.fillRect(skin_["background"],rc);else skin_.draw(g,"menu_item",rc);
+    if(visual=="hover"){if(inBar()){if(!skin_.draw(g,"menu_hover",rc))g.fillRect(skin_["border"],rc);}else if(!skin_.draw(g,"menu_item_hover",rc))g.fillRect(skin_["panel"],rc);}
+  });
   const auto inset=inBar()?menuBarInsets(skin_,barInsetReduction):menuRowInsets();
   const gfx::Rect content(rc.x+inset.left(),rc.y+inset.top(),rc.w-inset.width(),rc.h-inset.height());
   const auto captionInk=font_.inkBounds(caption_),shortcutInk=font_.inkBounds(shortcut_);
@@ -1147,10 +1174,10 @@ void PixelMenuItem::onPaint(ui::PaintEvent& ev) {
   const auto color=skin_[isEnabled()?"text":"muted"];
   if(iconSkin && !icon.empty()) iconSkin->draw(g,icon+(isEnabled()?"":"-disabled"),menuIconBounds(content,content.x,menuIconSize),true);
   if(hasSubmenu() && !inBar() && menuMarks) menuMarks->draw(g,"right",menuIconBounds(content,content.x2()-menuIconSize,5),true);
-  font_.draw(g,caption_,content.x+menuIconGutter(*this,inBar())-captionInk.x,textY,color);
+  tooltipText.draw(g,caption_,content.x+menuIconGutter(*this,inBar())-captionInk.x,textY,color);
   if(!inBar()) {
     const int shortcutRight=content.x2()-(hasSubmenu()?menuIconSize+uiGap:0);
-    font_.draw(g,shortcut_,shortcutRight-shortcutInk.w-shortcutInk.x,textY,skin_["muted"]);
+    tooltipText.draw(g,shortcut_,shortcutRight-shortcutInk.w-shortcutInk.x,textY,skin_["muted"]);
     if(checked && checked() && menuMarks) menuMarks->draw(g,"check",menuIconBounds(content,content.x,7),true);
   }
 }
@@ -1249,7 +1276,7 @@ bool PixelButton::onProcessMessage(ui::Message* msg) {
     if(msg->type()==ui::kMouseUpMessage || msg->type()==ui::kMouseLeaveMessage)groupHold_.stop();
   }
   if(msg->type()==ui::kMouseDownMessage && isEnabled() && context && static_cast<ui::MouseMessage*>(msg)->right()) {context();return true;}
-  const bool open=msg->type()==ui::kMouseUpMessage && isEnabled() && openGroup && hasCapture() &&
+  const bool open=msg->type()==ui::kMouseUpMessage && isEnabled() && openGroup && !toolRailIcon && hasCapture() &&
     static_cast<ui::MouseMessage*>(msg)->left() && bounds().contains(static_cast<ui::MouseMessage*>(msg)->position());
   const bool handled=ui::Button::onProcessMessage(msg);
   if(paletteRepaint && (msg->type()==ui::kMouseEnterMessage || msg->type()==ui::kMouseLeaveMessage || msg->type()==ui::kMouseMoveMessage)) paletteRepaint();
@@ -1287,79 +1314,118 @@ static void drawCaptionIcon(ui::Graphics& g,const Skin& skin,const std::string& 
   for(int y=0;y<b.height;++y)for(int x=0;x<b.width;++x)if(b.pixels[y*b.width+x]>>24){x0=std::min(x0,x);y0=std::min(y0,y);x1=std::max(x1,x+1);y1=std::max(y1,y+1);}
   if(x1>x0 && y1>y0)skin.draw(g,name,{slot.x+(slot.w-(x1-x0))/2-x0,slot.y+(slot.h-(y1-y0))/2-y0,b.width,b.height},true,opacity);
 }
+namespace {
+struct RecentCardAction final:ui::Property {
+ int role;std::string identity;
+ RecentCardAction(int value,std::string key):ui::Property("moonsprite.recent-card-action"),role(value),identity(std::move(key)){}
+};
+gfx::Color recentActionInk(const PixelButton& button,const Skin& skin,int role,bool hover){
+ auto color=[&](const char* name,gfx::Color fallback){const auto found=skin.assets.colors.find(name);if(found==skin.assets.colors.end())return fallback;const auto rgba=found->second;return gfx::rgba(rgba&255,(rgba>>8)&255,(rgba>>16)&255,rgba>>24);};
+ if((role==2||role==3)&&(hover||(role==3&&button.isSelected())))return color("dangerHover",gfx::rgba(241,107,104));
+ if(role==0&&button.active)return hover?color("accentHover",gfx::rgba(71,139,255)):skin["accent"];
+ return hover?skin["text"]:color("timelineEdge",skin["border"]);
+}
+void paintRecentAction(PixelButton& button,ui::Graphics& g,const Skin& skin,gfx::Rect rect,int role){
+ if(!button.iconSkin)return;const bool hover=button.isEnabled()&&button.contentPointerInside();const auto target=recentActionInk(button,skin,role,hover);
+ const auto ink=ui_motion::controlColor(button,"recent-action-ink",target,bool(g.display()));
+ const int offset=role==2?ui_motion::iconPressOffset(button,button.isEnabled()&&button.isSelected(),bool(g.display())):0;
+ if(auto surface=dynamic_cast<os::SkiaSurface*>(g.getInternalSurface())){auto& canvas=surface->canvas();const int saved=canvas.getSaveCount();SkPaint tint;tint.setAlphaf(button.isEnabled()?1.f:.42f);tint.setColorFilter(SkColorFilters::Blend(ink,SkBlendMode::kSrcIn));canvas.saveLayer(nullptr,&tint);button.iconSkin->draw(g,button.icon,rect.offset(0,offset),true);canvas.restoreToCount(saved);}
+}
+}
+void bindRecentCardAction(PixelButton& button,int role,const std::string& identity){
+ const auto prior=std::dynamic_pointer_cast<RecentCardAction>(button.getProperty("moonsprite.recent-card-action"));if(prior&&prior->role==role&&prior->identity==identity)return;
+ // Virtual native row slots must not blend a recycled project's prior state.
+ button.removeProperty("moonsprite.ui-motion");button.setProperty(std::make_shared<RecentCardAction>(role,identity));button.setTransparent(true);button.invalidate();
+}
+void verifyRecentCardAction(PixelButton& button,const Skin& skin){
+ auto role=std::dynamic_pointer_cast<RecentCardAction>(button.getProperty("moonsprite.recent-card-action"));if(!role)throw std::runtime_error("Actual recent action is unbound");
+ const auto priorLevel=ui_motion::level;const bool priorActive=button.active;const auto priorRole=role->role;struct Restore{std::function<void()> fn;~Restore(){fn();}}restore{[&]{role->role=priorRole;button.active=priorActive;ui_motion::configure(priorLevel);}};
+ auto require=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};ui_motion::configure(ui_motion::Level::Off);
+ auto surface=os::instance()->makeRgbaSurface(button.bounds().w,button.bounds().h);surface->clear();{ui::Graphics g(nullptr,surface,0,0);ui::PaintEvent event(&button,&g);button.onPaint(event);}int alphaPixels=0;{os::SurfaceLock lock(surface.get());require(gfx::geta(surface->getPixel(0,0))==0,"Recent card action must retain transparent background");for(int y=0;y<surface->height();++y)for(int x=0;x<surface->width();++x)alphaPixels+=gfx::geta(surface->getPixel(x,y))>0;}require(alphaPixels>0,"Recent card action lost original icon");
+ button.active=false;const auto normal=recentActionInk(button,skin,0,false),hover=recentActionInk(button,skin,0,true);button.active=true;require(recentActionInk(button,skin,0,false)==skin["accent"],"Pinned action uses actual accent");require(recentActionInk(button,skin,0,true)!=hover,"Pinned hover uses accent-hover");require(recentActionInk(button,skin,2,true)==recentActionInk(button,skin,3,true),"Delete and discard share original danger hover");
+ ui_motion::configure(ui_motion::Level::Full);const auto now=ui_motion::Clock::now();ui_motion::controlColor(button,"recent-action-check",normal,true,now);ui_motion::controlColor(button,"recent-action-check",hover,true,now);auto state=ui_motion::WidgetState::get(button);require(state->timer.isRunning(),"Recent action ink must transition");ui_motion::configure(ui_motion::Level::Off);require(!state->timer.isRunning(),"Recent action Off leaked Timer");
+}
 void PixelButton::onPaint(ui::PaintEvent& ev) {
+  PreferenceSearchPaint searchPaint(*ev.graphics(),*this,hasMouse(),active);
   auto& g=*ev.graphics();
   PhysicalViewportClip viewportClip(g,paletteViewport?std::optional<gfx::Rect>(paletteViewport().offset(-bounds().origin())):std::nullopt);
   UiPaintScale scale(g,paletteMaterialRect?paletteMaterialRect->origin():gfx::Point());
   auto rc=uiLogical(paletteMaterialRect?gfx::Rect(paletteMaterialRect->size()):clientBounds());
+  tooltips::PaintedText tooltipText(*this,font_,rc);
+  auto clipTooltip=[&](gfx::Rect clip){tooltipText.clipRect(clip);g.clipRect(clip);};
+  auto labelColor=[&](gfx::Color color){return ui_motion::controlColor(*this,"button-label-color",color,bool(g.display()));};
+  if(auto recent=std::dynamic_pointer_cast<RecentCardAction>(getProperty("moonsprite.recent-card-action"))){paintRecentAction(*this,g,skin_,rc,recent->role);return;}
   if(isCheckbox()) {
     // Existing controlled bindings own their checked state through the icon.
     const bool checked=skinStyle=="checkbox"?active:icon!="checkboxUnchecked";
     const bool over=checkboxPointerInside_.value_or(hasMouse());
-    skin_.drawCheckbox(g,rc,checked,over,isSelected() && (!hasCapture() || over),isEnabled());
-    g.saveClip();g.clipRect({rc.x+15,rc.y,std::max(0,rc.w-15),rc.h});
+    const std::string visual=!isEnabled()?"disabled":isSelected()&&(!hasCapture()||over)?"pressed":over?"hover":"normal";
+    ui_motion::stateMaterials(*this,g,"checkbox-container",visual,ui_motion::Channel::Fast,[&](const auto& state){skin_.drawCheckbox(g,rc,checked,state=="hover",state=="pressed",state!="disabled");});
+    tooltipText.saveClip();g.saveClip();clipTooltip({rc.x+15,rc.y,std::max(0,rc.w-15),rc.h});
     const auto ink=font_.inkBounds(caption);
-    font_.draw(g,caption,rc.x+15-ink.x,rc.y+(rc.h-ink.h)/2-ink.y,skin_[isEnabled()?"text":"muted"]);
-    g.restoreClip();return;
+    tooltipText.draw(g,caption,rc.x+15-ink.x,rc.y+(rc.h-ink.h)/2-ink.y,labelColor(skin_[isEnabled()?"text":"muted"]));
+    tooltipText.restoreClip();g.restoreClip();return;
   }
   if(skinStyle=="switch") {
     const int opacity=isEnabled()?255:166;
-    skin_.draw(g,isEnabled() && contentPointerInside_?"switch.container.hover":"switch.container",rc,false,opacity);
+    ui_motion::stateMaterials(*this,g,"switch-container",isEnabled()&&contentPointerInside_?"hover":"normal",ui_motion::Channel::Fast,[&](const auto& visual){skin_.draw(g,visual=="hover"?"switch.container.hover":"switch.container",rc,false,opacity);});
     const auto toggle=uiLogical(switchToggleBounds().offset(-bounds().origin()));
     const bool over=isEnabled() && switchPointerInside_;
-    skin_.draw(g,std::string(active?"switch.on.":"switch.off.")+(over?"hover":"normal"),toggle,false,opacity);
+    if(!ui_motion::drawSwitchMotion(*this,skin_,g,toggle,active,over,opacity))skin_.draw(g,std::string(active?"switch.on.":"switch.off.")+(over?"hover":"normal"),toggle,false,opacity);
     auto text=gfx::Rect(rc.x+4,rc.y+2,std::max(0,toggle.x-uiGap-(rc.x+4)),std::max(0,rc.h-4));
-    g.saveClip();g.clipRect(text);
+    tooltipText.saveClip();g.saveClip();clipTooltip(text);
     if(iconSkin && !icon.empty()){
       const auto part=iconSkin->assets.patches.find(icon);const int iw=part==iconSkin->assets.patches.end()?11:part->second.bitmap->width;
       drawCaptionIcon(g,*iconSkin,icon,{text.x,rc.y,iw,rc.h},opacity);text.x+=iw+uiGap;text.w=std::max(0,text.w-iw-uiGap);
     }
-    g.clipRect(text);const auto ink=font_.inkBounds(caption);
-    font_.draw(g,caption,text.x-ink.x,rc.y+(rc.h-ink.h)/2-ink.y,skin_[isEnabled()?"text":"muted"]);
-    g.restoreClip();return;
+    clipTooltip(text);const auto ink=font_.inkBounds(caption);
+    tooltipText.draw(g,caption,text.x-ink.x,rc.y+(rc.h-ink.h)/2-ink.y,labelColor(skin_[isEnabled()?"text":"muted"]));
+    tooltipText.restoreClip();g.restoreClip();return;
   }
   if(skinStyle=="menu-row") {
-    g.fillRect(skin_["background"],rc);skin_.draw(g,"menu_item",rc);
-    if(isEnabled() && (active || hasMouse() || isSelected())) {
-      if(!skin_.draw(g,"menu_item_hover",rc))g.fillRect(skin_["panel"],rc);
-    }
+    g.fillRect(skin_["background"],rc);ui_motion::stateMaterials(*this,g,"menu-row",isEnabled()&&(active||hasMouse()||isSelected())?"hover":"normal",ui_motion::Channel::Fast,[&](const auto& visual){skin_.draw(g,"menu_item",rc);if(visual=="hover"&&!skin_.draw(g,"menu_item_hover",rc))g.fillRect(skin_["panel"],rc);});
     const auto inset=menuRowInsets();
     const gfx::Rect content(rc.x+inset.left(),rc.y+inset.top(),rc.w-inset.width(),rc.h-inset.height());
     const auto ink=font_.inkBounds(caption);
-    font_.draw(g,caption,content.x-ink.x,content.y+(content.h-ink.h)/2-ink.y,skin_[isEnabled()?"text":"muted"]);
+    tooltipText.draw(g,caption,content.x-ink.x,content.y+(content.h-ink.h)/2-ink.y,labelColor(skin_[isEnabled()?"text":"muted"]));
     return;
   }
-  const int contentOpacity=isEnabled() && !isSelected() && !active && !hasMouse()?128:255;
-  auto contentColor=[&](gfx::Color color){return gfx::rgba(gfx::getr(color),gfx::getg(color),gfx::getb(color),gfx::geta(color)*contentOpacity/255);};
+  const bool live=bool(g.display());
+  const int desiredOpacity=isEnabled()&&!isSelected()&&!active&&!hasMouse()?128:255;
+  const int contentOpacity=ui_motion::controlOpacity(*this,"button-content-opacity",desiredOpacity,live);
+  auto contentColor=[&](gfx::Color color){return ui_motion::controlColor(*this,"button-content-color",gfx::rgba(gfx::getr(color),gfx::getg(color),gfx::getb(color),gfx::geta(color)*desiredOpacity/255),live);};
   if(columnHeaderAction){
     const char* state=!isEnabled()?"disabled":isSelected()&&contentPointerInside_?"pressed":active?"selected":contentPointerInside_?"hover":"normal";
-    if(!skin_.draw(g,std::string("icon_button.")+state,rc))skin_.draw(g,"icon_button.normal",rc);
-    if(iconSkin)iconSkin->draw(g,icon+(isEnabled()?"":"-disabled"),{rc.x+2,rc.y+2,11,11},true,contentOpacity);
+    ui_motion::stateMaterials(*this,g,"group-icon-material",state,ui_motion::Channel::Fast,[&](const auto& visual){if(!skin_.draw(g,std::string("icon_button.")+visual,rc))skin_.draw(g,"icon_button.normal",rc);});
+    if(iconSkin)iconSkin->draw(g,icon+(isEnabled()?"":"-disabled"),{rc.x+2,rc.y+2+ui_motion::iconPressOffset(*this,isEnabled()&&isSelected(),live),11,11},true,contentOpacity);
     return;
   }
   if(iconGroupCount>0 && caption.empty()) {
     // Preserve each button's complete material. Layout overlaps the outermost
     // one-pixel edges so neighbours share exactly one outline.
     const char* state=!isEnabled()?"disabled":isSelected() && contentPointerInside_?"pressed":contentPointerInside_?"hover":"normal";
-    g.saveClip();g.clipRect(rc);g.fillRect(skin_["panel"],rc);
-    if(!skin_.draw(g,std::string("icon_button.")+state,rc))skin_.draw(g,"icon_button.normal",rc);
-    if(iconSkin)iconSkin->draw(g,icon+(isEnabled()?"":"-disabled"),gfx::Rect(rc.x+(rc.w-11)/2,rc.y+(rc.h-11)/2,11,11),true,contentOpacity);
-    g.restoreClip();return;
+    tooltipText.saveClip();g.saveClip();clipTooltip(rc);g.fillRect(skin_["panel"],rc);
+    ui_motion::stateMaterials(*this,g,"group-icon-material",state,ui_motion::Channel::Fast,[&](const auto& visual){if(!skin_.draw(g,std::string("icon_button.")+visual,rc))skin_.draw(g,"icon_button.normal",rc);});
+    const bool large=toolRailIcon&&tool_icon_size::large();const int size=large?16:11;const auto name=icon+(isEnabled()?"":"-disabled");
+    if(iconSkin)iconSkin->draw(g,large?tool_icon_size::effective(name):name,gfx::Rect(rc.x+(rc.w-size)/2,rc.y+(rc.h-size)/2,size,size),true,contentOpacity,large);
+    if(large&&toolRailShortcut){const auto label=toolRailShortcut();if(!label.empty()){const auto ink=font_.inkBounds(label);tooltipText.draw(g,label,rc.x2()-2-ink.w-ink.x,rc.y2()-1-ink.h-ink.y,contentColor(skin_["muted"]));}}
+
+    tooltipText.restoreClip();g.restoreClip();return;
   }
   if(tabAdd || bareTabIcon) {
     g.fillRect(skin_["panel"],rc);
     if(tabAdd)skin_.draw(g,"project_tab.inactive",rc);
-    if(isEnabled() && (hasMouse() || isSelected()))g.fillRect(skin_["border"],gfx::Rect(rc.x+1,rc.y+1,rc.w-2,rc.h-2));
+    const auto tabHover=ui_motion::controlColor(*this,"tab-icon-hover",gfx::rgba(gfx::getr(skin_["border"]),gfx::getg(skin_["border"]),gfx::getb(skin_["border"]),isEnabled()&&(hasMouse()||isSelected())?255:0),live);g.fillRect(tabHover,gfx::Rect(rc.x+1,rc.y+1,rc.w-2,rc.h-2));
     if(iconSkin){const auto name=icon+(isEnabled()?"":"-disabled");const auto it=iconSkin->assets.patches.find(name);
-      if(it!=iconSkin->assets.patches.end()){const auto& bitmap=*it->second.bitmap;iconSkin->draw(g,name,gfx::Rect(rc.x+(rc.w-bitmap.width)/2,rc.y+(rc.h-bitmap.height)/2,bitmap.width,bitmap.height),true,contentOpacity);}}
+      if(it!=iconSkin->assets.patches.end()){const auto& bitmap=*it->second.bitmap;iconSkin->draw(g,name,gfx::Rect(rc.x+(rc.w-bitmap.width)/2,rc.y+(rc.h-bitmap.height)/2,bitmap.width,bitmap.height).offset(0,tabAdd?ui_motion::iconPressOffset(*this,isEnabled()&&isSelected(),live):0),true,contentOpacity);}}
     return;
 }
-  if(labelOnly) {if(!transparentLabel)g.fillRect(skin_["panel"],rc);font_.draw(g,caption,rc.x,rc.y+(rc.h-10)/2,skin_["text"]);return;}
+  if(labelOnly) {if(!transparentLabel)g.fillRect(skin_["panel"],rc);tooltipText.draw(g,caption,rc.x,rc.y+(rc.h-10)/2,skin_["text"]);return;}
   if(bareIconWithCaption && iconSkin) {
     g.fillRect(skin_["panel"],rc);
     drawCaptionIcon(g,*iconSkin,icon+(!isEnabled()?"-disabled":""),{rc.x,rc.y,11,rc.h},contentOpacity);
     const auto ink=font_.inkBounds(caption);
-    font_.draw(g,caption,rc.x+11+uiGap-ink.x,rc.y+(rc.h-ink.h)/2-ink.y,contentColor(skin_[isEnabled()?"text":"muted"]));
+    tooltipText.draw(g,caption,rc.x+11+uiGap-ink.x,rc.y+(rc.h-ink.h)/2-ink.y,contentColor(skin_[isEnabled()?"text":"muted"]));
     return;
   }
   if(colorRole || recentColorSwatch) {
@@ -1390,14 +1456,14 @@ void PixelButton::onPaint(ui::PaintEvent& ev) {
     if(material==skin_.assets.patches.end()) material=skin_.assets.patches.find("role_button.normal");
     gfx::Rect content(rc.x+2,rc.y+2,std::max(0,rc.w-4),std::max(0,rc.h-5));
     if(material!=skin_.assets.patches.end()) {
-      skin_.draw(g,material->first,rc);
+      ui_motion::stateMaterials(*this,g,"role-frame",state,ui_motion::Channel::Fast,[&](const auto& visual){if(!skin_.draw(g,std::string("role_button.")+visual,rc))skin_.draw(g,"role_button.normal",rc);});
       const auto& patch=material->second;
       content=gfx::Rect(rc.x+patch.left,rc.y+patch.top,std::max(0,rc.w-patch.left-patch.right),std::max(0,rc.h-patch.top-patch.bottom));
     }
-    const auto text=displayColorRoleHex(swatch);const auto ink=font_.inkBounds(text);
-    g.saveClip();g.clipRect(content);
-    font_.draw(g,text,content.x+(content.w-ink.w)/2-ink.x,content.y+(content.h-ink.h)/2-ink.y,asColor(colorRoleTextColor(swatch)));
-    g.restoreClip();return;
+    const auto text=displayColorRoleHex(swatch)+(colorRoleLabel.empty()?std::u32string{}:U" "+colorRoleLabel);const auto ink=font_.inkBounds(text);
+    tooltipText.saveClip();g.saveClip();clipTooltip(content);
+    tooltipText.draw(g,text,content.x+(content.w-ink.w)/2-ink.x,content.y+(content.h-ink.h)/2-ink.y,asColor(colorRoleTextColor(swatch)));
+    tooltipText.restoreClip();g.restoreClip();return;
   }
   if(paletteCell) {
     const auto selectionBounds=rc;
@@ -1418,14 +1484,14 @@ void PixelButton::onPaint(ui::PaintEvent& ev) {
       const auto found=skin_.assets.patches.find(slot);if(found==skin_.assets.patches.end()) return;
       const auto& bitmap=*found->second.bitmap;
       const int x=foreground?rc.x+1:rc.x2()-1-bitmap.width,y=foreground?rc.y+1:rc.y2()-1-bitmap.height;
-      g.saveClip();g.clipRect(gfx::Rect(rc.x+1,rc.y+1,rc.w-2,rc.h-2));
-      skin_.draw(g,slot,gfx::Rect(x,y,bitmap.width,bitmap.height),true);g.restoreClip();
+      tooltipText.saveClip();g.saveClip();clipTooltip(gfx::Rect(rc.x+1,rc.y+1,rc.w-2,rc.h-2));
+      skin_.draw(g,slot,gfx::Rect(x,y,bitmap.width,bitmap.height),true);tooltipText.restoreClip();g.restoreClip();
     };
     if(foregroundMarker) marker("foreground",true);
     if(backgroundMarker) marker("background",false);
     // Legacy name overlay is pointer-transparent, centered, single-line and clipped.
     // Native user specification fixes Fusion Pixel10px; no CSS blur text shadow.
-    if(!paletteDisplayName.empty()){auto content=rc;content.shrink(1);if(!content.isEmpty()){const auto ink=font_.inkBounds(paletteDisplayName);const auto color=paletteNameTextColor(swatch);g.saveClip();g.clipRect(content);font_.draw(g,paletteDisplayName,content.x+(content.w-ink.w)/2-ink.x,content.y+(content.h-ink.h)/2-ink.y,gfx::rgba(color&255,(color>>8)&255,(color>>16)&255));g.restoreClip();}}
+    if(!paletteDisplayName.empty()){auto content=rc;content.shrink(1);if(!content.isEmpty()){const auto ink=font_.inkBounds(paletteDisplayName);const auto color=paletteNameTextColor(swatch);tooltipText.saveClip();g.saveClip();clipTooltip(content);tooltipText.draw(g,paletteDisplayName,content.x+(content.w-ink.w)/2-ink.x,content.y+(content.h-ink.h)/2-ink.y,gfx::rgba(color&255,(color>>8)&255,(color>>16)&255));tooltipText.restoreClip();g.restoreClip();}}
     if(active && !paletteSharedSelection) skin_.drawSelection(g,selectionBounds,paletteSelectionHover?paletteSelectionHover():hasMouse());
     return;
   }
@@ -1434,14 +1500,14 @@ void PixelButton::onPaint(ui::PaintEvent& ev) {
     // below the panel frame in paint order, with a two-pixel lower top edge.
     // A label can repaint alone on mouse enter/leave, without repainting the
     // opaque sibling above it. Clip the shared rim in that path as well.
-    g.saveClip();if(!active)g.clipRect(gfx::Rect(rc.x,rc.y,rc.w,rc.h-3));
+    tooltipText.saveClip();g.saveClip();if(!active)clipTooltip(gfx::Rect(rc.x,rc.y,rc.w,rc.h-3));
     g.fillRect(skin_["panel"],rc);
     auto material=rc;if(!active){material.y+=2;material.h-=2;}
     if(!(active?skin_.drawPanelTab(g,rc,firstTab):skin_.draw(g,"panel_tab_inactive",material))) {
       g.drawRect(skin_["border"],rc);
     }
-    font_.draw(g,caption,rc.x+(rc.w-font_.measure(caption))/2,rc.y+4,skin_[isEnabled()?"text":"muted"]);
-    g.restoreClip();
+    tooltipText.draw(g,caption,rc.x+(rc.w-font_.measure(caption))/2,rc.y+4,labelColor(skin_[isEnabled()?"text":"muted"]));
+    tooltipText.restoreClip();g.restoreClip();
     return;
   }
   const bool selected=active || isSelected();
@@ -1459,23 +1525,25 @@ void PixelButton::onPaint(ui::PaintEvent& ev) {
   }
   if(skin_.assets.patches.count(slot) || skin_.assets.patches.count(family+".normal")) {
     g.fillRect(skin_["panel"],rc);
-    if(!skin_.draw(g,slot,rc)) skin_.draw(g,family+".normal",rc);
+    ui_motion::stateMaterials(*this,g,"button-material:"+family,state,ui_motion::Channel::Fast,[&](const auto& visual){if(!skin_.draw(g,family+"."+visual,rc))skin_.draw(g,family+".normal",rc);});
   } else {
-    g.fillRect(skin_[selected?"accent":"button"],rc);
-    g.drawRect(skin_[hasFocus()||hasMouse()?"accent":"border"],rc);
+    g.fillRect(ui_motion::controlColor(*this,"button-fallback-background",skin_[selected?"accent":"button"],live),rc);
+    g.drawRect(ui_motion::controlColor(*this,"button-fallback-border",skin_[hasFocus()||hasMouse()?"accent":"border"],live),rc);
   }
+  const auto actionOffset=ui_motion::actionContentOffset(*this,isEnabled()&&isSelected(),live);
+  const int pressOffset=actionOffset?*actionOffset:!icon.empty()?ui_motion::iconPressOffset(*this,isEnabled()&&isSelected(),live):0;
   if(iconWithCaption && iconSkin) {
-    drawCaptionIcon(g,*iconSkin,icon+(!isEnabled()?"-disabled":""),{rc.x+3+uiGap,rc.y,11,rc.h},contentOpacity);
+    drawCaptionIcon(g,*iconSkin,icon+(!isEnabled()?"-disabled":""),{rc.x+3+uiGap,rc.y+pressOffset,11,rc.h},contentOpacity);
     const auto ink=font_.inkBounds(caption);
-    font_.draw(g,caption,rc.x+3+uiGap+11+uiGap-ink.x,rc.y+(rc.h-ink.h)/2-ink.y,contentColor(skin_[isEnabled()?"text":"muted"]));return;
+    tooltipText.draw(g,caption,rc.x+3+uiGap+11+uiGap-ink.x,rc.y+(rc.h-ink.h)/2-ink.y+actionOffset.value_or(0),contentColor(skin_[isEnabled()?"text":"muted"]));return;
   }
   if(swatch) g.fillRect(gfx::rgba(swatch&255,(swatch>>8)&255,(swatch>>16)&255),gfx::Rect(rc.x+3,rc.y+3,rc.w-6,rc.h-6));
-  else if(icon.empty() || !(iconSkin?*iconSkin:skin_).draw(g,icon+((iconSkin && (!isEnabled() || mutedIcon))?"-disabled":""),iconOnly?iconArea:rc,true,contentOpacity)) {
+  else if(icon.empty() || !(iconSkin?*iconSkin:skin_).draw(g,icon+((iconSkin && (!isEnabled() || mutedIcon))?"-disabled":""),gfx::Rect(iconOnly?iconArea:rc).offset(0,pressOffset),true,contentOpacity)) {
     auto style=skin_.assets.text.find(slot);
     if(style==skin_.assets.text.end()) style=skin_.assets.text.find(family+".normal");
     const int dx=style==skin_.assets.text.end()?0:style->second.x,dy=style==skin_.assets.text.end()?0:style->second.y;
     const auto color=skin_[!isEnabled()?"muted":style==skin_.assets.text.end()?"text":style->second.color.c_str()];
-    font_.draw(g,caption,rc.x+(rc.w-font_.measure(caption))/2+dx,rc.y+(rc.h-10)/2+dy,contentColor(color));
+    tooltipText.draw(g,caption,rc.x+(rc.w-font_.measure(caption))/2+dx,rc.y+(rc.h-10)/2+dy+actionOffset.value_or(0),contentColor(color));
   }
 }
 PixelDropdown::PixelDropdown(const PixelFont& font,const Skin& skin)
@@ -1494,21 +1562,39 @@ void PixelDropdown::setSelectedIndex(int index,bool notify) {
   const auto text=next<0?U"":options_[next];const bool textChanged=caption!=text;caption=text;if(different || textChanged)invalidate();
   if((different || notifyOnReselect) && notify && changed)changed(next);
 }
+namespace {
+class PixelPreviewMenuItem final:public PixelMenuItem {
+ const PixelFont& font_;const Skin& skin_;std::u32string label_;
+ std::shared_ptr<DropdownPixelPreviews> previews_;int index_;
+public:
+ PixelPreviewMenuItem(const PixelFont& font,const Skin& skin,std::u32string label,std::shared_ptr<DropdownPixelPreviews> previews,int index):PixelMenuItem(font,skin,label),font_(font),skin_(skin),label_(std::move(label)),previews_(std::move(previews)),index_(index){}
+ void onSizeHint(ui::SizeHintEvent& event)override{event.setSizeHint((std::max(previews_->width,font_.measure(label_))+16)*uiScale,(previews_->height+18)*uiScale);}
+ void onPaint(ui::PaintEvent& event)override{
+  auto& g=*event.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());g.fillRect(skin_["background"],r);skin_.draw(g,"menu_item",r);if(isHighlighted()&&isEnabled()){if(!skin_.draw(g,"menu_item_hover",r))g.fillRect(skin_["panel"],r);}
+  font_.draw(g,label_,r.x+8,r.y+2,skin_[isEnabled()?"text":"muted"]);
+  const auto& pixels=previews_->rows.at(index_);for(int y=0;y<previews_->height;++y)for(int x=0;x<previews_->width;++x)g.fillRect(pixels[std::size_t(y)*previews_->width+x],{r.x+8+x,r.y+14+y,1,1});
+ }
+};
+}
 void PixelDropdown::showOptions() {
   if(!isEnabled() || open_)return;
   if(prepareOptions)prepareOptions();
   if(options_.empty())return;
   PixelMenu menu(dropdownSkin_);
+  auto previews=std::dynamic_pointer_cast<DropdownPixelPreviews>(getProperty(DropdownPixelPreviews::key));
+  if(previews&&(previews->width<1||previews->height<1||previews->rows.size()!=options_.size()||std::any_of(previews->rows.begin(),previews->rows.end(),[&](const auto& row){return row.size()!=std::size_t(previews->width)*previews->height;})))throw std::runtime_error("Invalid dropdown pixel preview dimensions");
   ui::TooltipManager tips;
   for(int i=0;i<int(options_.size());++i){
     if(auto group=optionGroups.find(i);group!=optionGroups.end()){if(i)menu.addChild(new PixelMenuSeparator(dropdownSkin_));auto heading=new PixelMenuItem(dropdownFont_,dropdownSkin_,group->second);heading->setEnabled(false);menu.addChild(heading);}
-    auto item=new PixelMenuItem(dropdownFont_,dropdownSkin_,options_[i]);
+    if(previews&&std::find(previews->separators.begin(),previews->separators.end(),i)!=previews->separators.end())menu.addChild(new PixelMenuSeparator(dropdownSkin_));
+    auto item=previews?static_cast<PixelMenuItem*>(new PixelPreviewMenuItem(dropdownFont_,dropdownSkin_,options_[i],previews,i)):new PixelMenuItem(dropdownFont_,dropdownSkin_,options_[i]);
     item->menuMarks=menuMarks;if(markSelectedOption)item->checked=[this,i]{return i==selectedIndex_;};if(i<int(optionTooltips.size())&&!optionTooltips[i].empty())tips.addTooltipFor(item,optionTooltips[i]);
     item->setEnabled(!optionEnabled || optionEnabled(i));item->Click.connect([this,i]{setSelectedIndex(i,true);});menu.addChild(item);
   }
   menu.setMinSize(gfx::Size(bounds().w,0));
   open_=true;invalidate();if(popupStateChanged)popupStateChanged(true);
-  try{menu.showPopup({bounds().x,bounds().y2()+2*uiScale},display());}
+  ui::Timer previewReady(30,this);if(previews&&previews->opened){previewReady.Tick.connect([&]{previewReady.stop();previews->opened(menu);});previewReady.start();}
+  try{menu.showPopup({bounds().x,bounds().y2()+2*uiScale},display());previewReady.stop();}
   catch(...){open_=false;invalidate();if(popupStateChanged)popupStateChanged(false);throw;}
   open_=false;if(popupStateChanged)popupStateChanged(false);requestFocus();invalidate();
 }
@@ -1522,14 +1608,79 @@ bool PixelDropdown::onProcessMessage(ui::Message* msg) {
   return PixelButton::onProcessMessage(msg);
 }
 void PixelDropdown::onPaint(ui::PaintEvent& ev) {
+  PreferenceSearchPaint searchPaint(*ev.graphics(),*this);
   auto& g=*ev.graphics();PhysicalViewportClip viewportClip(g,paletteViewport?std::optional<gfx::Rect>(paletteViewport().offset(-bounds().origin())):std::nullopt);UiPaintScale scale(g);const auto r=uiLogical(clientBounds());
+  tooltips::PaintedText tooltipText(*this,dropdownFont_,r);
+  auto clipTooltip=[&](gfx::Rect clip){tooltipText.clipRect(clip);g.clipRect(clip);};
   const int arrowWidth=15;const auto field=r;
-  drawInputFrame(g,dropdownSkin_,uiPhysical(field),isEnabled() && contentPointerInside());
+  ui_motion::stateMaterials(*this,g,"dropdown-frame",isEnabled()&&contentPointerInside()?"hover":"normal",ui_motion::Channel::Fast,[&](const auto& visual){drawInputFrame(g,dropdownSkin_,uiPhysical(field),visual=="hover");});
   // One entry frame owns the whole control; the arrow is only an inset glyph.
   dropdownSkin_.draw(g,"dropdown.arrow",gfx::Rect(r.x2()-3-5,r.y+(r.h-3)/2,5,3),true,isEnabled()?255:115);
   const auto ink=dropdownFont_.inkBounds(caption);
-  g.saveClip();g.clipRect(gfx::Rect(field.x+3,field.y+2,std::max(0,field.w-arrowWidth-3),std::max(0,field.h-4)));
-  dropdownFont_.draw(g,caption,field.x+3-ink.x,field.y+(field.h-ink.h)/2-ink.y,dropdownSkin_[isEnabled()?"text":"muted"]);g.restoreClip();
+  tooltipText.saveClip();g.saveClip();clipTooltip(gfx::Rect(field.x+3,field.y+2,std::max(0,field.w-arrowWidth-3),std::max(0,field.h-4)));
+  tooltipText.draw(g,caption,field.x+3-ink.x,field.y+(field.h-ink.h)/2-ink.y,dropdownSkin_[isEnabled()?"text":"muted"]);tooltipText.restoreClip();g.restoreClip();
+}
+
+namespace {
+class ProgressMotion final:public ui::Property,public std::enable_shared_from_this<ProgressMotion> {
+ ui::Widget& owner_;ui::Timer timer_;std::array<os::SurfaceRef,8> frames_{};ui_motion::Time started_=ui_motion::Clock::now();
+ std::function<bool()> active_;gfx::Rect damage_;bool mounted_=false,enabled_=ui_motion::level!=ui_motion::Level::Off;
+public:
+ static constexpr const char* key="moonsprite.progress-mask-motion";
+ explicit ProgressMotion(ui::Widget& owner):ui::Property(key),owner_(owner),timer_(80,&owner){timer_.Tick.connect([this]{if(!active_||!active_()||!owner_.isVisible()){stop();return;}gfx::Region visible;owner_.getDrawableRegion(visible,ui::Widget::kCutTopWindowsAndUseChildArea);visible&=gfx::Region(damage_);if(visible.isEmpty()){timer_.stop();return;}owner_.invalidateRect(damage_);});}
+ ~ProgressMotion(){timer_.stop();}
+ static auto find(ui::Widget& owner){return std::dynamic_pointer_cast<ProgressMotion>(owner.getProperty(key));}
+ static auto get(ui::Widget& owner){auto state=find(owner);if(!state){state=std::make_shared<ProgressMotion>(owner);owner.setProperty(state);const auto weak=std::weak_ptr<ProgressMotion>(state);ui_motion::WidgetState::get(owner)->policyUpdates[key]=[weak]{if(auto live=weak.lock())live->policy();};}return state;}
+ static int frame(double milliseconds){return int(std::floor(std::max(0.,milliseconds)/80.))%8;}
+ void stop(){mounted_=false;timer_.stop();}
+ void policy(){const bool enabled=ui_motion::level!=ui_motion::Level::Off;if(enabled&&!enabled_)started_=ui_motion::Clock::now();enabled_=enabled;if(!enabled_)timer_.stop();else if(mounted_&&active_&&active_()&&owner_.isVisible())timer_.start();owner_.invalidateRect(damage_);}
+ void sync(gfx::Rect damage,std::function<bool()> active){damage_=damage;active_=std::move(active);if(!active_()){stop();return;}if(!mounted_){mounted_=true;started_=ui_motion::Clock::now();}if(enabled_)timer_.start();else timer_.stop();}
+ bool running()const{return timer_.isRunning();}
+ int current()const{return enabled_?frame(std::chrono::duration<double,std::milli>(ui_motion::Clock::now()-started_).count()):0;}
+ os::SurfaceRef image(int frame){auto& result=frames_.at(frame);if(!result){result=os::instance()->makeRgbaSurface(22,22);result->clear();os::SurfaceLock lock(result.get());for(int y=0;y<22;++y)for(int x=0;x<22;++x)result->putPixel(gfx::rgba(255,255,255,progress_motion::maskAlpha[y*176+frame*22+x]),x,y);}return result;}
+};
+void paintProgressFrame(ui::Graphics& g,const Skin& skin,gfx::Rect rect,const os::SurfaceRef& image){os::Paint paint;paint.blendMode(os::BlendMode::SrcOver);paint.skPaint().setColorFilter(SkColorFilters::Blend(skin["accent"],SkBlendMode::kSrcIn));g.drawSurface(image.get(),{0,0,22,22},rect,os::Sampling(),&paint);}
+}
+void drawProgressGlyph(ui::Widget& owner,ui::Graphics& g,const Skin& skin,gfx::Rect rect,std::function<bool()> active){
+ if(!active()){if(auto state=ProgressMotion::find(owner))state->stop();return;}
+ const auto state=ProgressMotion::get(owner);if(g.display())state->sync(uiPhysical(rect).offset(owner.bounds().origin()),std::move(active));paintProgressFrame(g,skin,rect,state->image(g.display()?state->current():0));
+}
+namespace {
+class FileProgressFeedback final:public ui::Property {
+ ui::Widget& owner_;ui::Timer timer_;std::function<void()> hidden_;bool saving_;bool enabled_=ui_motion::level!=ui_motion::Level::Off;ui_motion::Time began_{},animationBegan_{},completed_{};
+public:
+ enum class Phase{Hidden,Running,Complete};Phase phase=Phase::Hidden;gfx::Rect bounds;
+ static const char* key(bool saving){return saving?"moonsprite.save-feedback":"moonsprite.open-track";}
+ explicit FileProgressFeedback(ui::Widget& owner,bool saving):ui::Property(key(saving)),owner_(owner),timer_(16,&owner),saving_(saving){timer_.Tick.connect([this]{tick();});}
+ static auto find(ui::Widget& owner,bool saving=true){return std::dynamic_pointer_cast<FileProgressFeedback>(owner.getProperty(key(saving)));}
+ static auto get(ui::Widget& owner,bool saving){auto state=find(owner,saving);if(!state){state=std::make_shared<FileProgressFeedback>(owner,saving);owner.setProperty(state);const auto weak=std::weak_ptr<FileProgressFeedback>(state);ui_motion::WidgetState::get(owner)->policyUpdates[key(saving)]=[weak]{if(auto live=weak.lock())live->policy();};}return state;}
+ void policy(){const bool enabled=ui_motion::level!=ui_motion::Level::Off;if(enabled&&!enabled_)animationBegan_=ui_motion::Clock::now();enabled_=enabled;if(phase==Phase::Running){if(enabled_)timer_.start();else timer_.stop();}invalidate();}
+ static double ease(double x){x=std::clamp(x,0.,1.);auto bezier=[](double t,double a,double b){const double u=1-t;return 3*u*u*t*a+3*u*t*t*b+t*t*t;};double lo=0,hi=1;for(int n=0;n<24;++n){const double t=(lo+hi)*.5;if(bezier(t,.12,.18)<x)lo=t;else hi=t;}return bezier((lo+hi)*.5,.72,1);}
+ static double amount(double ms,bool off=false,bool complete=false){if(complete)return 1;if(off)return .08;const double t=std::clamp(ms/900.,0.,1.);return t<.55?.08+.60*ease(t/.55):.68+.24*ease((t-.55)/.45);}
+ void invalidate(){owner_.invalidateRect(uiPhysical(bounds).offset(owner_.bounds().origin()));}
+ void begin(gfx::Rect area,std::function<void()> hidden={},ui_motion::Time now=ui_motion::Clock::now()){bounds=area;hidden_=std::move(hidden);began_=animationBegan_=now;phase=Phase::Running;if(ui_motion::level!=ui_motion::Level::Off)timer_.start();else timer_.stop();invalidate();}
+ void dismiss(){if(phase==Phase::Hidden)return;phase=Phase::Hidden;timer_.stop();invalidate();}
+ void finish(bool success,ui_motion::Time now=ui_motion::Clock::now()){if(phase==Phase::Hidden)return;if(!success){dismiss();return;}phase=Phase::Complete;completed_=now;timer_.start();invalidate();}
+ bool shouldHide(ui_motion::Time now)const{return phase==Phase::Complete&&now-began_>=std::chrono::milliseconds(100)&&now-completed_>=std::chrono::milliseconds(16);}
+ void tick(){const auto now=ui_motion::Clock::now();if(!owner_.isVisible()){dismiss();return;}if(phase==Phase::Hidden){timer_.stop();return;}if(shouldHide(now)){dismiss();if(hidden_)hidden_();return;}invalidate();if(phase==Phase::Running&&(ui_motion::level==ui_motion::Level::Off||now-animationBegan_>=std::chrono::milliseconds(900)))timer_.stop();}
+ double value()const{return amount(std::chrono::duration<double,std::milli>(ui_motion::Clock::now()-animationBegan_).count(),ui_motion::level==ui_motion::Level::Off,phase==Phase::Complete);}
+ bool running()const{return timer_.isRunning();}
+};
+}
+void beginNativeSaveFeedback(ui::Widget& owner,gfx::Rect bounds,std::function<void()> hidden){FileProgressFeedback::get(owner,true)->begin(bounds,std::move(hidden));}
+void finishNativeSaveFeedback(ui::Widget& owner,bool success){if(auto state=FileProgressFeedback::find(owner))state->finish(success);}
+void dismissNativeSaveFeedback(ui::Widget& owner){if(auto state=FileProgressFeedback::find(owner))state->dismiss();}
+bool nativeSaveFeedbackComplete(ui::Widget& owner){auto state=FileProgressFeedback::find(owner);return state&&state->phase==FileProgressFeedback::Phase::Complete;}
+gfx::Rect nativeSaveFeedbackBounds(ui::Widget& owner){auto state=FileProgressFeedback::find(owner);return state?state->bounds:gfx::Rect{};}
+void drawNativeProgressTrack(ui::Widget& owner,ui::Graphics& g,const Skin& skin,gfx::Rect rect,bool saving,bool complete){auto state=FileProgressFeedback::get(owner,saving);if(!saving&&state->phase==FileProgressFeedback::Phase::Hidden&&g.display())state->begin(rect);if(!saving)state->bounds=rect;const double amount=complete?1:!g.display()&&state->phase==FileProgressFeedback::Phase::Hidden?.08:state->value();if(complete){auto icon=ProgressMotion::get(owner);const gfx::Rect iconRect{rect.x,rect.y-28,22,22};if(g.display())icon->sync(uiPhysical(iconRect).offset(owner.bounds().origin()),[&owner]{return nativeSaveFeedbackComplete(owner);});auto color=gfx::rgba(102,187,106);if(auto it=skin.assets.colors.find("success");it!=skin.assets.colors.end()){auto rgba=it->second;color=gfx::rgba(rgba&255,(rgba>>8)&255,(rgba>>16)&255,rgba>>24);}os::Paint paint;paint.blendMode(os::BlendMode::SrcOver);paint.skPaint().setColorFilter(SkColorFilters::Blend(color,SkBlendMode::kSrcIn));g.drawSurface(icon->image(g.display()?icon->current():0).get(),{0,0,22,22},iconRect,os::Sampling(),&paint);}g.fillRect(skin["background"],rect);g.drawRect(skin["border"],rect);auto content=rect;content.shrink(1);if(!content.isEmpty()){content.w=int(std::floor(content.w*amount+.5));auto color=skin["accent"];if(complete){color=gfx::rgba(102,187,106);if(auto it=skin.assets.colors.find("success");it!=skin.assets.colors.end()){const auto rgba=it->second;color=gfx::rgba(rgba&255,(rgba>>8)&255,(rgba>>16)&255,rgba>>24);}}g.fillRect(color,content);}}
+void verifyProgressGlyph(ui::Widget& owner,const Skin& skin){
+ auto require=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};
+ require(std::abs(FileProgressFeedback::amount(0)-.08)<1e-6&&std::abs(FileProgressFeedback::amount(495)-.68)<1e-6&&std::abs(FileProgressFeedback::amount(900)-.92)<1e-6,"Actual shared900ms simulated track keyframes");require(FileProgressFeedback::amount(800,true)==.08&&FileProgressFeedback::amount(0,true,true)==1,"Off retains base track while complete is full");
+ {FileProgressFeedback sample(owner,true);const auto start=ui_motion::Clock::now();sample.begin({}, {},start);sample.finish(true,start+std::chrono::milliseconds(20));require(!sample.shouldHide(start+std::chrono::milliseconds(99))&&sample.shouldHide(start+std::chrono::milliseconds(100)),"Save minimum100ms visibility");sample.begin({}, {},start);sample.finish(true,start+std::chrono::milliseconds(200));require(!sample.shouldHide(start+std::chrono::milliseconds(215))&&sample.shouldHide(start+std::chrono::milliseconds(216)),"Completed save hides on next frame");sample.begin({}, {},start);sample.dismiss();sample.finish(true,start);require(sample.phase==FileProgressFeedback::Phase::Hidden,"Dismissed save must not reappear on completion");sample.begin({}, {},start);sample.finish(false,start);require(sample.phase==FileProgressFeedback::Phase::Hidden&&!sample.running(),"Failed save hides feedback");}
+ auto state=ProgressMotion::get(owner);const auto prior=ui_motion::level;struct Restore{std::shared_ptr<ProgressMotion> state;ui_motion::Level prior;~Restore(){state->stop();ui_motion::configure(prior);}}restore{state,prior};
+ for(int frame=0;frame<8;++frame){require(ProgressMotion::frame(frame*80)==frame&&ProgressMotion::frame(frame*80+79.999)==frame,"Progress mask must retain80ms frame holds");auto image=state->image(frame);os::SurfaceLock lock(image.get());for(int y=0;y<22;++y)for(int x=0;x<22;++x)require(gfx::geta(image->getPixel(x,y))==progress_motion::maskAlpha[y*176+frame*22+x],"Progress mask must preserve original SVG alpha");}
+ require(ProgressMotion::frame(640)==0&&ProgressMotion::frame(1279.999)==7,"Progress mask must loop640ms");
+ ui_motion::configure(ui_motion::Level::Full);state->sync(owner.bounds(),[]{return true;});require(state->running(),"Active progress must animate");ui_motion::configure(ui_motion::Level::Off);require(!state->running()&&state->current()==0,"Off must stop progress Timer and retain first frame");ui_motion::configure(ui_motion::Level::Full);require(state->running(),"Progress must resume afterOff");state->sync(owner.bounds(),[]{return false;});require(!state->running(),"Completed progress must release Timer");
 }
 
 }

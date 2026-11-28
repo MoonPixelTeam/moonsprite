@@ -27,7 +27,9 @@ bool Document::generateCrossfadeTween(const std::string& start,const std::string
  edit.frameHistory.detachedFrames.reserve(options.frameCount);edit.contentHistory.detachedCels.reserve(std::size_t(options.frameCount)*original.layers.size());std::vector<std::string> ids;ids.reserve(options.frameCount);
  for(int step=1;step<=options.frameCount;++step){DocumentFrame f{fresh("frame-native-"),options.duration};ids.push_back(f.id);auto output=prepareCrossfadeTweenFrame(timeline_,width_,height_,source,options,step,&remaining,std::min<std::size_t>(16*1024*1024,remaining/sizeof(Pixel)),&colors,[&](Pixel color){return colors.colorId(color);});for(auto& c:output.cels){c.id=fresh("cel-tween-native-");c.frameId=f.id;c.linkedCelId.reset();c.runtimeSharedCelId.reset();edit.contentHistory.detachedCels.push_back(std::move(c));}for(auto& mask:output.masks){mask.frameId=f.id;mask.mask.id=fresh("mask-tween-native-");generatedMasks.push_back(std::move(mask));}edit.frameHistory.detachedFrames.push_back(std::move(f));}
  TweenRegion canvas{0,0,width_,height_};if(options.autoCropCanvas)canvas=transformTweenCanvasBounds(timeline_,edit.contentHistory.detachedCels,width_,height_,&colors);
- if(canvas.width<1||canvas.height<1||canvas.width>1024||canvas.height>1024)throw std::length_error("Tween canvas exceeds native editable dimensions 1..1024");
+ // Match prepareAnimationTween: only auto-fit applies the tween canvas cap;
+ // ordinary frame insertion leaves the admitted document dimensions intact.
+ if(options.autoCropCanvas&&(canvas.width<1||canvas.height<1||canvas.width>16384||canvas.height>16384||std::uint64_t(canvas.width)*canvas.height>16ull*1024*1024))throw std::length_error("Tween auto-fit canvas exceeds 16384 or 16 Mi pixels");
  const bool resized=canvas.x!=0||canvas.y!=0||canvas.width!=width_||canvas.height!=height_;std::unordered_set<std::string> shiftedOwners;
  if(resized&&!resources){
   edit.snapshotHistory.beforeDimensions={{width_,height_}};edit.snapshotHistory.afterDimensions={{canvas.width,canvas.height}};edit.pixelSelectionHistory.pixelSelectionEdit=true;edit.pixelSelectionHistory.beforePixelsSelection=selection_;

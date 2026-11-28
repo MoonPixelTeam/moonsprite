@@ -4,7 +4,7 @@
 namespace moon::extension {
 // Reconciles discovery snapshots; no directory scan runs on idle UI ticks.
 class JsRuntimeHost final {
- struct Entry{std::string signature;std::unique_ptr<JsSession> session;std::int64_t nextClock=0;bool editorEvents=false;};
+ struct Entry{std::string signature;std::unique_ptr<JsSession> session;std::int64_t nextClock=0;bool editorEvents=false;std::uint64_t catalogRevision=0;};
  Storage storage_;FileDropRouter drops_;RuntimeRegistry registry_;
  std::shared_ptr<SessionHost> host_;std::unique_ptr<DropSession> dropSession_;std::filesystem::path directory_;
  WorkspaceServices workspace_;HostServices services_;JsFormFactory forms_;
@@ -15,13 +15,18 @@ class JsRuntimeHost final {
 public:
  JsRuntimeHost(std::filesystem::path directory,std::filesystem::path storage,WorkspaceServices workspace,HostServices services,std::function<DiagnosticServices(const std::string&)> diagnostics,std::function<void(std::shared_ptr<SessionHost>,const SessionHost::Token&)> bind,std::function<void(const std::string&)> unbind,std::function<void(const std::string&)> report,std::function<bool()> home={},JsFormFactory forms={}):storage_(std::move(storage)),host_(std::make_shared<SessionHost>(storage_,drops_,registry_)),directory_(std::move(directory)),workspace_(std::move(workspace)),services_(std::move(services)),diagnostics_(std::move(diagnostics)),bind_(std::move(bind)),unbind_(std::move(unbind)),report_(std::move(report)),home_(std::move(home)),forms_(std::move(forms)){dropSession_=std::make_unique<DropSession>(drops_,registry_,report_,DropSession::read,[this]{for(const auto& item:entries_)if(item.second.session&&item.second.session->active()&&item.second.session->awaitingFile())return false;return true;});}
  ~JsRuntimeHost(){for(auto& entry:entries_){if(unbind_)unbind_(entry.first);entry.second.session.reset();}}
- void reconcile(const std::string& snapshot){
+ void reconcile(const std::string& snapshot,std::uint64_t catalogRevision=0){
   using namespace winrt::Windows::Data::Json;std::set<std::string> present;
   for(const auto& value:JsonArray::Parse(winrt::to_hstring(snapshot))){const auto item=value.GetObject(),manifest=item.GetNamedObject(L"manifest");if(!item.GetNamedBoolean(L"enabled")||!manifest.HasKey(L"runtime"))continue;const auto id=winrt::to_string(manifest.GetNamedString(L"id"));present.insert(id);
-   const auto entry=winrt::to_string(manifest.GetNamedObject(L"runtime").GetNamedString(L"entry"));const auto path=directory_/ResourceCatalog::packagePath(id)/ResourceCatalog::packagePath(entry);std::error_code error;const auto changed=std::filesystem::last_write_time(path,error);const auto signature=winrt::to_string(manifest.Stringify())+":"+(error?error.message():std::to_string(changed.time_since_epoch().count()));auto& live=entries_[id];if(live.signature==signature)continue;
-   if(unbind_)unbind_(id);live.session.reset();live.signature=signature;
+   const auto entry=winrt::to_string(manifest.GetNamedObject(L"runtime").GetNamedString(L"entry"));const auto path=directory_/ResourceCatalog::packagePath(id)/ResourceCatalog::packagePath(entry);std::error_code error;const auto changed=std::filesystem::last_write_time(path,error);const auto signature=winrt::to_string(manifest.Stringify())+":"+(error?error.message():std::to_string(changed.time_since_epoch().count()));auto& live=entries_[id];if(live.signature==signature&&live.catalogRevision==catalogRevision)continue;
+   // Legacy effects depend on the replaced StoredExtension object, not just
+   // id/version or entry timestamp. Reuse the existing discovery generation.
+   if(unbind_)unbind_(id);live.session.reset();live.signature=signature;live.catalogRevision=catalogRevision;
    try{auto candidate=RuntimeDirectory::inspect(directory_,id);live.editorEvents=std::find(candidate.permissions.begin(),candidate.permissions.end(),"events")!=candidate.permissions.end();auto session=std::make_unique<JsSession>(host_,candidate,locale_,workspace_,services_,diagnostics_?diagnostics_(id):DiagnosticServices{},[report=report_,id](const std::string& message){if(report)report(id+": "+message);},forms_);
-    host_->subscribeEditor(session->token(),editor_);live.nextClock=editorEventTime()+InteractionEvents::clockIntervalMs;if(bind_)bind_(host_,session->token());RuntimeEvent project;project.type="project";const auto active=workspace_.active?workspace_.active():std::optional<ProjectSummary>{};project.homeOpen=home_?home_():!active;project.payload=active?winrt::to_string(projectSnapshot(*active).Stringify()):"null";session->start(RuntimeDirectory::readRuntimeEntry(directory_,id),project);live.session=std::move(session);
+    host_->subscribeEditor(session->token(),editor_);live.nextClock=editorEventTime()+InteractionEvents::clockIntervalMs;if(bind_)bind_(host_,session->token());RuntimeEvent project;project.type="project";const auto active=workspace_.active?workspace_.active():std::optional<ProjectSummary>{};project.homeOpen=home_?home_():!active;project.payload=active?javascriptJsonUtf8(projectSnapshot(*active).Stringify().c_str()):"null";
+    // The legacy project effect runs before iframe load and drops its initial
+    // event. Seed that baseline before loaded() emits the one visible snapshot.
+    host_->projectChanged(session->token(),active,project.homeOpen);session->start(RuntimeDirectory::readRuntimeEntry(directory_,id),project);live.session=std::move(session);
    }catch(const std::exception& failure){if(unbind_)unbind_(id);if(report_)report_(id+": "+failure.what());}catch(const winrt::hresult_error& failure){if(unbind_)unbind_(id);if(report_)report_(id+": "+winrt::to_string(failure.message()));}
   }
   for(auto it=entries_.begin();it!=entries_.end();)if(!present.count(it->first)){if(unbind_)unbind_(it->first);it=entries_.erase(it);}else ++it;

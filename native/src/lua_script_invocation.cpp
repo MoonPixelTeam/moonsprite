@@ -3,6 +3,7 @@
 #endif
 #include <windows.h>
 #include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include "lua_script_invocation.h"
 #include "raster_geometry.h"
 #include <algorithm>
@@ -14,7 +15,7 @@ bool SurfaceSnapshot::matches(const timeline::Surface& s)const{
 }
 void Target::capturePreview(const Document& d){previewGuard=true;expectedFloating=d.floating();overlayRevision=d.floatingOverlayRevision();contentMutationRevision=d.contentMutationRevision();expectedSelection=d.selection();}
 bool Target::matches(const Document& d,bool requireExpected,bool rasterOnly)const{
- if(identity!=d.identity()||documentId!=d.projectId()||layerId!=d.layer().id||frameId!=d.frame().id||!d.activeMaskId().empty()||(rasterOnly&&!d.layer().kind.empty())||d.layerEffectivelyLocked(d.layer()))return false;
+ if(identity!=d.identity()||documentId!=d.projectId()||layerId!=d.layer().id||frameId!=d.frame().id||!d.activeMaskId().empty()||(rasterOnly&&(!d.layer().kind.empty()||d.layerEffectivelyLocked(d.layer()))))return false;
  if(!requireExpected)return true;
  if(revision!=d.revision())return false;
  if(previewGuard&&(d.contentMutationRevision()!=contentMutationRevision||d.floating()!=expectedFloating||d.floatingOverlayRevision()!=overlayRevision||!selectionEqual(d.selection(),expectedSelection)))return false;
@@ -45,7 +46,8 @@ InvocationCapture::InvocationCapture(const Document& d,std::string mse,std::opti
  auto& out=invocation_;out.target={d.identity(),d.revision(),d.projectId(),d.layer().id,d.frame().id,{}};
  out.target.capturePreview(d);
  out.colorMode=d.colorMode();out.documentName=d.name();out.layerName=d.layer().name;out.filePath=path.value_or(d.sourceFilePath());out.width=d.width();out.height=d.height();
- out.opacity=int(std::clamp(std::floor(d.layer().opacity*255+.5),0.,255.));out.visible=d.layer().visible;out.locked=d.layer().locked;out.groupId=d.layer().groupId;
+ out.explicitFilePath=path.has_value();
+ out.opacity=int(std::clamp(std::floor(d.layer().opacity*255+.5),0.,255.));out.visible=d.layer().visible;out.locked=d.layer().locked;out.autoLinkAnimationCels=d.layer().autoLinkAnimationCels;out.groupId=d.layer().groupId;
  out.stackIndex=state.layers.size()-std::size_t(std::find_if(state.layers.begin(),state.layers.end(),[&](const auto& l){return l.id==d.layer().id;})-state.layers.begin());
  out.foreground=d.palette().primary;out.background=d.palette().secondary;out.selection=d.selection();out.mseSnapshotJson=std::move(mse);
  for(std::size_t i=0;i<state.frames.size();++i){const auto& f=state.frames[i];if(f.id==d.frame().id)out.frameNumber=i+1;
@@ -87,14 +89,26 @@ void surface(std::string& out,const SurfaceSnapshot& s){out+=std::string("{\"for
 }
 std::string Invocation::contextJson()const{
  // Validate the caller's real workspace JSON before crossing into LuaSession.
- winrt::Windows::Data::Json::JsonValue::Parse(winrt::to_hstring(mseSnapshotJson));
+ using namespace winrt::Windows::Data::Json;
+ auto snapshot=JsonValue::Parse(winrt::to_hstring(mseSnapshotJson));
+ auto effectivePath=filePath;std::optional<std::string> normalizedSnapshot;
+ // Resolve workspace identity while reusing the worker's existing parse.
+ // Never parse/copy the resource snapshot again on the UI capture thread.
+ if(snapshot.ValueType()==JsonValueType::Object){
+  auto object=snapshot.GetObject();
+  if(object.HasKey(L"document")&&object.GetNamedValue(L"document").ValueType()==JsonValueType::Object){
+   auto document=object.GetNamedObject(L"document");
+   if(!explicitFilePath&&document.HasKey(L"filePath")&&document.GetNamedValue(L"filePath").ValueType()==JsonValueType::String)effectivePath=std::filesystem::path(document.GetNamedString(L"filePath").c_str());
+   if(explicitFilePath){document.Insert(L"filePath",JsonValue::CreateStringValue(filePath.wstring()));normalizedSnapshot=winrt::to_string(snapshot.Stringify());}
+  }
+ }
  std::string out="{";auto field=[&](const char* key,const std::string& value){if(out.size()>1)out+=',';out+='"';out+=key;out+="\":";out+=value;};
  auto text=[&](const char* key,const std::string& value){field(key,quote(value));};auto number=[&](const char* key,auto value){field(key,std::to_string(value));};
- text("documentId",target.documentId);text("documentName",utf8(documentName));number("documentWidth",width);number("documentHeight",height);text("documentFilePath",winrt::to_string(filePath.wstring()));text("colorMode",std::string(color_mode::name(colorMode)));
+ text("documentId",target.documentId);text("documentName",utf8(documentName));number("documentWidth",width);number("documentHeight",height);text("documentFilePath",winrt::to_string(effectivePath.wstring()));text("colorMode",std::string(color_mode::name(colorMode)));
  text("layerId",target.layerId);text("layerName",utf8(layerName));number("layerWidth",target.expected.width);number("layerHeight",target.expected.height);number("layerOffsetX",target.expected.x);number("layerOffsetY",target.expected.y);number("layerOpacity",opacity);
- field("layerVisible",visible?"true":"false");field("layerLocked",locked?"true":"false");text("layerFormat",target.expected.format==timeline::RasterFormat::Indexed?"indexed":"rgba");field("layerGroupId",groupId?quote(*groupId):"null");number("layerStackIndex",stackIndex);number("frameNumber",frameNumber);
+ field("layerVisible",visible?"true":"false");field("layerLocked",locked?"true":"false");field("layerAutoLink",autoLinkAnimationCels?"true":"false");text("layerFormat",target.expected.format==timeline::RasterFormat::Indexed?"indexed":"rgba");field("layerGroupId",groupId?quote(*groupId):"null");number("layerStackIndex",stackIndex);number("frameNumber",frameNumber);
  field("pixels","");array(out,*target.expected.pixels);field("activeLayerCels","");out+='[';bool comma=false;for(const auto& c:cels){if(comma)out+=',';comma=true;out+="{\"id\":"+quote(c.id)+",\"frameId\":"+quote(c.frameId)+",\"frameNumber\":"+std::to_string(c.frameNumber)+",\"surface\":";surface(out,c.surface);out+='}';}out+=']';
  field("selection","");if(selection){const auto& s=*selection;out+="{\"x\":"+std::to_string(s.x)+",\"y\":"+std::to_string(s.y)+",\"width\":"+std::to_string(s.width)+",\"height\":"+std::to_string(s.height)+",\"mask\":";if(s.mask.empty())out+="null";else array(out,s.mask);out+='}';}else out+="null";
- number("transparentColor",0);number("foreground",foreground);number("background",background);field("mseSnapshot",mseSnapshotJson);out+='}';return out;
+ number("transparentColor",0);number("foreground",foreground);number("background",background);field("mseSnapshot",normalizedSnapshot?*normalizedSnapshot:mseSnapshotJson);out+='}';return out;
 }
 }

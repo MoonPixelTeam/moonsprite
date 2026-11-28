@@ -11,6 +11,8 @@ struct LayerStructureUi {
 };
 LayerStructureUi captureLayerStructureUi(const Document&);
 void restoreLayerStructureUi(Document&,const LayerStructureUi&);
+bool planLayerStack(const Document&,timeline::Timeline&,const std::string&,std::size_t);
+bool planLayerParent(const Document&,timeline::Timeline&,const std::string&,const std::optional<std::string>&);
 bool planLayerStructure(const Document&,timeline::Timeline&,std::unordered_map<std::string,std::array<int,4>>&,LayerStructureUi&,const std::string& operation,const std::string& id,const std::optional<std::u32string>& name,const std::optional<double>& opacity);
 struct RasterBatch {
  struct Change {std::size_t index=0;Pixel before=0,after=0;};
@@ -37,7 +39,7 @@ struct RasterBatch {
 };
 struct CreatedLayer {
  std::string id;std::u32string name;
- int opacity=255;bool visible=true,locked=false;
+ int opacity=255;bool visible=true,locked=false,autoLinkAnimationCels=false;
  double frameNumber=1;
  std::optional<std::size_t> stackIndex;
  std::optional<std::string> parentGroupId;
@@ -48,8 +50,7 @@ struct CreatedDocument {
  std::string colorMode;
  std::vector<CreatedLayer> layers;
 };
-// Builds a detached, dirty RGBA/grayscale document with no initial history.
-// Indexed creation remains gated with indexed production editing.
+// Builds a detached, dirty document with its actual raster format and no initial history.
 Document buildCreatedDocument(const CreatedDocument&);
 // Validates every batch and created structure before the caller may apply any
 // result. Returns the final raster baseline; does not execute MSE operations.

@@ -1,5 +1,6 @@
 #include "timelapse_session.h"
 #include "editor_recovery.h"
+#include "editor_recovery_discard.h"
 #include "project_encode.h"
 #include "recovery_store.h"
 #include <windows.h>
@@ -7,7 +8,36 @@
 #include <locale>
 #include <memory>
 namespace moon::editor {
-RecoverySession::Result RecoverySession::scheduleSavedCleanup(const std::filesystem::path& directory,std::uint64_t documentIdentity,const CleanupExecutor& executor){
+RecoverySession::Result dispatchRecoveryDiscard(const std::vector<RecoverySession*>& sessions,const std::filesystem::path& directory,const std::string& id,std::future<void>& worker,const RecoverySession::Executor& executor){
+ struct Previous {RecoverySession* owner;std::future<void> future;};
+ std::shared_ptr<std::vector<Previous>> previous;
+ auto restore=[&]{if(previous)for(auto& item:*previous)if(item.future.valid())item.owner->worker=std::move(item.future);};
+ try{
+  if(worker.valid())throw std::logic_error("Recovery discard already running");
+  if(!project::isSafeRecoveryId(id))throw std::invalid_argument("Invalid recovery ID");
+  previous=std::make_shared<std::vector<Previous>>();previous->reserve(sessions.size());
+  // Reserve before moving any future: rejection must not destroy the last
+  // owner of an async writer on the UI thread. Duplicate session pointers
+  // cannot contribute a future twice because the first move invalidates it.
+  for(auto* session:sessions){
+   if(!session||(session->originId!=id&&session->ownedId!=id))continue;
+   session->suppressed=true;session->discardedRevision.reset();session->snapshot.reset();
+   if(session->ticket)session->queue.complete(*session->ticket,false);session->ticket.reset();
+   if(session->worker.valid())previous->push_back({session,std::move(session->worker)});
+  }
+  auto operation=[previous,directory,id]{
+   // RecoveryService.enqueue uses then(task,task): a preceding failed save
+   // must not prevent an explicit discard. Session pointers are not used here.
+   for(auto& item:*previous)try{item.future.get();}catch(...){}
+   project::removeOwnedRecovery(directory,id);
+  };
+  auto next=executor?executor(std::move(operation)):std::async(std::launch::async,std::move(operation));
+  if(!next.valid())throw std::logic_error("Recovery discard executor returned no task");
+  worker=std::move(next);return {};
+ }catch(const std::exception& error){restore();return {error.what(),false};}
+ catch(...){restore();return {"Cannot start recovery discard",false};}
+}
+RecoverySession::Result RecoverySession::scheduleSavedCleanup(const std::filesystem::path& directory,std::uint64_t documentIdentity,const Executor& executor){
  if(ownedIdentity!=documentIdentity||ownedId.empty())return {};
  std::shared_ptr<std::future<void>> previous;
  try{
@@ -36,8 +66,15 @@ RecoverySession::Result RecoverySession::scheduleSavedCleanup(const std::filesys
  return {};
 }
 
-RecoverySession::Result RecoverySession::tick(Document& document,const recovery::Preferences& preferences,const std::filesystem::path& directory,bool force){
+RecoverySession::Result RecoverySession::tick(Document& document,const recovery::Preferences& preferences,const std::filesystem::path& directory,bool force,const Executor& executor){
   Result result;
+  // Legacy touch/touchMetadata re-enables recovery after an explicit edit.
+  // Only app-exit discard carries this baseline; explicit library deletion
+  // retains its existing suppression policy.
+  if(suppressed&&discardedRevision&&document.dirty()&&
+     (discardedRevision->first!=document.identity()||discardedRevision->second!=document.revision())){
+    suppressed=false;discardedRevision.reset();
+  }
   if(auto recording=document.recordingSession()){recording->poll(document);if(recording->pendingCount()){result.error=recording->error;return result;}}
     if(worker.valid()) {
 
@@ -75,6 +112,7 @@ RecoverySession::Result RecoverySession::tick(Document& document,const recovery:
 
     }
 
+    try {
     if(!ticket) {
 
       ticket=queue.next();if(!ticket)return result;
@@ -97,7 +135,7 @@ RecoverySession::Result RecoverySession::tick(Document& document,const recovery:
 
     const auto id=ownedId;const auto outputDirectory=directory;
 
-    worker=std::async(std::launch::async,[snapshot=std::move(captured),id,outputDirectory]() mutable {
+    auto operation=[snapshot=std::move(captured),id,outputDirectory]() mutable {
 
       auto copy=snapshot.finish();const auto encoded=project::encodeRecoveryProject(copy);
 
@@ -105,7 +143,19 @@ RecoverySession::Result RecoverySession::tick(Document& document,const recovery:
 
       project::writeRecoveryFiles(outputDirectory,{id,std::wstring_convert<std::codecvt_utf8<char32_t>,char32_t>{}.to_bytes(copy.name()),std::to_string(stamp)},*encoded.bytes);
 
-    });
+    };
+    auto next=executor?executor(std::move(operation)):std::async(std::launch::async,std::move(operation));
+    if(!next.valid())throw std::logic_error("Recovery executor returned no task");
+    worker=std::move(next);
+    }catch(const std::exception& error){
+      // Capture or thread dispatch can fail before a future exists. Release
+      // the ticket just like an encode/write rejection; never leave a ticket
+      // pointing at a reset snapshot, or mark its revision as saved.
+      if(ticket)queue.complete(*ticket,false);
+      ticket.reset();snapshot.reset();
+      if(!result.error.empty())result.error+="; ";
+      result.error+=error.what();
+    }
 
   return result;
 }

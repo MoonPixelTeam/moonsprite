@@ -1,6 +1,6 @@
 #include "document.h"
 #include "brush_dynamics.h"
-#include "selection_tools.h"
+#include "basic_brush_stamp.h"
 #include "raster_pixel_edit.h"
 namespace moon {
 void Document::paintAlignedStrokePath(const std::vector<BrushPathPoint>& path,bool reset){
@@ -29,7 +29,7 @@ void Document::paintAlignedStrokePath(const std::vector<BrushPathPoint>& path,bo
    int since=0,previousSize=-1;hasPreviousStamp_=false;
    for(std::size_t i=0;i<points.size();++i){const double t=points.size()<=1?1:double(i)/(points.size()-1);
     BrushPathPoint p{points[i].x,points[i].y,dynamics::rounded(from.size+(to.size-from.size)*t),dynamics::rounded(from.opacity+(to.opacity-from.opacity)*t),dynamics::interpolateAngle(from.angle,to.angle,t),from.gradient&&to.gradient?std::optional<double>{*from.gradient+(*to.gradient-*from.gradient)*t}:to.gradient};
-    int reach=p.size;if(dynamicStroke_){if(dynamicImage_){const auto stamp=prepareImageBrushStamp(*dynamicImage_,p.size,p.angle);reach=std::max(stamp.width,stamp.height);}else{auto brush=base;brush.size=p.size;const auto footprint=selectionBrushFootprint(brush,dynamics::rounded(p.angle));reach=std::max(footprint.width,footprint.height);}}else if(imageStamp_)reach=std::max(imageStamp_->width,imageStamp_->height);
+    int reach=p.size;if(dynamicStroke_){if(dynamicImage_){const auto stamp=prepareImageBrushStamp(*dynamicImage_,p.size,p.angle);reach=std::max(stamp.width,stamp.height);}else{auto brush=base;brush.size=p.size;const auto footprint=selectionBrushFootprint(brush,p.angle);reach=std::max(footprint.width,footprint.height);}}else if(imageStamp_)reach=std::max(imageStamp_->width,imageStamp_->height);else reach=basicBrushExtent(base,strokeImageAngle_);
     const int spacing=base.shape==BrushShape::Line?1:std::max(1,reach/16);if(i)++since;
     if(!i||i+1==points.size()||p.size!=previousSize||since>=spacing){paint(p);since=0;previousSize=p.size;}
    }
@@ -41,7 +41,7 @@ void Document::configureStrokeDynamics(BrushOptions base,const PatternBrush* ima
 void Document::dynamicStamp(BrushPathPoint sample){
  if(strokeRepeat_!=repeat::Mode::Off){const auto local=repeat::wrap({double(sample.x),double(sample.y)},width_,height_,strokeRepeat_);sample.x=int(local.x);sample.y=int(local.y);}
 
- BrushOptions b=dynamicBase_;b.size=std::clamp(sample.size,1,64);b.opacity=std::clamp(sample.opacity,0,100);const auto footprint=selectionBrushFootprint(b,dynamics::rounded(sample.angle));
+ BrushOptions b=dynamicBase_;b.size=std::clamp(sample.size,1,64);b.opacity=std::clamp(sample.opacity,0,100);const auto footprint=selectionBrushFootprint(b,sample.angle);
  const auto fallback=dynamicImage_&&!imagePattern_?std::optional<ImageBrushStamp>{prepareImageBrushStamp(*dynamicImage_,b.size,sample.angle)}:std::nullopt;const ImageBrushStamp* image=imagePattern_?&imagePattern_->at(sample.x,sample.y,b.size,sample.angle):fallback?&*fallback:nullptr;
  GradientSpec gradient;gradient.first=dynamicGradientStart_;gradient.last=dynamicGradientEnd_;gradient.dither=dynamicDither_;GradientSampler sampler(gradient);
  auto paint=[&](int x,int y,int coverage,std::optional<Pixel> imageColor){if(x<0||y<0||x>=width_||y>=height_||(selection_&&!selectionContains(selection_,x,y)))return;
@@ -68,7 +68,7 @@ void Document::updateDynamicStroke(Point point,BrushPathPoint sample,bool initia
  try{
  if(initial){dynamicLast_=sample;perfectPath_.clear();if(dynamicBase_.perfectPixels){perfectPath_.push_back(sample);perfectPendingStart_=pending_.size();capturingPerfectTail_=true;}dynamicStamp(sample);}
  else if(dynamicBase_.perfectPixels){rollbackPerfectTail();if(perfectPath_.empty())perfectPath_.push_back(dynamicLast_);if(point.x==dynamicLast_.x&&point.y==dynamicLast_.y){sample.opacity=std::max(sample.opacity,perfectPath_.back().opacity);perfectPath_.back()=sample;}else appendPerfectPixelSegment(perfectPath_,sample);const auto end=perfectPath_.size()>2?perfectPath_.size()-2:0;for(auto i=perfectStable_;i<end;++i)dynamicStamp(perfectPath_[i]);perfectStable_=end;perfectPendingStart_=pending_.size();capturingPerfectTail_=true;for(auto i=end;i<perfectPath_.size();++i)dynamicStamp(perfectPath_[i]);}
- else {const auto from=dynamicLast_;const bool bridge=dynamicBase_.shape==BrushShape::Line&&std::max(from.size,sample.size)>1&&(std::abs(std::fmod(from.angle,180))>=.0001||std::abs(std::fmod(sample.angle,180))>=.0001);const auto points=selectionContinuousLine({from.x,from.y},{point.x,point.y},bridge);int since=0,previousSize=-1;for(std::size_t i=0;i<points.size();++i){const double t=points.size()<=1?1:double(i)/(points.size()-1);BrushPathPoint value{points[i].x,points[i].y,dynamics::rounded(from.size+(sample.size-from.size)*t),dynamics::rounded(from.opacity+(sample.opacity-from.opacity)*t),dynamics::interpolateAngle(from.angle,sample.angle,t),from.gradient&&sample.gradient?std::optional<double>{*from.gradient+(*sample.gradient-*from.gradient)*t}:sample.gradient};const int spacing=dynamicBase_.shape==BrushShape::Line?1:std::max(1,value.size/16);if(i)++since;if(!i||i+1==points.size()||value.size!=previousSize||since>=spacing){dynamicStamp(value);since=0;previousSize=value.size;}}}
+ else {const auto from=dynamicLast_;const bool bridge=dynamicBase_.shape==BrushShape::Line&&std::max(from.size,sample.size)>1&&(std::abs(std::fmod(from.angle,180))>=.0001||std::abs(std::fmod(sample.angle,180))>=.0001);const auto points=bridge?selectionContinuousLine({from.x,from.y},{point.x,point.y},true):selectionLine({from.x,from.y},{point.x,point.y});int since=0,previousSize=-1;for(std::size_t i=0;i<points.size();++i){const double t=points.size()<=1?1:double(i)/(points.size()-1);BrushPathPoint value{points[i].x,points[i].y,dynamics::rounded(from.size+(sample.size-from.size)*t),dynamics::rounded(from.opacity+(sample.opacity-from.opacity)*t),dynamics::interpolateAngle(from.angle,sample.angle,t),from.gradient&&sample.gradient?std::optional<double>{*from.gradient+(*sample.gradient-*from.gradient)*t}:sample.gradient};int extent=basicBrushExtent(BrushOptions{value.size,100,dynamicBase_.shape},value.angle);if(dynamicImage_){const auto stamp=prepareImageBrushStamp(*dynamicImage_,value.size,value.angle);extent=std::max(stamp.width,stamp.height);}const int spacing=dynamicBase_.shape==BrushShape::Line?1:std::max(1,extent/16);if(i)++since;if(!i||i+1==points.size()||value.size!=previousSize||since>=spacing){dynamicStamp(value);since=0;previousSize=value.size;}}}
  dynamicLast_=sample;last_=point;publishChange();
  }catch(...){cancelStroke();throw;}
 }

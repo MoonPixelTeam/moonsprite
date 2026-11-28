@@ -17,8 +17,8 @@ class SessionHost {
   std::shared_ptr<InteractionEvents> interactions;
   std::shared_ptr<ProjectEventSubscription> projectSubscription;
   std::vector<NetworkTask> network;
-  EventLifecycle events;RequestHost requests;RuntimeRegistry::Stop unregister;
-  Session(std::string identity,std::uint64_t value,RuntimeExtension extension,const std::vector<std::string>& permissions,std::string language,Storage& storage,FileDropRouter& drops,RuntimeRegistry& registry,std::function<void(const RuntimeEvent&)> deliver,CommandHandlers handlers,std::vector<RuntimeCommand> commands):id(std::move(identity)),locale(std::move(language)),generation(value),editorEventsAllowed(std::find(permissions.begin(),permissions.end(),"events")!=permissions.end()),events(permissions,locale,std::move(deliver)),requests(std::move(extension),permissions,storage,drops,registry,std::move(handlers),std::move(commands)){}
+  DiagnosticServices diagnostics;EventLifecycle events;RequestHost requests;RuntimeRegistry::Stop unregister;
+  Session(std::string identity,std::uint64_t value,RuntimeExtension extension,const std::vector<std::string>& permissions,std::string language,Storage& storage,FileDropRouter& drops,RuntimeRegistry& registry,std::function<void(const RuntimeEvent&)> deliver,CommandHandlers handlers,std::vector<RuntimeCommand> commands):id(std::move(identity)),locale(std::move(language)),generation(value),editorEventsAllowed(std::find(permissions.begin(),permissions.end(),"events")!=permissions.end()),events(permissions,locale,std::move(deliver),[this]{if(diagnostics.console)diagnostics.console("error",winrt::to_hstring("[Extension "+id+"] runtime event queue is full"));}),requests(std::move(extension),permissions,storage,drops,registry,std::move(handlers),std::move(commands)){}
   void stop(){
    if(!active)return;active=false;
    std::exception_ptr failure;auto cleanup=[&](auto&& action){try{action();}catch(...){if(!failure)failure=std::current_exception();}};
@@ -86,7 +86,7 @@ public:
  std::function<void()> bindCommandHandlers(const Token& token,CommandHandlers handlers){if(auto s=find(token.extensionId,token.generation))return s->requests.bindCommandHandlers(std::move(handlers));return []{};}
  void setWorkspaceServices(const Token& token,WorkspaceServices services){if(auto s=find(token.extensionId,token.generation))s->requests.setWorkspaceServices(std::move(services));}
  void setWindowRouter(const Token& token,std::shared_ptr<WindowRouter> router){if(auto s=find(token.extensionId,token.generation))s->requests.setWindowRouter(std::move(router));}
- void setDiagnosticServices(const Token& token,DiagnosticServices services){if(auto s=find(token.extensionId,token.generation))s->requests.setDiagnosticServices(std::move(services));}
+ void setDiagnosticServices(const Token& token,DiagnosticServices services){if(auto s=find(token.extensionId,token.generation)){s->diagnostics=services;s->requests.setDiagnosticServices(std::move(services));}}
  void setServices(const Token& token,HostServices services){if(auto s=find(token.extensionId,token.generation))s->requests.setServices(std::move(services));}
  void setResourceReader(const Token& token,std::function<FileDropRouter::Bytes(const std::string&)> reader,std::vector<std::string> resources){if(auto s=find(token.extensionId,token.generation))s->requests.setResourceReader(std::move(reader),std::move(resources));}
  void close(const std::string& id){if(auto it=opening_.find(id);it!=opening_.end())*it->second=false;stopSession(id);}

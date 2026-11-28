@@ -33,8 +33,9 @@ struct Invocation {
  Target target;
  std::u32string documentName,layerName;
  std::filesystem::path filePath;
+ bool explicitFilePath=false;
  int width=0,height=0,opacity=255;
- bool visible=true,locked=false;
+ bool visible=true,locked=false,autoLinkAnimationCels=false;
  std::optional<std::string> groupId;
  std::size_t stackIndex=1,frameNumber=1;
  Pixel foreground=0,background=0;

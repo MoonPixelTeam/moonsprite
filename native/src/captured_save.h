@@ -14,6 +14,7 @@ struct CapturedSaveRequest {
  bool portableTimelapse=false;
  int scale=100;
  project::BackupPolicy backup{false,10,30,{}};
+ bool pngRgba=false;
 };
 struct CapturedSaveOperations {
  project::EncodedProject native(Document& document,const CapturedSaveRequest& request){
@@ -21,7 +22,7 @@ struct CapturedSaveOperations {
   return {document.sourceArchive(),document.projectId()};
  }
  std::vector<std::uint8_t> image(const Document& document,const CapturedSaveRequest& request){
-  return encodeSaveImage(document,request.format,request.scale);
+  return encodeSaveImage(document,request.format,request.scale,request.pngRgba);
  }
  void write(const CapturedSaveRequest& request,const std::vector<std::uint8_t>& bytes){
   writeExportBytesAtomic(request.path,bytes);
@@ -34,7 +35,7 @@ template<class Operations=CapturedSaveOperations>
 project::EncodedProject runCapturedSave(DocumentSnapshot snapshot,const CapturedSaveRequest& request,
                                        const timelapse::Reader& reader={},Operations operations={}){
  auto copy=snapshot.finish();
- if(request.portableTimelapse){
+ if(request.portableTimelapse&&request.format==SaveImageFormat::Native){
   auto settings=copy.timelapseSettings();
   for(auto& frame:settings.snapshots){
    if(reader){frame.data=reader(frame);frame.historyDataBacking.reset();}

@@ -1,5 +1,7 @@
+#include "basic_brush_stamp.h"
 #include "free_tile_selection_target.h"
 #include "document.h"
+#include "layer_metadata.h"
 #include "raster_geometry.h"
 #include "layer_compositor.h"
 #include <algorithm>
@@ -220,9 +222,9 @@ bool Document::createTilemapLayer(int tw,int th,std::u32string name,const std::s
  TilemapSelection selected;selected.mode=tiles::Mode::Hybrid;selected.tilesetId=set.id;selected.primary=selected.secondary=set.tileIds.front();return commitTilemapState(std::move(next),selected,U"新建瓦片图层",id);
 }
 bool Document::convertLayerToTilemap(int tw,int th,std::u32string name){
- if(!layer().kind.empty()||layerEffectivelyLocked(layer()))return false;commitFloatingPaste();cancelStroke();cancelLayerOpacity();auto next=timeline_.state();auto set=tiles::blankTileset(uniqueTileId("tileset"),name,tw,th,uniqueTileId("tile"));
+ if(!layer().kind.empty()||layerEffectivelyLocked(layer()))return false;name=trimLayerDescription(name);if(name.empty())name=layer().name;commitFloatingPaste();cancelStroke();cancelLayerOpacity();auto next=timeline_.state();auto set=tiles::blankTileset(uniqueTileId("tileset"),name,tw,th,uniqueTileId("tile"));
  for(auto& c:next.cels)if(c.layerId==activeLayerId_){const auto resolved=timeline_.resolveSurface(c.id);if(!resolved.surface)throw std::logic_error("Missing raster owner");const auto& r=*resolved.surface;c.tilemap=tiles::sliceRaster(width_,height_,set,[&](int x,int y){return raster::readWorld(r,x,y);},[&]{return uniqueTileId("tile");});c.text.reset();c.linkedCelId.reset();c.runtimeSharedCelId.reset();}
- for(auto& l:next.layers)if(l.id==activeLayerId_){l.kind="tilemap";l.tilemapTilesetId=set.id;l.background.reset();l.linkedContentId.clear();l.autoLinkAnimationCels=false;}
+ for(auto& l:next.layers)if(l.id==activeLayerId_){l.name=name;l.kind="tilemap";l.tilemapTilesetId=set.id;l.background.reset();l.linkedContentId.clear();l.autoLinkAnimationCels=false;}
  TilemapSelection selected;selected.mode=tiles::Mode::Hybrid;selected.tilesetId=set.id;selected.primary=selected.secondary=set.tileIds.front();next.tilesets.push_back(std::move(set));return commitTilemapState(std::move(next),selected,U"转换为瓦片图层");
 }
 void Document::startTilemapStroke(Point p,bool secondary){
@@ -369,7 +371,15 @@ bool Document::beginTilemapPreview(Point seed,WandOptions options,bool shape){
   account(references*16);
   pending.tilemapDisplay=timeline::Timeline(state);
   for(std::size_t ci=0;ci<state.cels.size();++ci){const auto& c=state.cels[ci];if(c.tilemap&&c.surface)for(std::size_t i=0;i<c.tilemap->cells.size();++i){const auto& cell=c.tilemap->cells[i];if(cell&&cell->tilesetId==set->id)pending.tilemapReferences[cell->tileId].push_back({ci,i});}}
- }gradient_=std::move(pending);++gradientRevision_;return true;
+ }
+ // Actual brush-path preview falls back for transparent placeholders only in
+ // Edit. Hybrid still needs shared references, without changing the existing
+ // gradient/shape publication path's placeholder handling.
+ if(!shared&&shape&&tileSelection_.mode==tiles::Mode::Hybrid){
+  std::size_t references=0;for(const auto& c:state.cels)if(c.tilemap&&c.surface)for(const auto& cell:c.tilemap->cells)if(cell&&cell->tilesetId==set->id)++references;account(references*16);
+  for(std::size_t ci=0;ci<state.cels.size();++ci){const auto& c=state.cels[ci];if(c.tilemap&&c.surface)for(std::size_t i=0;i<c.tilemap->cells.size();++i){const auto& cell=c.tilemap->cells[i];if(cell&&cell->tilesetId==set->id)pending.tilemapReferences[cell->tileId].push_back({ci,i});}}
+ }
+ gradient_=std::move(pending);++gradientRevision_;return true;
 }
 void Document::publishTilemapPreview(){if(gradient_)publishTilemapPreview(*gradient_);}
 void Document::publishTilemapPreview(GradientPreview& g){
@@ -1011,7 +1021,7 @@ bool Document::paintFreeTileSourceLine(Point from,Point to,Pixel color,BrushOpti
   auto& d=*freeSourceStroke_;auto& edit=*d.raster;
   if(dynamics)d.baseSize=std::max(d.baseSize,dynamics->size);
   const int size=dynamics?dynamics->size:brush.size;const double rotation=dynamics?dynamics->angle:angle;const bool bridge=brush.shape==BrushShape::Line&&size>1&&std::abs(std::fmod(rotation,180))>=.0001;
-  const auto stamp=image?std::optional<ImageBrushStamp>{prepareImageBrushStamp(*image,size,rotation)}:std::nullopt;const auto footprint=selectionBrushFootprint(brush,dynamics::rounded(rotation));const int reach=stamp?std::max(stamp->width,stamp->height):std::max(footprint.width,footprint.height),spacing=brush.shape==BrushShape::Line?1:std::max(1,reach/16);
+  const auto stamp=image?std::optional<ImageBrushStamp>{prepareImageBrushStamp(*image,size,rotation)}:std::nullopt;const auto footprint=selectionBrushFootprint(brush,rotation);const int reach=stamp?std::max(stamp->width,stamp->height):std::max(footprint.width,footprint.height),spacing=brush.shape==BrushShape::Line?1:std::max(1,reach/16);
   if(dynamics)edit.configureStrokeDynamics(brush,image,gradientStart,color,gradientDither);
   for(const auto& segment:repeat::lineSegments(freeSourceLinePoints(from,to,balanced),width_,height_,repeatMode)){
    // Growing may shift the temporary origin. Resolve both endpoints before
@@ -1060,8 +1070,27 @@ struct Document::FreeTileSelectionMove {
  std::shared_ptr<FreeTileSourceStroke> source;
  std::vector<std::string> instances;
  std::shared_ptr<SelectionRotSpriteSource> sampler;
+ std::optional<SelectionMask> targetSelection;
  bool placement=false,changed=false,directFlip=false,sourceFlipped=false;
 };
+namespace {
+// Legacy applyFreeTileSourceSnapshot: restore just this source and rerender its
+// current references. Canvas geometry, instance placement and other sources
+// belong to any intervening document commands, not to the floating gesture.
+void applyFloatingFreeSource(timeline::State& state,const std::string& sourceId,const std::string& setId,int width,int height,int x,int y,const std::vector<Pixel>& pixels,bool grayscale){
+ auto set=std::find_if(state.tilesets.begin(),state.tilesets.end(),[&](const auto& value){return value.id==setId;});if(set==state.tilesets.end()||set->tileIds.empty())throw std::logic_error("Missing floating free source");
+ set->tileWidth=width;set->tileHeight=height;set->columns=set->rows=1;set->tileIds.resize(1);set->tileSlots={set->tileIds.front()};set->pixels=pixels;
+ for(auto& owner:state.layers)if(owner.freeTiles){auto& data=*owner.freeTiles;bool affected=data.legacyTilesetId==setId;for(auto& source:data.sources){if(source.id==sourceId){source.offsetX=x;source.offsetY=y;}if(source.tilesetId==setId)affected=true;}if(!affected)continue;
+  for(auto& cel:state.cels)if(cel.layerId==owner.id&&cel.freeTiles&&cel.surface)cel.surface->pixels=free_tiles::render(data,*cel.freeTiles,state.tilesets,cel.surface->width,cel.surface->height,grayscale);
+ }
+}
+}
+void Document::cancelFreeTileSelectionMove(){
+ auto& f=*floating_;std::size_t extra=0;for(const auto& cel:timeline_.state().cels)if(cel.surface){const auto bytes=convolutionSurfaceBytes(*cel.surface);if(bytes>(std::numeric_limits<std::size_t>::max)()-extra)throw std::length_error("Floating cancel exceeds pixel budget");extra+=bytes;}checkFloatingBudget(f,extra);auto& move=*f.freeTile;auto state=timeline_.state();
+ if(move.placement){const auto& before=f.beforeCelTimeline->cels;const auto original=std::find_if(before.begin(),before.end(),[&](const auto& cel){return cel.id==freeTileCel().id;});auto& cel=state.cels[timeline_.cels_.at(original->id)];cel.freeTiles=original->freeTiles;cel.surface->pixels=free_tiles::render(*layer().freeTiles,*cel.freeTiles,state.tilesets,cel.surface->width,cel.surface->height,colorMode_==color_mode::Mode::Grayscale);}
+ else{const auto& source=*move.source;applyFloatingFreeSource(state,source.sourceId,source.tilesetId,source.beforeWidth,source.beforeHeight,source.beforeX,source.beforeY,source.beforePixels,colorMode_==color_mode::Mode::Grayscale);}
+ timeline::Timeline restored(std::move(state));timeline_=std::move(restored);setSelectionValue(std::move(f.beforeSelection));floating_.reset();change_={0,0,width_,height_};publishChange();
+}
 // Legacy workspace-commands-selection-flip and workspace-free-tile-selection-flip.
 bool Document::flipFreeTileContent(bool horizontal){auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_);
  if(layer().kind!="free-tile"||!activeMaskId_.empty()||layerEffectivelyLocked(layer())||!layerEffectivelyVisible(layer())||hasSelectedGroups())return false;
@@ -1157,14 +1186,19 @@ void Document::transformFreeTileSelectionMove(const SelectionTransform& transfor
   try{publishFreeTileSourceStroke(d);}catch(...){if(previous)timeline_.state_.cels[timeline_.cels_.at(previous->id)]=std::move(*previous);throw;}
   move.placement=false;move.changed=d.beforeWidth!=d.lastWidth||d.beforeHeight!=d.lastHeight||d.beforeX!=d.lastX||d.beforeY!=d.lastY||d.beforePixels!=d.lastPixels;
  }
- f.transform=transform;if(translation){f.transform.x=tx;f.transform.y=ty;}f.x=int(tx);f.y=int(ty);setSelectionValue(std::move(selected));change_={0,0,width_,height_};publishChange();
+ f.transform=transform;if(translation){f.transform.x=tx;f.transform.y=ty;}f.x=int(tx);f.y=int(ty);setSelectionValue(std::move(selected));move.targetSelection=selection_;change_={0,0,width_,height_};publishChange();
 }
 bool Document::commitFreeTileSelectionMove(){auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_,bool(floating_));
- if(!floating_||!floating_->freeTile)return false;auto& f=*floating_;const bool changed=f.freeTile->changed,selectionChanged=!selectionEqual(f.beforeSelection,selection_);if(!changed&&!selectionChanged){floating_.reset();return false;}
- Edit e{{},state_,changed?nextState_:state_};e.documentChanged=changed;e.beforeActive=e.afterActive=f.layerId;e.beforeFrame=e.afterFrame=f.frameId;e.pixelSelectionHistory.pixelSelectionEdit=true;e.pixelSelectionHistory.beforePixelsSelection=f.beforeSelection;e.pixelSelectionHistory.afterPixelsSelection=selection_;
+ if(!floating_||!floating_->freeTile)return false;auto& f=*floating_;if(!f.freeTile->directFlip&&f.freeTile->targetSelection)setSelectionValue(f.freeTile->targetSelection);const bool changed=f.freeTile->changed,selectionChanged=!selectionEqual(f.beforeSelection,selection_);if(!changed&&!selectionChanged){floating_.reset();return false;}
+ reserveHistoryEntries();Edit e{{},state_,changed?nextState_:state_};e.documentChanged=changed;e.beforeActive=e.afterActive=f.layerId;e.beforeFrame=e.afterFrame=f.frameId;e.pixelSelectionHistory.pixelSelectionEdit=true;e.pixelSelectionHistory.beforePixelsSelection=f.beforeSelection;e.pixelSelectionHistory.afterPixelsSelection=selection_;
  if(changed&&f.freeTile->placement){const auto& original=f.beforeCelTimeline->cels;e.contentHistory.beforeCels.push_back(*std::find_if(original.begin(),original.end(),[&](const auto& c){return c.id==freeTileCel().id;}));e.contentHistory.afterCels.push_back(freeTileCel());}
- else if(changed){e.snapshotHistory.beforeTimeline=*f.beforeCelTimeline;e.snapshotHistory.afterTimeline=timeline_.state();e.beforeTimelineSelection=e.afterTimelineSelection=f.beforeTimelineSelection;e.beforeSelection=e.afterSelection=f.beforeSelectedFrames;}
- const auto label=f.copy?U"复制选区内容":f.transform.angle!=0?U"旋转选区内容":f.transform.width!=f.source.width||f.transform.height!=f.source.height||f.transform.shearX!=0||f.transform.shearY!=0||f.transform.flipHorizontal||f.transform.flipVertical||f.transform.quad?U"变换选区内容":U"移动选区内容";reserveHistoryEntries();floating_.reset();pushEdit(std::move(e),label);return changed;
+ else if(changed){
+  const auto& source=*f.freeTile->source;auto before=timeline_.state(),after=before;const bool grayscale=colorMode_==color_mode::Mode::Grayscale;
+  applyFloatingFreeSource(before,source.sourceId,source.tilesetId,source.beforeWidth,source.beforeHeight,source.beforeX,source.beforeY,source.beforePixels,grayscale);
+  applyFloatingFreeSource(after,source.sourceId,source.tilesetId,source.lastWidth,source.lastHeight,source.lastX,source.lastY,source.lastPixels,grayscale);
+  e.snapshotHistory.beforeTimeline=std::move(before);e.snapshotHistory.afterTimeline=after;e.beforeTimelineSelection=e.afterTimelineSelection=timelineSelection_;e.beforeSelection=e.afterSelection=selectedFrames_;timeline_=timeline::Timeline(std::move(after));
+ }
+ const auto label=f.copy?U"复制选区内容":f.transform.angle!=0?U"旋转选区内容":f.transform.width!=f.source.width||f.transform.height!=f.source.height||f.transform.shearX!=0||f.transform.shearY!=0||f.transform.flipHorizontal||f.transform.flipVertical||f.transform.quad?U"变换选区内容":U"移动选区内容";floating_.reset();pushEdit(std::move(e),label);return changed;
 }
 bool Document::commitFreeTileSourceStroke(){
  if(!freeSourceStroke_)return false;auto& d=*freeSourceStroke_;const bool sourceChanged=d.beforeWidth!=d.lastWidth||d.beforeHeight!=d.lastHeight||d.beforeX!=d.lastX||d.beforeY!=d.lastY||d.beforePixels!=d.lastPixels;
@@ -1232,7 +1266,7 @@ bool Document::commitGradient(){if(!gradient_)return false;const auto& g=*gradie
  const int paintRight=g.shape?dirty.x+dirty.w:int(std::min<std::int64_t>({width_,g.selection?std::int64_t(g.selection->x)+g.selection->width:width_,g.region?std::int64_t(g.region->x)+g.region->width:width_})),paintBottom=g.shape?dirty.y+dirty.h:int(std::min<std::int64_t>({height_,g.selection?std::int64_t(g.selection->y)+g.selection->height:height_,g.region?std::int64_t(g.region->y)+g.region->height:height_}));
  if(g.shape&&g.indexedDisplay?(changedCount>=256&&std::size_t(dirty.w)*dirty.h<=changedCount*3):(paintRight>paintLeft&&paintBottom>paintTop&&std::size_t(paintRight-paintLeft)*(paintBottom-paintTop)>=512*512)){DensePixels dense{paintLeft,paintTop,paintRight-paintLeft,paintBottom-paintTop,{},{}};const auto count=std::size_t(dense.width)*dense.height;dense.before.reserve(count);dense.after.reserve(count);for(int y=paintTop;y<paintBottom;++y){const auto start=std::size_t(y)*width_+paintLeft;dense.before.insert(dense.before.end(),baseline.begin()+start,baseline.begin()+start+dense.width);dense.after.insert(dense.after.end(),g.preview.begin()+start,g.preview.begin()+start+dense.width);}edit.contentHistory.dense=std::move(dense);}
  else for(int y=dirty.y;y<dirty.y+dirty.h;++y)for(int x=dirty.x;x<dirty.x+dirty.w;++x){const auto i=std::size_t(y)*width_+x;if(g.preview[i]!=baseline[i])edit.pixels.push_back({i,baseline[i],g.preview[i]});}
- auto candidate=timeline_.state();timeline::Cel created;created.id="cel-"+layer().id+"-"+frame().id;for(std::size_t suffix=1;timeline_.findCelById(created.id);++suffix)created.id="cel-"+layer().id+"-"+frame().id+"-"+std::to_string(suffix);created.layerId=layer().id;created.frameId=frame().id;created.opacity=layer().opacity;created.surface=timeline::Surface{width_,height_,0,0,{},{},timeline::LinkedPixelStorage(g.preview)};if(g.indexedDisplay)created.surface->format=timeline::RasterFormat::Indexed;edit.contentHistory.targetCelId=created.id;edit.contentHistory.pixelAddress=PixelAddressSpace{width_,height_,0,0};const auto preferredOwner=created.id;candidate.cels.push_back(std::move(created));timeline::Timeline prepared(std::move(candidate),preferredOwner);reserveHistoryEntries();auto previous=std::move(timeline_);timeline_=std::move(prepared);try{pushEdit(std::move(edit),U"渐变");}catch(...){timeline_=std::move(previous);throw;}gradient_.reset();++gradientRevision_;change_=dirty;publishChange();return true;
+ auto candidate=timeline_.state();timeline::Cel created;created.id="cel-"+layer().id+"-"+frame().id;for(std::size_t suffix=1;timeline_.findCelById(created.id);++suffix)created.id="cel-"+layer().id+"-"+frame().id+"-"+std::to_string(suffix);created.layerId=layer().id;created.frameId=frame().id;created.opacity=layer().opacity;created.surface=timeline::Surface{width_,height_,0,0,{},{},timeline::LinkedPixelStorage(g.preview)};if(indexedGradientAvailable())created.surface->format=timeline::RasterFormat::Indexed;edit.contentHistory.targetCelId=created.id;edit.contentHistory.pixelAddress=PixelAddressSpace{width_,height_,0,0};const auto preferredOwner=created.id;candidate.cels.push_back(std::move(created));timeline::Timeline prepared(std::move(candidate),preferredOwner);reserveHistoryEntries();auto previous=std::move(timeline_);timeline_=std::move(prepared);try{pushEdit(std::move(edit),U"渐变");}catch(...){timeline_=std::move(previous);throw;}gradient_.reset();++gradientRevision_;change_=dirty;publishChange();return true;
  }if(g.mask)return commitMaskPreview();if(g.tilemap)return commitTilemapPreview();if(g.sparse)return g.shape?commitSparseShape():commitSparseGradient();Edit edit{{},state_,nextState_};edit.contentHistory.targetCelId=g.celId;edit.beforeSelection=edit.afterSelection=selectedFrames_;if(g.indexedDisplay){const auto& s=*activeSurfaceIfPresent();edit.contentHistory.pixelAddress=PixelAddressSpace{width_,height_,raster::coordinate(std::int64_t(s.storageOriginX.value_or(0))-s.offsetX),raster::coordinate(std::int64_t(s.storageOriginY.value_or(0))-s.offsetY)};}int left=width_,top=height_,right=0,bottom=0;for(int y=0;y<height_;++y)for(int x=0;x<width_;++x){const auto i=std::size_t(y)*width_+x;if(pixels()[i]!=g.preview[i]){left=std::min(left,x);right=std::max(right,x+1);top=std::min(top,y);bottom=std::max(bottom,y+1);}}if(right<=left){cancelGradient();return false;}reserveHistoryEntries();
  // Gradient dense admission follows legacy paint bounds, independently of
  // changed pixels. Shape preview retains its existing dirty-bounds policy.
@@ -1261,7 +1295,7 @@ bool Document::paintGeometricBrushPath(const std::vector<SelectionPoint>& points
   }catch(...){cancelFreeTileSourceStroke();throw;}
  }
  try{beginStroke({points.front().x,points.front().y},color,brush,image,angle,nullptr,false);if(!active_)return false;
-  const int dimension=imageStamp_?std::max(imageStamp_->width,imageStamp_->height):brush_.size,spacing=brush_.shape==BrushShape::Line?1:std::max(1,dimension/16);int since=0;
+  const int dimension=imageStamp_?std::max(imageStamp_->width,imageStamp_->height):basicBrushExtent(brush_,angle),spacing=brush_.shape==BrushShape::Line?1:std::max(1,dimension/16);int since=0;
   for(std::size_t i=0;i<points.size();++i){if(i)++since;if(i&&i+1<points.size()&&since<spacing)continue;stamp(points[i].x,points[i].y);since=0;}
   publishChange();return commitStroke();
  }catch(...){cancelStroke();throw;}
@@ -1275,7 +1309,10 @@ bool Document::beginShapePreview(std::optional<Point> sourceSeed){commitFloating
  constexpr std::size_t limit=256*1024*1024;std::size_t used=0;auto account=[&](std::size_t count){if(count>(limit-used)/sizeof(Pixel))throw std::length_error("Shape preview exceeds document pixel budget");used+=count*sizeof(Pixel);};for(const auto& c:timeline_.state().cels)if(c.surface)account(c.surface->pixels.size());const auto count=std::size_t(width_)*height_;account(count);account(count);if(gradient_){account(gradient_->preview.size());if(gradient_->absentRasterBaseline)account(gradient_->absentRasterBaseline->size());if(gradient_->sparse)account(gradient_->sparse->canvas.size());}
  std::vector<Pixel> baseline(count);GradientPreview pending{{},{},layer().id,frame().id,baseline,selection_,{},{},contentRevision_,true};pending.absentRaster=true;pending.absentRasterBaseline=std::move(baseline);gradient_=std::move(pending);++gradientRevision_;return true;
  }{const auto r=timeline_.resolveSurface(cel().id);if(r.issue!=timeline::LinkIssue::None||!r.source||!r.surface)throw std::logic_error("Invalid shape owner");if(!raster::fullCanvas(*r.surface,width_,height_))return beginSparseShape();}gradient_=GradientPreview{{},cel().id,layer().id,frame().id,pixels(),selection_,{},{},contentRevision_,true};++gradientRevision_;return true;}
-bool Document::updateShapePreview(const ShapeSpec& spec,Pixel color){if(!shapeActive())return false;auto& g=*gradient_;if(!g.mask&&layer().kind=="free-tile"){
+bool Document::updateShapePreview(const ShapeSpec& input,Pixel color){if(!shapeActive())return false;auto spec=input;const bool regular=spec.kind==ShapeKind::Rectangle||spec.kind==ShapeKind::RectangleOutline||spec.kind==ShapeKind::Ellipse||spec.kind==ShapeKind::EllipseOutline;
+ // User-approved integer placement for zero-rotation regular primitives.
+ if(regular&&std::abs(std::fmod(spec.bounds.angle,360.))<1e-9){spec.bounds.x=std::floor(spec.bounds.x+.5);spec.bounds.y=std::floor(spec.bounds.y+.5);}
+ const bool pathShape=spec.kind==ShapeKind::Polygon||spec.kind==ShapeKind::Freeform;auto& g=*gradient_;if(!g.mask&&layer().kind=="free-tile"){
  if(g.contentRevision!=contentRevision_||!selectionEqual(g.selection,selection_)||g.layerId!=layer().id||g.frameId!=frame().id||freeTilePaintMode()||layerEffectivelyLocked(layer())||!layerEffectivelyVisible(layer())){cancelGradient();return false;}
  if(spec.kind==ShapeKind::Curve){cancelGradient();return false;}
  try{
@@ -1296,8 +1333,8 @@ bool Document::updateShapePreview(const ShapeSpec& spec,Pixel color){if(!shapeAc
    if((spec.kind==ShapeKind::Polygon||spec.kind==ShapeKind::Freeform)&&spec.polygonFilled){local.polygonFilled=false;local.polygonContour.clear();if(auto mask=shapeMask(spec,width_,height_))for(int y=mask->y;y<mask->y+mask->height;++y)for(int x=mask->x;x<mask->x+mask->width;++x)if(selectionContains(mask,x,y))local.polygonContour.push_back({x-d.origin.x,y-d.origin.y});}
    if(raster.beginShapePreview()&&raster.updateShapePreview(local,color)&&raster.commitShapePreview()){draft->publishFreeTileSourceStroke();changed=draft->commitFreeTileSourceStroke();}else draft->cancelFreeTileSourceStroke();
   }
-  g.tilemapDisplay=std::move(draft->timeline_);g.tilemapRegions={{0,0,width_,height_}};g.region=changed?std::optional<SelectionMask>{SelectionMask{0,0,width_,height_,{}}}:std::optional<SelectionMask>{};++gradientRevision_;return true;
+  g.tilemapDisplay=std::move(draft->timeline_);g.tilemapRegions={{0,0,width_,height_}};g.region=changed?std::optional<SelectionMask>{SelectionMask{0,0,width_,height_,{}}}:std::optional<SelectionMask>{};if(regular||pathShape)return updateIndexedShape(spec,color);++gradientRevision_;return true;
  }catch(...){cancelGradient();throw;}
-}if(g.contentRevision!=contentRevision_ || !selectionEqual(g.selection,selection_) || g.layerId!=layer().id || g.frameId!=frame().id || !(g.mask?maskPreviewValid():g.tilemap?tilemapPreviewValid():rasterToolsAvailable())){cancelGradient();return false;}if(g.indexedDisplay)return updateIndexedShape(spec,color);if(g.sparse)return updateSparseShape(spec,color);if(g.region){const auto& r=*g.region;for(int y=r.y;y<r.y+r.height;++y)std::copy_n(previewBaseline().begin()+std::size_t(y)*width_+r.x,r.width,g.preview.begin()+std::size_t(y)*width_+r.x);}PixelRegion touched;auto write=[&](int x,int y){for(auto p:symmetryPoints({x,y},width_,height_,symmetryAxes,symmetryCenter())){if(g.selection && !selectionContains(g.selection,p.x,p.y))continue;const auto i=std::size_t(p.y)*width_+p.x;{const auto painted=((((spec.kind==ShapeKind::Polygon||spec.kind==ShapeKind::Freeform)||spec.brush.ink==InkMode::Simple)&&!(color>>24))?color:inkBrushComposite(previewBaseline()[i],color,100,(spec.kind==ShapeKind::Polygon||spec.kind==ShapeKind::Freeform)?InkMode::Simple:spec.brush.ink));g.preview[i]=normalizeCanvasPacked(painted,bool(g.mask));}touched.include(p.x,p.y);}};if(spec.kind==ShapeKind::Line){const auto spans=brushSpans(spec.brush);const int anchor=spec.brush.size/2;shapeLineCenters(spec.start,spec.end,width_,height_,spec.brush.size,[&](int x,int y){for(const auto& span:spans)for(int px=std::max(0,x-anchor+span.left);px<=std::min(width_-1,x-anchor+span.right);++px)write(px,y-anchor+span.y);},spec.brush.shape==BrushShape::Line);}else if(auto mask=shapeMask(spec,width_,height_)){for(int y=mask->y;y<mask->y+mask->height;++y)for(int x=mask->x;x<mask->x+mask->width;++x)if(selectionContains(mask,x,y))write(x,y);}g.region=touched.empty()?std::optional<SelectionMask>{}:std::optional<SelectionMask>{SelectionMask{touched.x,touched.y,touched.w,touched.h,{}}};if(g.tilemap)publishTilemapPreview();publishMaskPreview();++gradientRevision_;return true;}
+}if(g.contentRevision!=contentRevision_ || !selectionEqual(g.selection,selection_) || g.layerId!=layer().id || g.frameId!=frame().id || !(g.mask?maskPreviewValid():g.tilemap?tilemapPreviewValid():rasterToolsAvailable())){cancelGradient();return false;}if(((regular||pathShape)&&!g.tilemap)||indexedGradientAvailable())return updateIndexedShape(spec,color);if(g.sparse)return updateSparseShape(spec,color);const auto reset=g.tilemap&&g.indexedDisplay?g.shapePaintMask:g.region;if(reset){const auto& r=*reset;for(int y=r.y;y<r.y+r.height;++y)std::copy_n(previewBaseline().begin()+std::size_t(y)*width_+r.x,r.width,g.preview.begin()+std::size_t(y)*width_+r.x);}PixelRegion touched;auto write=[&](int x,int y){for(auto p:symmetryPoints({x,y},width_,height_,symmetryAxes,symmetryCenter())){if(g.selection && !selectionContains(g.selection,p.x,p.y))continue;const auto i=std::size_t(p.y)*width_+p.x;{const auto painted=((((spec.kind!=ShapeKind::Line)||spec.brush.ink==InkMode::Simple)&&!(color>>24))?color:inkBrushComposite(previewBaseline()[i],color,100,spec.kind!=ShapeKind::Line?InkMode::Simple:spec.brush.ink));g.preview[i]=normalizeCanvasPacked(painted,bool(g.mask));}touched.include(p.x,p.y);}};if(spec.kind==ShapeKind::Line){const auto spans=brushSpans(spec.brush);const int anchor=spec.brush.size/2;shapeLineCenters(spec.start,spec.end,width_,height_,spec.brush.size,[&](int x,int y){for(const auto& span:spans)for(int px=std::max(0,x-anchor+span.left);px<=std::min(width_-1,x-anchor+span.right);++px)write(px,y-anchor+span.y);},spec.brush.shape==BrushShape::Line);}else if(auto mask=shapeMask(spec,width_,height_)){for(int y=mask->y;y<mask->y+mask->height;++y)for(int x=mask->x;x<mask->x+mask->width;++x)if(selectionContains(mask,x,y))write(x,y);}g.region=touched.empty()?std::optional<SelectionMask>{}:std::optional<SelectionMask>{SelectionMask{touched.x,touched.y,touched.w,touched.h,{}}};if(g.tilemap){if(regular||pathShape)return updateIndexedShape(spec,color);publishTilemapPreview();}publishMaskPreview();++gradientRevision_;return true;}
 
 }
