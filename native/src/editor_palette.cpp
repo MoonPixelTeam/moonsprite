@@ -10,7 +10,25 @@
 
 namespace moon::editor {
 
+namespace {
+struct MaskPaintColors final:ui::Property {
+ struct Memory {std::uint32_t primary,secondary;};
+ std::map<std::uint64_t,Memory> sessions;
+ MaskPaintColors():ui::Property("moonsprite.mask-paint-colors"){}
+};
+}
 void Editor::syncPaletteButtons() {
+    // workspace-session enter/exitLayerMaskEditing: preserve the artwork
+    // colors once, use white/black in masks, restore when leaving the context.
+    auto memory=std::dynamic_pointer_cast<MaskPaintColors>(getProperty("moonsprite.mask-paint-colors"));
+    if(!memory){memory=std::make_shared<MaskPaintColors>();setProperty(memory);}
+    const auto identity=currentDocument().identity();auto found=memory->sessions.find(identity);
+    if(!currentDocument().activeMaskId().empty()&&found==memory->sessions.end()){
+      memory->sessions.emplace(identity,MaskPaintColors::Memory{currentDocument().palette().primary,currentDocument().palette().secondary});
+      currentDocument().setPaletteRole(0xffffffff,false,true);currentDocument().setPaletteRole(0xff000000,true,true);
+    }else if(currentDocument().activeMaskId().empty()&&found!=memory->sessions.end()){
+      currentDocument().setPaletteRole(found->second.primary,false,true);currentDocument().setPaletteRole(found->second.secondary,true,true);memory->sessions.erase(found);
+    }
 
     auto ids=paletteGrowth_?paletteGrowth_->preview.slots:paletteGesture_ && paletteGesture_->moving && paletteGesture_->active?Document::movedPaletteSlots(paletteGesture_->slots,paletteGesture_->ids,int(paletteGesture_->last),paletteGesture_->anchor,paletteGesture_->columns):paletteViewSlots();if(paletteManual_){auto count=ids.size();while(count>std::size_t(paletteColumns_)&&ids[count-1]==EmptyPaletteSlot)--count;ids.resize(count);}
 
@@ -50,6 +68,8 @@ void Editor::syncPaletteButtons() {
 
     while(swatches_.size()>ids.size()) {delete swatches_.back();swatches_.pop_back();}
 
+    // Color streaming updates role markers without a workspace-wide refresh.
+    invalidateRect(paletteContentBounds());
     paletteButtonIds_=std::move(ids);
 
     const auto& palette=currentDocument().palette();
@@ -385,8 +405,7 @@ void Editor::showRoleColorEditor(bool secondary,PixelButton* trigger){
 
     if(pending_!=Pending::None||!documentOpen_)return;
 
-    if(colorEditorPopup_&&colorEditorPopup_->isVisible()){colorEditorPopup_->closeWindow(nullptr);if(colorEditorSecondary_==secondary)return;}
-
+    auto* anchor=trigger?trigger:secondary?secondaryRole_:primaryRole_;
     colorEditorSecondary_=secondary;
 
     if(!colorEditorPopup_)colorEditorPopup_=std::make_unique<ColorEditorPopup>(font_,skin_,toolIcons_,smoke_?assets_.parent_path()/"color-editor-smoke-size.txt":palettePreferencePath().parent_path()/"color-editor-role-size.txt");
@@ -395,7 +414,7 @@ void Editor::showRoleColorEditor(bool secondary,PixelButton* trigger){
 
     std::vector<Pixel> colors;for(const auto& entry:currentDocument().palette().entries)if(entry.id)colors.push_back(entry.color);
 
-    colorEditorPopup_->open((trigger?trigger:secondary?secondaryRole_:primaryRole_)->bounds(),bounds(),secondary?currentDocument().palette().secondary:currentDocument().palette().primary,preferenceMessage(*this,secondary?U"toolOptions.eyedropperBackground":U"toolOptions.eyedropperForeground"),colors,[this,secondary](Pixel color){setSharedColor(color,secondary);refresh();},[this](bool sampling){setColorEditorSampling(sampling);});
+    colorEditorPopup_->open(anchor->bounds(),bounds(),secondary?currentDocument().palette().secondary:currentDocument().palette().primary,preferenceMessage(*this,secondary?U"toolOptions.eyedropperBackground":U"toolOptions.eyedropperForeground"),colors,[this,secondary](Pixel color){setSharedColor(color,secondary);refresh();},[this](bool sampling){setColorEditorSampling(sampling);},{},!anchor->compactToolControl);
 
   }
 

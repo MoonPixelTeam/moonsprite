@@ -6,6 +6,28 @@
 #include "os/system.h"
 #include <set>
 namespace moon::ui_motion {
+// Input-only children whose pixels are part of their parent's alpha group.
+// They must neither cut holes in that group nor replay its background.
+inline bool parentPainted(ui::Widget& widget){return bool(widget.getProperty("moonsprite.parent-painted"));}
+// LAF cuts real Windows, while nested controls in sibling columns need their
+// logical host's occlusion too (notably MenuBar's child menu items).
+struct HostPaintClip final:ui::Property {
+ static constexpr const char* key="moonsprite.host-paint-clip";
+ std::function<gfx::Region(ui::Widget&,gfx::Region)> clip;
+ HostPaintClip():ui::Property(key){}
+};
+class ScopedHostPaintClip {
+ ui::Graphics& graphics_;
+public:
+ ScopedHostPaintClip(ui::Widget& widget,ui::Graphics& graphics):graphics_(graphics){
+  graphics_.saveClip();if(!widget.display()||graphics.display()!=widget.display())return;
+  for(auto parent=widget.parent();parent;parent=parent->parent())if(auto policy=std::dynamic_pointer_cast<HostPaintClip>(parent->getProperty(HostPaintClip::key))){
+   auto region=gfx::Region(graphics.getClipBounds());region.offset(widget.bounds().origin());
+   region=policy->clip(widget,std::move(region));region.offset(-widget.bounds().origin());graphics_.clipRegion(region);break;
+  }
+ }
+ ~ScopedHostPaintClip(){graphics_.restoreClip();}
+};
 inline std::set<ui::UILayer*> entranceLayers;
 inline bool entranceBlocked(ui::Display& display,const ui::UILayerRef& layer){for(const auto& item:display.layers()){if(item==layer)return false;if(entranceLayers.count(item.get()))return true;}return false;}
 struct CompositionPlane {

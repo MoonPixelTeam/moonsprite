@@ -1024,6 +1024,7 @@ if(MOONSPRITE_BUILD_APP)
   string(REPLACE "  if (!m_tipWindow) {\n    m_tipWindow = std::make_unique<TipWindow>(m_target.tipInfo.text);"
     "  if(m_target.widget && moon::tooltips::policy().redundant && moon::tooltips::policy().redundant(m_target.widget,m_target.tipInfo.text)){moon::tooltips::policy().cancel.at(this)();return;}\n  if (!m_tipWindow) {\n    m_tipWindow = std::make_unique<TipWindow>(m_target.tipInfo.text);"
     MOON_TOOLTIP_CODE "${MOON_TOOLTIP_CODE}")
+  string(REPLACE "void TipWindow::onPaint(PaintEvent& ev)\n{\n  theme()->paintTooltip" "void TipWindow::onPaint(PaintEvent& ev)\n{\n  ev.graphics()->fillRect(gfx::rgba(32,38,53,255),clientBounds());\n  theme()->paintTooltip" MOON_TOOLTIP_CODE "${MOON_TOOLTIP_CODE}")
   # Match the legacy title surface: bounded text, no arrow, below/above
   # anchor with5px gap and8px viewport margin, using physical native units.
   string(REPLACE "new TextBox(\"\", LEFT | TOP)" "new TextBox(\"\", LEFT | TOP | WORDWRAP)" MOON_TOOLTIP_CODE "${MOON_TOOLTIP_CODE}")
@@ -1069,6 +1070,9 @@ if(MOONSPRITE_BUILD_APP)
   endif()
   string(REPLACE "#include \"ui/widget.h\"" "#include \"ui/widget.h\"\n#include \"${MOON_MOTION_HEADER}\"" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   string(REPLACE "${MOON_MOTION_SURFACE}" "  os::SurfaceRef dstSurface = moon::ui_motion::EntranceLayer::paintSurface(*this, display->backLayer()->surface());" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  # Clip before transparent parent replay, which otherwise traverses every
+  # sibling even when the native host already completely occludes this widget.
+  string(REPLACE "bool Widget::paintEvent(Graphics* graphics, const bool isBg)\n{" "bool Widget::paintEvent(Graphics* graphics, const bool isBg)\n{\n  if (moon::ui_motion::parentPainted(*this)) return true;\n  moon::ui_motion::ScopedHostPaintClip hostPaintClip(*this, *graphics);\n  if (graphics->getClipBounds().isEmpty()) return true;" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   # Existing drawable-region/transparent-parent replay must not treat a
   # transient group target as opaque pixels in the original back layer.
   set(MOON_MOTION_REPLAY "                       base::AddRef(graphics->getInternalSurface()),")
@@ -1083,7 +1087,7 @@ if(MOONSPRITE_BUILD_APP)
   endforeach()
   string(REPLACE "${MOON_MOTION_CLEAR}" "    moon::ui_motion::prepareGroupReplay(*this, *graphics);\n${MOON_MOTION_CLEAR}" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   string(REPLACE "${MOON_MOTION_REPLAY}" "                       moon::ui_motion::replayPaintSurface(*widget, base::AddRef(graphics->getInternalSurface()))," MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
-  string(REPLACE "${MOON_MOTION_CHILD}" "    for (auto child : children()) {\n      if (child->isVisible() && !moon::ui_motion::paintsToGroup(*child)) {\n        Region reg3;" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  string(REPLACE "${MOON_MOTION_CHILD}" "    for (auto child : children()) {\n      if (child->isVisible() && !moon::ui_motion::parentPainted(*child) && !moon::ui_motion::paintsToGroup(*child)) {\n        Region reg3;" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   string(REPLACE "${MOON_MOTION_WINDOW}" "        if (!(*it)->isVisible() || moon::ui_motion::paintsToGroup(*(*it)))\n          continue;" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   # Retaining group underlay means the parent update region now includes
   # child pixels. Preserve invalidation delivery to those separate UI targets.
@@ -2235,4 +2239,37 @@ add_test(NAME tool-brush-profiles COMMAND tool-brush-profiles-tests)
 
 if(TARGET moonsprite-native)
   target_sources(moonsprite-native PRIVATE src/editor_tool_brush_profiles.cpp)
+endif()
+
+# Development throughput without changing Release optimization or output paths.
+# One shared editor declaration graph is parsed once, not once per editor TU.
+option(MOONSPRITE_EDITOR_PCH "Precompile the shared native editor headers" ON)
+set(MOONSPRITE_COMPILE_JOBS "2" CACHE STRING "Maximum concurrent compiler processes per native app target")
+if(TARGET moonsprite-native AND MSVC)
+  if(NOT MOONSPRITE_COMPILE_JOBS MATCHES "^[1-4]$")
+    message(FATAL_ERROR "MOONSPRITE_COMPILE_JOBS must be between 1 and 4")
+  endif()
+  target_compile_options(moonsprite-native PRIVATE "/MP${MOONSPRITE_COMPILE_JOBS}")
+  foreach(MOON_HEADER_CHECK IN ITEMS core-public-headers-tests ui-public-headers-tests)
+    if(TARGET ${MOON_HEADER_CHECK})
+      # Header self-containment tests deliberately do not share a PCH.
+      target_compile_options(${MOON_HEADER_CHECK} PRIVATE "/MP${MOONSPRITE_COMPILE_JOBS}")
+    endif()
+  endforeach()
+  if(MOONSPRITE_EDITOR_PCH)
+    target_precompile_headers(moonsprite-native PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:<editor.h>>")
+    get_target_property(MOON_NATIVE_SOURCES moonsprite-native SOURCES)
+    foreach(MOON_SOURCE IN LISTS MOON_NATIVE_SOURCES)
+      if(NOT IS_ABSOLUTE "${MOON_SOURCE}")
+        set(MOON_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/${MOON_SOURCE}")
+      endif()
+      # Standalone widgets/core adapters must retain their own include context.
+      if(EXISTS "${MOON_SOURCE}" AND MOON_SOURCE MATCHES "\\.cpp$")
+        file(READ "${MOON_SOURCE}" MOON_SOURCE_TEXT LIMIT 4096)
+        if(NOT MOON_SOURCE_TEXT MATCHES "#include[ \t]+\"editor\\.h\"")
+          set_source_files_properties("${MOON_SOURCE}" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        endif()
+      endif()
+    endforeach()
+  endif()
 endif()

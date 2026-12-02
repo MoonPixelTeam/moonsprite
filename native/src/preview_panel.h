@@ -68,7 +68,7 @@ class PreviewPanel : public ui::Widget {
 
 public:
   // Identify registered children without dereferencing queued focus targets.
-  bool owns(const ui::Widget* w)const{return w==this||std::find(previewActions_.begin(),previewActions_.end(),w)!=previewActions_.end();}
+  bool owns(const ui::Widget* w)const{return w==this||w==close_||std::find(previewActions_.begin(),previewActions_.end(),w)!=previewActions_.end();}
 
   CheckerboardSettings checkerboard;
   bool timelineAvailable=true,eyedropper=false;

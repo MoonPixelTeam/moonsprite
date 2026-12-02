@@ -49,30 +49,37 @@ sk_sp<SkImage> snapshot(os::SkiaSurface& surface,SkIRect crop){
  throw std::runtime_error("Adaptive contrast needs a native canvas backing");
 }
 }
-static void paintAdaptiveContrast(ui::Graphics& g,gfx::Path& path,float width,bool fill,const std::vector<gfx::Rect>* rectangles=nullptr,sk_sp<SkShader> mask={}){
+static void paintAdaptiveContrast(ui::Graphics& g,gfx::Path& path,float width,bool fill,const std::vector<gfx::Rect>* rectangles=nullptr,sk_sp<SkShader> mask={},sk_sp<SkShader> artwork={},std::optional<std::pair<gfx::Color,gfx::Color>> checker={}){
  if(path.isEmpty()||!std::isfinite(width)||(!fill&&width<=0))return;
  auto* surface=dynamic_cast<os::SkiaSurface*>(g.getInternalSurface());if(!surface)throw std::runtime_error("Adaptive contrast requires the configured Skia renderer");
  const auto total=SkMatrix::Concat(SkMatrix::Translate(float(g.getInternalDeltaX()),float(g.getInternalDeltaY())),g.matrix().skMatrix());
  auto box=total.mapRect(path.skPath().getBounds());const float scale=std::hypot(std::hypot(total.getScaleX(),total.getSkewY()),std::hypot(total.getSkewX(),total.getScaleY()));box.outset(width*.5f*scale+2,width*.5f*scale+2);SkIRect crop;box.roundOut(&crop);
  if(!crop.intersect(surface->canvas().getDeviceClipBounds())||!crop.intersect(SkIRect::MakeWH(surface->width(),surface->height())))return;
  if(std::uint64_t(crop.width())*crop.height()>64ull*1024*1024)throw std::length_error("Adaptive contrast crop exceeds native pixel budget");
- os::SurfaceLock lock(surface);auto image=snapshot(*surface,crop);if(!image)throw std::bad_alloc();SkMatrix inverse;if(!total.invert(&inverse))return;
+ os::SurfaceLock lock(surface);SkMatrix inverse;if(!total.invert(&inverse))return;
  const auto local=SkMatrix::Concat(inverse,SkMatrix::Translate(float(crop.x()),float(crop.y())));
- const auto backdrop=image->makeShader(SkTileMode::kDecal,SkTileMode::kDecal,SkSamplingOptions(SkFilterMode::kNearest),&local);
+ sk_sp<SkShader> backdrop;
+ if(artwork)backdrop=SkShaders::Blend(SkBlendMode::kSrcOver,SkShaders::Color(SK_ColorWHITE),artwork);
+ else{auto image=snapshot(*surface,crop);if(!image)throw std::bad_alloc();backdrop=image->makeShader(SkTileMode::kDecal,SkTileMode::kDecal,SkSamplingOptions(SkFilterMode::kNearest),&local);}
+ if(checker&&artwork){
+  static const auto effect=SkRuntimeEffect::MakeForShader(SkString(R"(uniform shader art;uniform shader screen;uniform float3 light;uniform float3 dark;half4 main(float2 p){half4 c=screen.eval(p);float3 rgb=c.a>0?float3(c.rgb)/float(c.a):float3(1);bool tile=all(lessThan(abs(rgb-light),float3(0.008)))||all(lessThan(abs(rgb-dark),float3(0.008)));return tile?art.eval(p):c;})")).effect;
+  auto image=snapshot(*surface,crop);auto actual=image->makeShader(SkTileMode::kDecal,SkTileMode::kDecal,SkSamplingOptions(SkFilterMode::kNearest),&local);
+  SkRuntimeShaderBuilder builder(effect);builder.child("art")=backdrop;builder.child("screen")=actual;auto rgb=[](gfx::Color c){return SkV3{gfx::getr(c)/255.f,gfx::getg(c)/255.f,gfx::getb(c)/255.f};};builder.uniform("light")=rgb(checker->first);builder.uniform("dark")=rgb(checker->second);backdrop=builder.makeShader();
+ }
  const SkRuntimeEffect::ChildPtr children[]={backdrop};auto shader=contrastEffect()->makeShader(nullptr,children);if(!shader)throw std::runtime_error("Cannot create adaptive contrast shader");if(mask)shader=masked(shader,mask);
  ui::Paint paint;paint.style(fill?ui::Paint::Fill:ui::Paint::Stroke);paint.strokeWidth(width);paint.antialias(true);paint.skPaint().setShader(shader);if(rectangles){for(const auto& rect:*rectangles){gfx::Path cell;cell.rect(rect);g.drawPath(cell,paint);}}else g.drawPath(path,paint);
  // Graphics::drawPath's default 1px dirty inflation is too small for wider,
  // transformed strokes; invalidate the actual cropped physical region too.
  g.invalidate({crop.x()-g.getInternalDeltaX(),crop.y()-g.getInternalDeltaY(),crop.width(),crop.height()});
 }
-void drawCanvasAdaptiveContrast(ui::Graphics& g,gfx::Path& path,float width){paintAdaptiveContrast(g,path,width,false);}
-void fillCanvasAdaptiveContrast(ui::Graphics& g,gfx::Path& path){paintAdaptiveContrast(g,path,0,true);}
-void fillCanvasAdaptiveContrast(ui::Graphics& g,const std::vector<gfx::Rect>& rectangles){gfx::Path path;for(const auto& r:rectangles)path.rect(r);paintAdaptiveContrast(g,path,0,true,&rectangles);}
+void drawCanvasAdaptiveContrast(ui::Graphics& g,gfx::Path& path,float width,sk_sp<SkShader> artwork){paintAdaptiveContrast(g,path,width,false,nullptr,{},artwork);}
+void fillCanvasAdaptiveContrast(ui::Graphics& g,gfx::Path& path,sk_sp<SkShader> artwork){paintAdaptiveContrast(g,path,0,true,nullptr,{},artwork);}
+void fillCanvasAdaptiveContrast(ui::Graphics& g,const std::vector<gfx::Rect>& rectangles,sk_sp<SkShader> artwork){gfx::Path path;for(const auto& r:rectangles)path.rect(r);paintAdaptiveContrast(g,path,0,true,&rectangles,{},artwork);}
 
-void drawCanvasAdaptiveMask(ui::Graphics& g,sk_sp<SkImage> image,gfx::RectF target,std::optional<gfx::Color> color){
+void drawCanvasAdaptiveMask(ui::Graphics& g,sk_sp<SkImage> image,gfx::RectF target,std::optional<gfx::Color> color,sk_sp<SkShader> artwork,std::optional<std::pair<gfx::Color,gfx::Color>> checker){
  if(!image||target.w<=0||target.h<=0)return;const auto local=SkMatrix::MakeAll(target.w/image->width(),0,target.x,0,target.h/image->height(),target.y,0,0,1);auto mask=image->makeShader(SkTileMode::kClamp,SkTileMode::kClamp,SkSamplingOptions(SkFilterMode::kNearest),&local);
  if(color){ui::Paint paint;paint.style(ui::Paint::Fill);paint.antialias(true);const auto c=*color;paint.skPaint().setShader(masked(SkShaders::Color(SkColorSetARGB(gfx::geta(c),gfx::getr(c),gfx::getg(c),gfx::getb(c))),mask));gfx::Path path;path.skPath().addRect(SkRect::MakeXYWH(target.x,target.y,target.w,target.h));g.drawPath(path,paint);return;}
- gfx::Path path;path.skPath().addRect(SkRect::MakeXYWH(target.x,target.y,target.w,target.h));paintAdaptiveContrast(g,path,0,true,nullptr,mask);
+ gfx::Path path;path.skPath().addRect(SkRect::MakeXYWH(target.x,target.y,target.w,target.h));paintAdaptiveContrast(g,path,0,true,nullptr,mask,artwork,checker);
 }
 
 }

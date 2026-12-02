@@ -45,7 +45,7 @@ class SaveAsDialog final:public PixelDialog {
 public:
  SaveAsDialog(const PixelFont& font,const Skin& skin,const Skin& icons,std::string name,std::string format,std::filesystem::path directory,std::filesystem::path gallery,std::filesystem::path projectRoot,std::vector<int> presets,std::function<std::vector<recent_export_paths::Item>()> recent,std::function<std::optional<std::filesystem::path>(const std::filesystem::path&,const std::string&)> choose,std::function<bool(const SaveAsFormOptions&)> save,std::shared_ptr<PreferencesLanguage> language={}):PixelDialog(skin,"",ui::PopupWindow::ClickBehavior::CloseOnClickInOtherWindow),font_(font),skin_(skin),icons_(icons),directory_(directory),fallbackDirectory_(std::move(directory)),gallery_(std::move(gallery)),projectRoot_(std::move(projectRoot)),presetValues_(std::move(presets)),recent_(std::move(recent)),choose_(std::move(choose)),saveAction_(std::move(save)){
   if(language)setProperty(language);
-  setProperty(std::make_shared<ui::Property>("moonsprite.dialog.fixed-size"));setAutoRemap(false);setWantFocus(true);setEnterBehavior(ui::PopupWindow::EnterBehavior::DoNothingOnEnter);
+  setAutoRemap(false);setWantFocus(true);setEnterBehavior(ui::PopupWindow::EnterBehavior::DoNothingOnEnter);
   directoryHint_=new ui::Widget(ui::kGenericWidget);directoryHint_->setTransparent(true);addChild(directoryHint_);
   auto button=[&](std::u32string text,std::function<void()> action){auto b=new PixelButton(font,skin,std::move(text),std::move(action));addChild(b);return b;};
   name_=new PixelEntry(font,skin);name_->setText(name);addChild(name_);name_->accept=[this]{submit();};name_->cancel=[this]{close();};name_->Change.connect([this]{save_->setEnabled(!recent_export_paths::trim(name_->text()).empty());});

@@ -98,7 +98,9 @@ bool Editor::processAutoLinkKeyboard(ui::Message* msg){
 
   }
 
-std::vector<std::string> Editor::visibilityVisibleTargets()const{return TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).ids();}
+std::vector<std::string> Editor::visibilityVisibleTargets()const{
+ const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);std::vector<std::string> ids;
+ for(int row=0;row<rows.size();++row){if(rows.mask(row)){const auto owner=rows.owner(row);if(!timeline::resolvedMask(currentDocument().timeline().state(),owner,currentDocument().frame().id))continue;if(!rows.group(row)&&!currentDocument().timeline().findCel(owner,currentDocument().frame().id))continue;}ids.push_back(rows.at(row)->id);}return ids;}
 
 std::vector<std::string> Editor::visibilityModifierTargets()const{auto ids=visibilityVisibleTargets();auto selected=currentDocument().timelineSelection().layers;selected.insert(selected.end(),currentDocument().selectedGroupIds().begin(),currentDocument().selectedGroupIds().end());if(selected.size()>1)ids.erase(std::remove_if(ids.begin(),ids.end(),[&](const auto& id){return std::find(selected.begin(),selected.end(),id)==selected.end();}),ids.end());return ids;}
 
@@ -108,13 +110,14 @@ void Editor::finishVisibilityGesture(){if(!visibilityGesture_)return;visibilityG
 
 void Editor::updateVisibilityGesture(const std::string& id){if(!visibilityGesture_ || visibilityGestureIdentity_!=currentDocument().identity())return;auto& gesture=*visibilityGesture_;const auto ids=visibilityVisibleTargets();const auto start=std::find(ids.begin(),ids.end(),gesture.start),end=std::find(ids.begin(),ids.end(),id);if(start==ids.end() || end==ids.end())return;const auto first=std::min(start,end),last=std::max(start,end);for(auto at=first;at<=last;++at)gesture.originals.emplace(*at,visibilityValue(*at));for(const auto& [key,value]:gesture.originals){const auto at=std::find(ids.begin(),ids.end(),key);currentDocument().previewVisibilityGesture(key,at>=first && at<=last?gesture.value:value);}refresh();}
 
-void Editor::beginVisibilityGesture(const std::string& id,const ui::MouseMessage& mouse){if(attachedMaskRow(id)){if(mouse.right()){showAttachedMaskMenu(attachedMaskOwner(id),currentDocument().frame().id);return;}if(mouse.left()){const auto owner=attachedMaskOwner(id);const auto* slot=timeline::resolvedMask(currentDocument().timeline().state(),owner,currentDocument().frame().id);if(slot){const auto m=*slot;currentDocument().setAttachedMaskFlags(owner,currentDocument().frame().id,!m.visible,m.locked,m.moveWithOwner,m.autoLinkAnimationCels);refresh();}}return;}
+void Editor::beginVisibilityGesture(const std::string& id,const ui::MouseMessage& mouse){
+ if(attachedMaskRow(id)&&mouse.right()){showAttachedMaskMenu(attachedMaskOwner(id),currentDocument().frame().id);return;}
 
     if(!mouse.left() || pending_!=Pending::None)return;finishAutoLinkGesture();finishVisibilityGesture();if(visibilityGestureIdentity_!=currentDocument().identity()){visibilitySoloTarget_.clear();visibilitySoloOriginals_.clear();}visibilityGestureIdentity_=currentDocument().identity();const bool value=!visibilityValue(id);currentDocument().beginVisibilityGesture();
 
-    if(mouse.altPressed()){const auto ids=visibilityModifierTargets();for(const auto& [key,original]:visibilitySoloOriginals_)currentDocument().previewVisibilityGesture(key,original);if(visibilitySoloTarget_==id){visibilitySoloTarget_.clear();visibilitySoloOriginals_.clear();}else{visibilitySoloOriginals_.clear();for(const auto& key:ids)visibilitySoloOriginals_.emplace(key,visibilityValue(key));for(const auto& key:ids)currentDocument().previewVisibilityGesture(key,key==id);visibilitySoloTarget_=id;}currentDocument().commitVisibilityGesture();refresh();return;}
+    if(mouse.altPressed()&&!attachedMaskRow(id)){const auto ids=visibilityModifierTargets();for(const auto& [key,original]:visibilitySoloOriginals_)currentDocument().previewVisibilityGesture(key,original);if(visibilitySoloTarget_==id){visibilitySoloTarget_.clear();visibilitySoloOriginals_.clear();}else{visibilitySoloOriginals_.clear();for(const auto& key:ids)visibilitySoloOriginals_.emplace(key,visibilityValue(key));for(const auto& key:ids)currentDocument().previewVisibilityGesture(key,key==id);visibilitySoloTarget_=id;}currentDocument().commitVisibilityGesture();refresh();return;}
 
-    if(mouse.ctrlPressed()){for(const auto& key:visibilityModifierTargets())currentDocument().previewVisibilityGesture(key,value);currentDocument().commitVisibilityGesture();refresh();return;}
+    if(mouse.ctrlPressed()&&!attachedMaskRow(id)){for(const auto& key:visibilityModifierTargets())currentDocument().previewVisibilityGesture(key,value);currentDocument().commitVisibilityGesture();refresh();return;}
 
     visibilityGesture_=VisibilityGesture{id,value,{}};updateVisibilityGesture(id);manager()->setCapture(this,true);requestFocus();
 
@@ -123,9 +126,9 @@ void Editor::beginVisibilityGesture(const std::string& id,const ui::MouseMessage
 bool Editor::processVisibilityGesture(ui::Message* msg){
     if(advancedActive()&&msg->type()==ui::kMouseDownMessage)return false;if(!visibilityGesture_)return false;if(visibilityGestureIdentity_!=currentDocument().identity()){visibilityGesture_.reset();if(hasCapture())releaseMouse();return false;}if(!hasCapture() || msg->type()==ui::kFocusLeaveMessage){finishVisibilityGesture();return false;}if(msg->type()==ui::kMouseMoveMessage){const auto mouse=static_cast<ui::MouseMessage*>(msg);if(!mouse->left()){finishVisibilityGesture();return true;}const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);for(std::size_t n=0;n<layerEyes_.size() && n+currentView().layers<rows.size();++n)if(layerEyes_[n]->timelineVisible && layerEyes_[n]->bounds().contains(mouse->position())){updateVisibilityGesture(rows.at(int(n)+currentView().layers)->id);break;}return true;}if(msg->type()==ui::kMouseUpMessage){finishVisibilityGesture();return true;}return false;}
 
-std::vector<std::string> Editor::lockVisibleTargets()const{return visibilityVisibleTargets();}
+std::vector<std::string> Editor::lockVisibleTargets()const{return TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).ids();}
 
-std::vector<std::string> Editor::lockModifierTargets()const{return visibilityModifierTargets();}
+std::vector<std::string> Editor::lockModifierTargets()const{auto ids=visibilityModifierTargets();ids.erase(std::remove_if(ids.begin(),ids.end(),[this](const auto& id){return attachedMaskRow(id);}),ids.end());return ids;}
 
 bool Editor::lockValue(const std::string& id)const{if(attachedMaskRow(id)){const auto* m=timeline::resolvedMask(currentDocument().timeline().state(),attachedMaskOwner(id),currentDocument().frame().id);return m&&m->locked;}if(const auto* g=currentDocument().findGroup(id))return g->locked;const auto& layers=currentDocument().timeline().state().layers;const auto it=std::find_if(layers.begin(),layers.end(),[&](const auto& layer){return layer.id==id;});return it!=layers.end() && it->locked;}
 
@@ -927,10 +930,25 @@ void Editor::bindTimelineThumbnail(std::size_t slot,const timeline::Cel* cel){
   }
 
 
+namespace {
+std::vector<timeline::Pixel> renderMaskThumbnailPixels(const Document& document,const timeline::AttachedMask& mask,int size){
+ const auto* surface=&mask.surface;if(document.activeMaskId()==mask.id&&document.maskPreview())surface=&document.maskPreview()->surface;
+ // ActiveLayerMaskThumbnail: white outside the mask; transparent mask pixels
+ // reveal white. Frame the canvas, not just nonwhite mask content.
+ std::vector<timeline::Pixel> pixels(std::size_t(size)*size,0xffffffff);
+ const double scale=std::min(double(size)/document.width(),double(size)/document.height());
+ const double ox=(size-document.width()*scale)/2,oy=(size-document.height()*scale)/2;
+ for(int y=0;y<size;++y)for(int x=0;x<size;++x){const int cx=int(std::floor((x+.5-ox)/scale)),cy=int(std::floor((y+.5-oy)/scale));if(cx<0||cy<0||cx>=document.width()||cy>=document.height())continue;
+  const auto value=timeline::maskCoverage(raster::readWorld(*surface,cx,cy));pixels[std::size_t(y)*size+x]=0xff000000|value|(value<<8)|(value<<16);
+ }
+ return pixels;
+}
+}
+
 void Editor::bindHiddenTimelineThumbnail(TimelineButton* button,const std::string& owner,bool mask){
  const int size=30*uiScale;std::ostringstream key;key<<currentDocument().identity()<<':'<<owner<<':'<<currentDocument().frame().id<<':'<<mask<<':'<<currentDocument().contentRevision()<<':'<<currentDocument().revision()<<':'<<currentDocument().gradientRevision()<<':'<<size;if(button->timelineImageKey==key.str())return;if(button->cancelTimelineImage)button->cancelTimelineImage();button->timelineImage.reset();button->timelineImageKey=key.str();const auto expected=button->timelineImageKey;const auto identity=currentDocument().identity();
  if(!thumbnailQueue_)return;button->cancelTimelineImage=thumbnailQueue_->schedule([this,button,owner,mask,size,expected,identity]{if(currentDocument().identity()!=identity||button->timelineImageKey!=expected||!timelineHidden_)return;std::vector<timeline::Pixel> pixels;
- if(mask){const auto* source=timeline::resolvedMask(currentDocument().timeline().state(),owner,currentDocument().frame().id);if(!source)return;auto surface=&source->surface;if(currentDocument().activeMaskId()==source->id&&currentDocument().maskPreview())surface=&currentDocument().maskPreview()->surface;pixels.assign(std::size_t(size)*size,0xffffffff);const double scale=std::min(double(size)/std::max(1,currentDocument().width()),double(size)/std::max(1,currentDocument().height()));const double ox=(size-currentDocument().width()*scale)/2,oy=(size-currentDocument().height()*scale)/2;for(int y=0;y<size;++y)for(int x=0;x<size;++x){double cx=(x+.5-ox)/scale,cy=(y+.5-oy)/scale;if(cx<0||cy<0||cx>=currentDocument().width()||cy>=currentDocument().height())continue;int sx=int(std::floor(cx-surface->offsetX)),sy=int(std::floor(cy-surface->offsetY));if(sx<0||sy<0||sx>=surface->width||sy>=surface->height)continue;const auto color=raster::readLocal(*surface,sx,sy);const double alpha=double(color>>24)/255;const int gray=int(std::floor(((color&255)+((color>>8)&255)+((color>>16)&255))/3.+.5));const auto value=std::uint32_t(std::floor(gray*alpha+255*(1-alpha)+.5));pixels[std::size_t(y)*size+x]=0xff000000|value|(value<<8)|(value<<16);}}
+ if(mask){const auto* source=timeline::resolvedMask(currentDocument().timeline().state(),owner,currentDocument().frame().id);if(!source)return;pixels=renderMaskThumbnailPixels(currentDocument(),*source,size);}
  else {if(!currentDocument().timeline().hasLayer(owner))return;const auto& layer=currentDocument().timeline().state().layers[currentDocument().timeline().layerIndex(owner)];if(layer.kind=="adjustment"&&layer.adjustment){GradientMapSampler sampler(layer.adjustment->gradientMap);pixels.resize(std::size_t(size)*size);for(int y=0;y<size;++y)for(int x=0;x<size;++x){const auto c=std::uint32_t((x*255)/std::max(1,size-1));pixels[std::size_t(y)*size+x]=sampler(0xff000000|c|(c<<8)|(c<<16),x,y);if(!layer.adjustment->enabled)pixels[std::size_t(y)*size+x]=(pixels[std::size_t(y)*size+x]&0xffffff)|0x66000000;}}
  else {const auto* cel=currentDocument().displayTimeline().findCel(owner,currentDocument().frame().id);if(!cel)return;const auto resolved=currentDocument().displayTimeline().resolveSurface(cel->id);if(!resolved.surface)return;const auto stamp=currentDocument().timeline().thumbnailStorage(cel->id);CelThumbnailOptions options;options.targetSize=size;options.opacity=cel->opacity.value_or(1);options.framing=CelThumbnailFraming::Canvas;const auto shared=thumbnailCache_.get(stamp.owner,expected,0,stamp.revision,[&]{const RasterColorContext colors(currentDocument().displayPalette().entries,currentDocument().displayPalette().order(),currentDocument().colorMode(),currentDocument().pixelFormat());return renderCelThumbnailPixels(currentDocument().width(),currentDocument().height(),*resolved.surface,options,&colors);},currentDocument().active());pixels=*shared;}}
  auto image=os::instance()->makeRgbaSurface(size,size);uploadRgbaRegion(*image,pixels.data(),size,size,size);if(button->timelineImageKey!=expected)return;button->timelineImage=std::move(image);invalidateTimelineGrid();});
@@ -940,7 +958,16 @@ void Editor::bindHiddenTimelineThumbnail(TimelineButton* button,const std::strin
 void Editor::openLayerContentIcon(int row,const std::string& icon){
  if(pending_!=Pending::None||currentDocument().active())return;
  const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);
- const auto* layer=rows.layer(row);if(!layer||rows.mask(row))return;
+ const auto* layer=rows.layer(row);if(!rows.at(row))return;
+ if(rows.mask(row)){if(icon=="layerMask")toggleMaskIsolation(rows.owner(row),currentDocument().frame().id,false);return;}
+ if(icon=="layerStyle"||icon=="clippingMask"||icon=="layerMask"){
+  const auto owner=rows.owner(row);currentDocument().selectTimelineRow(*rows.at(row));
+  if(icon=="layerStyle")showColorOverlay(false,false,false,false,false,0,owner);
+  else if(icon=="layerMask")showAttachedMaskMenu(owner,currentDocument().frame().id);
+  else currentDocument().toggleClippingMask();
+  refresh();return;
+ }
+ if(!layer)return;
  const auto id=layer->id,tileset=layer->tilemapTilesetId;
  if(icon=="text"){
   const auto* cel=currentDocument().timeline().findCel(id,currentDocument().frame().id);if(!cel)return;
@@ -969,7 +996,7 @@ void Editor::openLayerContentIcon(int row,const std::string& icon){
  refresh();
 }
 void Editor::layoutLayerContentIcons(){
- constexpr int slots=3,step=12;
+ constexpr int slots=6,step=12;
  // PixelUtilityIcon.text and tool-text-normal share the exact legacy paths and alpha.
  // Reuse the existing editable sheet slice rather than duplicating its pixels.
  for(const auto suffix:{"","-disabled"})if(!toolIcons_.assets.patches.count(std::string("text")+suffix)){
@@ -996,6 +1023,13 @@ void Editor::layoutLayerContentIcons(){
    if(layer->background)icons.push_back({"image","背景图层"});
    if(!layer->linkedContentId.empty())icons.push_back({"linkedLayer","链接图层"});
   }
+  if(rows.mask(currentView().layers+int(i))&&row->timelineVisible)icons.push_back({"layerMask","图层蒙版"});
+  if(!rows.mask(currentView().layers+int(i))&&row->timelineVisible){
+   const auto* group=layer?nullptr:currentDocument().findGroup(rows.owner(currentView().layers+int(i)));
+   const auto styles=layer?layer->layerStyles:group?group->layerStyles:std::optional<timeline::ColorOverlayStyle>{};
+   if(styles&&styles->enabled&&(styles->stroke.enabled||styles->shadow.enabled||styles->innerGlow.enabled||styles->overlayEnabled||styles->gradientEnabled||styles->gradientMapEnabled))icons.push_back({"layerStyle","图层样式"});
+   if(layer?layer->clippingMask:group&&group->clippingMask)icons.push_back({"clippingMask","剪贴蒙版"});
+  }
   row->timelineCaptionRightPadding=int(icons.size())*step;
   for(int k=0;k<slots;++k){auto b=layerContentIcons_[i*slots+k];const bool shown=k<int(icons.size());b->timelineVisible=shown;b->setVisible(shown);if(!shown)continue;
    b->icon=icons[k].first;b->active=row->active;b->setEnabled(pending_==Pending::None);b->setTransparent(columnFloating(2)||pending_!=Pending::None);
@@ -1010,11 +1044,23 @@ void Editor::smokeLayerContentIcons(){
  smoke_=true;documentOpen_=true;homeOpen_=false;pending_=Pending::None;currentPlayback().playing=false;
  setBounds({0,0,1280,960});replaceDocumentForSmoke(Document(16,16));currentView().layers=0;refresh();
  stage("initialized");
+ replaceDocumentForSmoke(Document(16,16));currentDocument().addLayer();currentDocument().fillSelectionOrCanvas(0xffffffff);
+ const auto owner=currentDocument().layer().id,frame=currentDocument().frame().id;currentDocument().createAttachedMask(owner,frame);currentDocument().exitAttachedMask();
+ timeline::ColorOverlayStyle style;style.stroke.enabled=true;currentDocument().beginLayerStyle();currentDocument().commitLayerStyle(style);currentDocument().toggleClippingMask();refresh();
+ {const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);const int row=rows.index(owner)-currentView().layers;
+  std::vector<std::string> found;for(int k=0;k<6;++k){auto b=layerContentIcons_.at(row*6+k);if(b->timelineVisible){found.push_back(b->icon);if(!toolIcons_.assets.patches.count(b->icon))throw std::runtime_error("Layer state icon missing legacy material");}}
+  if(found!=std::vector<std::string>{"layerStyle","clippingMask"})throw std::runtime_error("Layer style/clipping/mask status icons missing");
+ }
+ currentDocument().deleteAttachedMask(owner,frame);currentDocument().setLayerStylesEnabled({owner},false);currentDocument().toggleClippingMask();refresh();
+ for(auto b:layerContentIcons_)if(b->timelineVisible)throw std::runtime_error("Disabled layer state retained icon");
+ stage("layer state icons passed");
+ replaceDocumentForSmoke(Document(16,16));refresh();
+
  auto check=[&](const std::string& expected){
   stage(expected.c_str());
   refresh();const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);const int row=rows.index(currentDocument().layer().id)-currentView().layers;
   if(row<0||row>=int(layerRows_.size()))throw std::runtime_error("Content icon fixture offscreen");
-  auto b=layerContentIcons_.at(row*3);
+  auto b=layerContentIcons_.at(row*6);
   if(!b->timelineVisible||b->icon!=expected||b->bounds().x2()!=layerRows_[row]->bounds().x2()||b->bounds().h!=layerRows_[row]->bounds().h||layerRows_[row]->timelineCaptionRightPadding<12)throw std::runtime_error("Content icon geometry/type differs from legacy");
   if(!toolIcons_.assets.patches.count(expected)||!toolIcons_.assets.patches.count(expected+"-disabled"))throw std::runtime_error("Missing legacy content icon material");
   const auto selected=currentDocument().timelineSelection().layers;
@@ -1036,7 +1082,7 @@ void Editor::smokeLayerContentIcons(){
  replaceDocumentForSmoke(Document(16,16));auto text=newTextToolData(0xff123456);text.text=u"Text";timeline::Surface surface;surface.width=surface.height=1;surface.pixels={0xff123456};currentDocument().beginTextDraft(text,surface);currentDocument().commitTextDraft();
  const auto history=currentDocument().historySize();check("text");if(currentDocument().historySize()!=history||currentDocument().textDraftActive()||pending_!=Pending::None)throw std::runtime_error("Text icon cancel modified content/history");
  currentDocument().addLayer();const auto linked=currentDocument().createLinkedLayer(currentDocument().layer().id);if(linked.empty())throw std::runtime_error("Linked row fixture failed");currentDocument().selectLayer(linked);check("linkedLayer");
- timelineHidden_=true;refresh();const TimelineRows linkedRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),false);const int linkedRow=linkedRows.index(linked)-currentView().layers;if(!layerContentIcons_.at(linkedRow*3)->timelineVisible)throw std::runtime_error("Ordinary mode lost special content entry");timelineHidden_=false;
+ timelineHidden_=true;refresh();const TimelineRows linkedRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),false);const int linkedRow=linkedRows.index(linked)-currentView().layers;if(!layerContentIcons_.at(linkedRow*6)->timelineVisible)throw std::runtime_error("Ordinary mode lost special content entry");timelineHidden_=false;
  currentDocument().createTilemapLayer(2,2,U"瓦片图层");currentDocument().createGradientMapLayer();currentDocument().addLayer();currentDocument().setLayerBackground(currentDocument().layer().id,true);refresh();
  auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();{ui::Graphics g(image);ui::PaintEvent event(this,&g);onPaint(event);}writeSmokeFrame(image.get(),assets_.parent_path()/"layer-content-icons.bmp");
  replaceDocumentForSmoke(Document(16,16));refresh();for(auto b:layerContentIcons_)if(b->timelineVisible)throw std::runtime_error("Recycled normal row retained special icon");
@@ -1097,7 +1143,7 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
 
       const auto i=layerRows_.size();auto select=[this,i]{selectTimelineLayer(currentView().layers+i);};
 
-      auto row=i==0?layerRow_:timelineButton(U"",select);if(i==0)row->Click.connect(select);row->skinStyle="timeline-row";row->doubleClickLeftOnly=true;row->doubleClick=[this,i]{TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);if(rows.mask(currentView().layers+int(i)))showAttachedMaskMenu(rows.owner(currentView().layers+int(i)),currentDocument().frame().id);else openLayerPropertiesFor(currentView().layers+i);};row->context=[this,i]{prepareLayerContext(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id);showLayerContextMenu(1);};
+      auto row=i==0?layerRow_:timelineButton(U"",select);if(i==0)row->Click.connect(select);row->skinStyle="timeline-row";row->doubleClickLeftOnly=true;row->doubleClick=[this,i]{TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);if(!rows.mask(currentView().layers+int(i)))openLayerPropertiesFor(currentView().layers+i);};row->context=[this,i]{prepareLayerContext(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id);showLayerContextMenu(1);};
 
       row->pointerPress=[this,i](const ui::MouseMessage& mouse){if(processGroupExpandGesture(const_cast<ui::MouseMessage*>(&mouse)))return;beginTimelineGesture(1,currentView().layers+int(i),-1,mouse);};
       // This row alone remains interactive under the property form. Its
@@ -1108,9 +1154,9 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
 
       auto eye=i==0?layerEye_:timelineButton(U"",[this,i]{const auto id=TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id;currentDocument().beginVisibilityGesture();currentDocument().previewVisibilityGesture(id,!visibilityValue(id));currentDocument().commitVisibilityGesture();refresh();});eye->iconSkin=&toolIcons_;eye->skinStyle="timeline-row";eye->context=[this,i]{prepareLayerContext(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id);showLayerContextMenu(1);};eye->pointerPress=[this,i](const ui::MouseMessage& mouse){if(mouse.right()){prepareLayerContext(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id);showLayerContextMenu(1);return;}beginVisibilityGesture(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id,mouse);};
 
-      auto lock=timelineButton(U"",[this,i]{const auto id=TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id;currentDocument().beginLockGesture();currentDocument().previewLockGesture(id,!lockValue(id));currentDocument().commitLockGesture();refresh();});lock->iconSkin=&toolIcons_;lock->skinStyle="timeline-row";lock->context=[this,i]{prepareLayerContext(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id);showLayerContextMenu(1);};lock->pointerPress=[this,i](const ui::MouseMessage& mouse){if(mouse.right()){prepareLayerContext(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id);showLayerContextMenu(1);return;}beginLockGesture(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id,mouse);};
+      auto lock=timelineButton(U"",[this,i]{const auto id=TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id;ui::MouseMessage press(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,{});beginLockGesture(id,press);finishLockGesture();refresh();});lock->iconSkin=&toolIcons_;lock->skinStyle="timeline-row";lock->context=[this,i]{prepareLayerContext(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id);showLayerContextMenu(1);};lock->pointerPress=[this,i](const ui::MouseMessage& mouse){if(mouse.right()){prepareLayerContext(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id);showLayerContextMenu(1);return;}beginLockGesture(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id,mouse);};
 
-      auto autoLink=timelineButton(U"",[this,i]{const auto* layer=TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).layer(int(i)+currentView().layers);if(layer)currentDocument().setLayerAutoLinkAnimationCels(layer->id,!layer->autoLinkAnimationCels);else currentDocument().toggleGroupCollapsed(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id);refresh();});
+      auto autoLink=timelineButton(U"",[this,i]{TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);const auto* node=rows.at(int(i)+currentView().layers);if(!node)return;if(!rows.mask(int(i)+currentView().layers)&&rows.group(int(i)+currentView().layers))currentDocument().toggleGroupCollapsed(node->id);else{ui::MouseMessage press(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,{});beginAutoLinkGesture(node->id,press);finishAutoLinkGesture();}refresh();});
 
       autoLink->skinStyle="timeline-row";autoLink->iconSkin=&toolIcons_;autoLink->pointerPress=[this,i](const ui::MouseMessage& mouse){if(processGroupExpandGesture(const_cast<ui::MouseMessage*>(&mouse)))return;beginAutoLinkGesture(TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).at(int(i)+currentView().layers)->id,mouse);};
 
@@ -1122,12 +1168,13 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
 
       const bool shown=columnShown(2) && int(i)<capacity && int(i)+currentView().layers<visual.size();const int rowY=y+timelineRowsOffset()+int(i)*timelineRowHeight();
 
-      for(auto b:{layerRows_[i],layerEyes_[i],layerLocks_[i],layerAutoLinks_[i]}){b->timelineParentPainted=true;b->timelineVisible=shown;b->setTransparent(columnFloating(2) || pending_!=Pending::None);b->hoverRepaint=[this]{invalidateTimelineGrid();};b->paletteViewport=[this]{return timelineRowViewport();};b->setVisible(shown);b->setEnabled(pending_==Pending::None || (pending_==Pending::LayerOpacity && b==layerRows_[i] && !visual.mask(int(i)+currentView().layers)));}
+      for(auto b:{layerRows_[i],layerEyes_[i],layerLocks_[i],layerAutoLinks_[i]}){b->timelineParentPainted=true;b->timelineVisible=shown;b->setTransparent(columnFloating(2) || (pending_!=Pending::None&&pending_!=Pending::LayerOpacity));b->hoverRepaint=[this]{invalidateTimelineGrid();};b->paletteViewport=[this]{return timelineRowViewport();};b->setVisible(shown);b->setEnabled(pending_==Pending::None || (pending_==Pending::LayerOpacity && b==layerRows_[i] && !visual.mask(int(i)+currentView().layers)));}
 
-      if(!shown)continue;const auto* node=visual.at(int(i)+currentView().layers);const auto* layer=visual.layer(int(i)+currentView().layers);const auto* group=visual.group(int(i)+currentView().layers);auto row=layerRows_[i];row->caption=visual.mask(int(i)+currentView().layers)?(group?U"图层组蒙版":U"图层蒙版"):(group?group->name:layer->name);row->icon=visual.mask(int(i)+currentView().layers)?"layerMask":"";row->timelineDisplayColor=group?group->displayColor:layer->displayColor;row->iconSkin=&toolIcons_;row->timelineAncestorColors=visual.ancestorColors(int(i)+currentView().layers);const auto* nextRow=visual.at(int(i)+currentView().layers+1);row->timelineNextRowDepth=nextRow?nextRow->depth:0;row->timelineCaptionPadding=2+int(row->timelineAncestorColors.size())*TimelineButton::timelineIndentWidth;
-      if(layerTooltips_){const auto tooltip=utf8Text(trimLayerDescription(group?group->description:layer->description));if(layerTooltips_->getTooltipFor(row)!=tooltip){layerTooltips_->removeTooltipFor(row);if(!tooltip.empty())layerTooltips_->addTooltipFor(row,tooltip);}}
+      if(!shown)continue;const auto* node=visual.at(int(i)+currentView().layers);const auto* layer=visual.layer(int(i)+currentView().layers);const auto* group=visual.group(int(i)+currentView().layers);auto row=layerRows_[i];row->caption=visual.mask(int(i)+currentView().layers)?(group?U"图层组蒙版":U"图层蒙版"):(group?group->name:layer->name);row->icon="";row->timelineDisplayColor=group?group->displayColor:layer->displayColor;row->iconSkin=&toolIcons_;row->timelineAncestorColors=visual.ancestorColors(int(i)+currentView().layers);const auto* nextRow=visual.at(int(i)+currentView().layers+1);row->timelineNextRowDepth=nextRow?nextRow->depth:0;row->timelineCaptionPadding=2+int(row->timelineAncestorColors.size())*TimelineButton::timelineIndentWidth;
+      if(layerTooltips_)layerTooltips_->removeTooltipFor(row);
       row->active=group?currentDocument().selectedGroupId()==node->id:node->id==currentDocument().layer().id;row->timelineSelected=currentView().guides&&currentDocument().selectedFrames().empty()&&formal.cels.empty()&&currentView().virtualSlots.empty()&&(group?std::find(currentDocument().selectedGroupIds().begin(),currentDocument().selectedGroupIds().end(),node->id)!=currentDocument().selectedGroupIds().end():selectedLayers.count(node->id)!=0);
-      if(visual.mask(int(i)+currentView().layers)){const auto* mask=timeline::resolvedMask(currentDocument().timeline().state(),visual.owner(int(i)+currentView().layers),currentDocument().frame().id);row->active=mask&&currentDocument().activeMaskId()==mask->id;row->timelineSelected=currentView().guides&&std::find(formal.maskRows.begin(),formal.maskRows.end(),visual.owner(int(i)+currentView().layers))!=formal.maskRows.end();}
+      if(!visual.mask(int(i)+currentView().layers)&&(!currentView().maskSlots.empty()||!formal.maskRows.empty()||!currentDocument().activeMaskId().empty()))row->active=false;
+      if(visual.mask(int(i)+currentView().layers)){const auto* mask=timeline::resolvedMask(currentDocument().timeline().state(),visual.owner(int(i)+currentView().layers),currentDocument().frame().id);row->active=(mask&&currentDocument().activeMaskId()==mask->id)||(currentView().maskAnchor&&currentView().maskAnchor->first==visual.owner(int(i)+currentView().layers)&&!currentView().maskSlots.empty())||(!formal.maskRows.empty()&&formal.maskRows.back()==visual.owner(int(i)+currentView().layers));row->timelineSelected=currentView().guides&&std::find(formal.maskRows.begin(),formal.maskRows.end(),visual.owner(int(i)+currentView().layers))!=formal.maskRows.end();}
       for(auto button:{layerEyes_[i],layerLocks_[i],layerAutoLinks_[i]})button->active=row->active;
       layerAutoLinks_[i]->icon=layer?(layer->autoLinkAnimationCels?"animation-auto-link-on":"animation-auto-link-off"):(std::find(currentDocument().collapsedGroupIds().begin(),currentDocument().collapsedGroupIds().end(),node->id)==currentDocument().collapsedGroupIds().end()?"folderOpen":"folder");if(visual.mask(int(i)+currentView().layers)){const auto* m=timeline::resolvedMask(currentDocument().timeline().state(),visual.owner(int(i)+currentView().layers),currentDocument().frame().id);layerAutoLinks_[i]->icon=m&&m->autoLinkAnimationCels?"animation-auto-link-on":"animation-auto-link-off";}layerAutoLinks_[i]->setEnabled(pending_==Pending::None);place(layerAutoLinks_[i],toDisplay(gfx::Rect(x+24,rowY,12,timelineRowHeight())).offset(0,-currentView().layerRemainder));
       if(visual.mask(int(i)+currentView().layers)){const auto owner=visual.owner(int(i)+currentView().layers);const auto* m=timeline::resolvedMask(currentDocument().timeline().state(),owner,currentDocument().frame().id);const bool exists=pending_==Pending::None&&m;layerEyes_[i]->setEnabled(exists);layerLocks_[i]->setEnabled(exists&&maskLayerControlsAvailable(owner,currentDocument().frame().id));layerAutoLinks_[i]->setEnabled(exists&&maskLayerControlsAvailable(owner,currentDocument().frame().id));}
@@ -1150,9 +1197,34 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
     while(frameCells_.size()<std::size_t(columns*capacity)){const auto slot=frameCells_.size();auto b=timelineButton(U"",[this,slot]{const auto rc=uiLogical(clientBounds());const auto l=columnLayout(rc,2);const int cols=timelineColumns(l);selectTimelineCel(currentView().layers+slot/cols,currentView().frames+slot%cols);});b->skinStyle="timeline-row";b->timelineCel=true;b->context=[this,slot]{const auto rc=uiLogical(clientBounds());const auto l=columnLayout(rc,2);const int cols=timelineColumns(l);if(const auto* cel=TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).cel(currentView().layers+slot/cols,currentView().frames+slot%cols)){prepareCelContext(cel->id);showLayerContextMenu(3);}};frameCells_.push_back(b);}
 
     const auto maskVisualSlots=maskTimelineVisualSlots();
-    for(std::size_t slot=0;slot<frameCells_.size();++slot){auto b=frameCells_[slot];const int row=int(slot)/columns,col=int(slot)%columns,index=currentView().frames+col;const bool shown=columnShown(2) && !timelineHidden_ && row<capacity && row+currentView().layers<visual.size() && index<int(frames.size());b->timelineParentPainted=true;b->timelineVisible=shown;b->setTransparent(columnFloating(2) || pending_!=Pending::None);b->hoverRepaint=[this]{invalidateTimelineGrid();};b->paletteViewport=[this]{return timelineFrameViewport();};b->setVisible(shown);b->setEnabled(pending_==Pending::None);b->pointerPress=[this,row,col](const ui::MouseMessage& mouse){beginTimelineGesture(3,row+currentView().layers,col+currentView().frames,mouse);};if(shown){const auto* cel=visual.cel(row+currentView().layers,index);const bool maskRow=visual.mask(row+currentView().layers);const auto* mask=maskRow?timeline::resolvedMask(currentDocument().timeline().state(),visual.owner(row+currentView().layers),frames[index].id):nullptr;b->timelineCel=mask?true:celHasContent(cel);b->iconSkin=&toolIcons_;b->icon="";b->active=(visual.at(row+currentView().layers)->id==currentDocument().layer().id || currentDocument().selectedGroupId()==visual.at(row+currentView().layers)->id) || frames[index].id==currentDocument().frame().id;b->timelineSelected=currentView().maskSlots.empty() && currentView().guides && (cel?timelineSelectedCels_.count(cel->id)!=0:std::find(currentView().virtualSlots.begin(),currentView().virtualSlots.end(),*visual.slot(row+currentView().layers,index))!=currentView().virtualSlots.end());if(maskRow){b->icon=mask&&!mask->linkedMaskId.empty()?"animation-auto-link-on":"";b->timelineSelected=std::find(maskVisualSlots.begin(),maskVisualSlots.end(),std::make_pair(visual.owner(row+currentView().layers),frames[index].id))!=maskVisualSlots.end();b->active=mask&&currentDocument().activeMaskId()==mask->id;}place(b,toDisplay(gfx::Rect(x+timelineLabelWidth()+col*timelineFrameWidth(),y+timelineRowsOffset()+row*timelineRowHeight(),timelineFrameWidth(),timelineRowHeight())).offset(-currentView().frameRemainder,-currentView().layerRemainder));}}
+    for(std::size_t slot=0;slot<frameCells_.size();++slot){auto b=frameCells_[slot];const int row=int(slot)/columns,col=int(slot)%columns,index=currentView().frames+col;const bool shown=columnShown(2) && !timelineHidden_ && row<capacity && row+currentView().layers<visual.size() && index<int(frames.size());b->timelineParentPainted=true;b->timelineVisible=shown;b->setTransparent(columnFloating(2) || pending_!=Pending::None);b->hoverRepaint=[this]{invalidateTimelineGrid();};b->paletteViewport=[this]{return timelineFrameViewport();};b->setVisible(shown);b->setEnabled(pending_==Pending::None);b->pointerPress=[this,row,col](const ui::MouseMessage& mouse){beginTimelineGesture(3,row+currentView().layers,col+currentView().frames,mouse);};if(shown){const auto* cel=visual.cel(row+currentView().layers,index);const bool maskRow=visual.mask(row+currentView().layers);const auto* mask=maskRow?timeline::resolvedMask(currentDocument().timeline().state(),visual.owner(row+currentView().layers),frames[index].id):nullptr;b->timelineMaskCell=maskRow;b->timelineMaskMarkerSelected=false;b->timelineCel=mask?true:celHasContent(cel);b->iconSkin=&toolIcons_;b->icon="";b->active=(visual.at(row+currentView().layers)->id==currentDocument().layer().id || currentDocument().selectedGroupId()==visual.at(row+currentView().layers)->id) || frames[index].id==currentDocument().frame().id;b->timelineSelected=currentView().maskSlots.empty() && currentView().guides && (cel?timelineSelectedCels_.count(cel->id)!=0:std::find(currentView().virtualSlots.begin(),currentView().virtualSlots.end(),*visual.slot(row+currentView().layers,index))!=currentView().virtualSlots.end());if(!maskRow&&(!currentView().maskSlots.empty()||!formal.maskRows.empty()||!currentDocument().activeMaskId().empty()))b->active=frames[index].id==currentDocument().frame().id;
+    if(maskRow){
+      const auto owner=visual.owner(row+currentView().layers);
+      const bool rowSelected=currentView().guides&&currentDocument().selectedFrames().empty()&&std::find(formal.maskRows.begin(),formal.maskRows.end(),owner)!=formal.maskRows.end();
+      const bool cellSelected=std::find(maskVisualSlots.begin(),maskVisualSlots.end(),std::make_pair(owner,frames[index].id))!=maskVisualSlots.end();
+      const bool frameSelected=currentView().guides&&selectedFrames.count(frames[index].id)!=0;
+      const bool current=mask&&currentDocument().activeMaskId()==mask->id&&frames[index].id==currentDocument().frame().id;
+      const bool ordinaryContext=currentView().maskSlots.empty()&&formal.maskRows.empty()&&currentDocument().activeMaskId().empty();
+      bool selectedColumn=false;for(const auto& key:maskVisualSlots)selectedColumn=selectedColumn||key.second==frames[index].id;
+      if(ordinaryContext)for(const auto& id:formal.cels){const auto* c=currentDocument().timeline().findCelById(id);selectedColumn=selectedColumn||(c&&c->frameId==frames[index].id);}
+      const bool enabledFrame=!currentPlayback().playing||!frames[index].disabled;
+      b->icon="";b->timelineSelected=currentView().guides&&cellSelected;
+      b->timelineMaskMarkerSelected=rowSelected||frameSelected||cellSelected||current;
+      b->active=rowSelected||frameSelected||cellSelected||(enabledFrame&&(current||selectedColumn||frames[index].id==currentDocument().frame().id));
+      if(!enabledFrame)b->active=false;
+    }place(b,toDisplay(gfx::Rect(x+timelineLabelWidth()+col*timelineFrameWidth(),y+timelineRowsOffset()+row*timelineRowHeight(),timelineFrameWidth(),timelineRowHeight())).offset(-currentView().frameRemainder,-currentView().layerRemainder));}}
 
-    for(std::size_t slot=0;slot<frameCells_.size();++slot){const auto b=frameCells_[slot];const int row=int(slot)/columns,col=int(slot)%columns;const timeline::Cel* cel=b->timelineVisible?visual.cel(row+currentView().layers,currentView().frames+col):nullptr;bindTimelineThumbnail(slot,cel);if(b->timelineVisible&&visual.mask(row+currentView().layers)){const auto* m=timeline::resolvedMask(currentDocument().timeline().state(),visual.owner(row+currentView().layers),currentDocument().timeline().state().frames[currentView().frames+col].id);b->icon=m?"layerMask":"";b->timelineCel=bool(m);}else if(timelineThumbnailSize())b->timelineCel=false;}
+    for(std::size_t slot=0;slot<frameCells_.size();++slot){const auto b=frameCells_[slot];const int row=int(slot)/columns,col=int(slot)%columns;const timeline::Cel* cel=b->timelineVisible?visual.cel(row+currentView().layers,currentView().frames+col):nullptr;bindTimelineThumbnail(slot,cel);if(b->timelineVisible&&visual.mask(row+currentView().layers)){const auto* m=timeline::resolvedMask(currentDocument().timeline().state(),visual.owner(row+currentView().layers),currentDocument().timeline().state().frames[currentView().frames+col].id);b->icon="";b->timelineCel=bool(m);
+      if(b->cancelTimelineImage)b->cancelTimelineImage();b->cancelTimelineImage={};
+      const int size=timelineThumbnailSize()*uiScale;
+      const auto owner=visual.owner(row+currentView().layers),frame=currentDocument().timeline().state().frames[currentView().frames+col].id;
+      std::ostringstream key;key<<currentDocument().identity()<<':'<<owner<<':'<<frame<<':'<<size<<':'<<currentDocument().revision()<<':'<<currentDocument().contentRevision()<<':'<<currentDocument().gradientRevision();
+      if(!m||!size){b->timelineImage.reset();b->timelineImageKey.clear();}
+      else if(b->timelineImageKey!=key.str()){
+        b->timelineImageKey=key.str();const auto pixels=renderMaskThumbnailPixels(currentDocument(),*m,size);
+        b->timelineImage=os::instance()->makeRgbaSurface(size,size);uploadRgbaRegion(*b->timelineImage,pixels.data(),size,size,size);
+      }
+      if(size)b->timelineCel=false;}else {b->timelineImage.reset();b->timelineImageKey.clear();if(timelineThumbnailSize())b->timelineCel=false;}}
 
     thumbnailCache_.prune();
 
@@ -1180,11 +1252,11 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
 
     const auto quick=layerquick::visible(layerQuickActions_,[this](const std::string& id){return menuCommands_.connected(id);});
 
-    const int quickRight=rc.x+l.workX+l.workW-20-uiGap-15;
+    const int quickRight=rc.x+l.workX+l.workW-20;
 
-    for(std::size_t i=0;i<layerQuickButtons_.size();++i){auto b=layerQuickButtons_[i];const int buttonX=quickRight-int(quick.size()-i)*(15+uiGap);const bool shown=columnShown(2)&&!hideSideActions&&i<quick.size() && toDisplay(gfx::Rect(buttonX,y+19,15,16)).x>=(timelineHidden_?toDisplay(gfx::Rect(x,y,1,1)).x:timelineInactive_[7]->bounds().x2()+uiGap*uiScale);b->setVisible(shown);if(shown){const auto id=quick[i].id;b->icon=layerquick::find(id)->icon;place(b,toDisplay(gfx::Rect(buttonX,y+19,15,16)));b->setEnabled(pending_==Pending::None && menuCommands_.enabled(id));}}
+    for(std::size_t i=0;i<layerQuickButtons_.size();++i){auto b=layerQuickButtons_[i];const int buttonX=quickRight-int(quick.size()-i)*14;const bool shown=columnShown(2)&&!hideSideActions&&i<quick.size() && toDisplay(gfx::Rect(buttonX,y+19,15,15)).x>=(timelineHidden_?toDisplay(gfx::Rect(x,y,1,1)).x:timelineInactive_[7]->bounds().x2()+uiGap*uiScale);b->setVisible(shown);if(shown){const auto id=quick[i].id;b->icon=layerquick::find(id)->icon;b->columnHeaderAction=true;place(b,toDisplay(gfx::Rect(buttonX,y+19,15,15)));b->setEnabled(pending_==Pending::None && menuCommands_.enabled(id));}}
 
-    layerQuickSettings_->setBounds(toDisplay(gfx::Rect(quickRight,y+19,15,16)));layerQuickSettings_->setVisible(columnShown(2));layerQuickSettings_->setEnabled(pending_==Pending::None);
+    layerQuickSettings_->columnHeaderAction=true;layerQuickSettings_->setBounds(toDisplay(gfx::Rect(quickRight,y+19,15,15)));layerQuickSettings_->setVisible(columnShown(2));layerQuickSettings_->setEnabled(pending_==Pending::None);
 
     layoutHiddenTimelineRows();
     layoutLayerContentIcons();
@@ -1192,7 +1264,7 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
 
     const bool enabled=pending_==Pending::None;
 
-    for(auto b:{layerProperties_}){b->setEnabled(enabled && (!formal.layers.empty()||currentDocument().hasSelectedGroups()));b->setVisible(columnShown(2));}
+    for(auto b:{layerProperties_}){b->setEnabled(enabled && (!formal.layers.empty()||currentDocument().hasSelectedGroups()));b->setVisible(false);}
 
 
 
@@ -1479,6 +1551,26 @@ void Editor::paintTimelineGrid(ui::Graphics& g) {InteractionScope interactionSco
       const int visible=std::min(columns,int(frames.size())-currentView().frames);
 
       for(int row=0;!timelineHidden_&&row<rows;++row) {
+        if(visual.mask(row+currentView().layers)){
+          // deriveTimelineLinks: only mask roots link mask slots. Never borrow
+          // the owner's cel links. Contiguous masks form square blocks; gaps
+          // retain individual slots joined by a thin connector.
+          std::map<std::string,std::vector<int>> groups;
+          const auto owner=visual.owner(row+currentView().layers);
+          for(int col=0;col<visible;++col)if(const auto* m=timeline::resolvedMask(currentDocument().timeline().state(),owner,frames[currentView().frames+col].id))groups[m->id].push_back(col);
+          const int mx=l.workX+5+timelineLabelWidth()+(timelineFrameWidth()-7)/2+1;
+          const int my=l.layerTop+timelineRowsOffset()+row*timelineRowHeight()+1+(timelineRowHeight()-7)/2;
+          for(const auto& entry:groups){const auto& linked=entry.second;if(linked.size()<2)continue;
+            for(std::size_t n=1;n<linked.size();++n){const int first=linked[n-1],last=linked[n];
+
+
+              const gfx::Rect connector(mx+first*timelineFrameWidth()+6,my+(last-first==1?0:2),(last-first)*timelineFrameWidth()-5,last-first==1?7:3);
+              if(last-first==1)skin_.draw(g,"timeline.linked-dot",{mx+first*timelineFrameWidth(),my,7+(last-first)*timelineFrameWidth(),7});
+              else {g.fillRect(skin_["timelineInk"],connector);g.drawRect(skin_["timelineGrid"],connector);}
+            }
+          }
+          continue;
+        }
         const auto* visualLayer=visual.layer(row+currentView().layers);if(!visualLayer)continue;
         const auto& layer=*visualLayer;
         for(int col=0;col<visible;) {
@@ -1521,7 +1613,7 @@ void Editor::paintTimelineGrid(ui::Graphics& g) {InteractionScope interactionSco
 
     {UiPaintScale scale(g);
 
-    if(timelineGesture_.kind && timelineGesture_.canMove && timelineGesture_.moved && timelineGesture_.kind!=3){const auto l=columnLayout(uiLogical(bounds()),2);const auto& d=timelineGesture_;if(d.kind==1){const int row=d.targetRow-currentView().layers+(d.after?1:0);skin_.drawSelectionBorder(g,uiPhysical(gfx::Rect(l.workX+41,l.layerTop+timelineRowsOffset()+row*timelineRowHeight(),timelineLabelWidth()-36+std::min(timelineColumns(l),int(currentDocument().timeline().state().frames.size())-currentView().frames)*timelineFrameWidth()+1,1)),false);}else{const int col=d.targetColumn-currentView().frames+(d.after?1:0);skin_.drawSelectionBorder(g,uiPhysical(gfx::Rect(l.workX+5+timelineLabelWidth()+col*timelineFrameWidth(),l.layerTop+timelineHeaderOffset(),1,std::min(timelineCapacity(l),TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).size()-currentView().layers)*timelineRowHeight()+timelineHeaderHeight()+1)),false);}}
+    if(timelineGesture_.kind && timelineGesture_.canMove && timelineGesture_.moved && timelineGesture_.kind!=3&&timelineGesture_.kind!=4){const auto l=columnLayout(uiLogical(bounds()),2);const auto& d=timelineGesture_;if(d.kind==1){const int row=d.targetRow-currentView().layers+(d.after?1:0);skin_.drawSelectionBorder(g,uiPhysical(gfx::Rect(l.workX+41,l.layerTop+timelineRowsOffset()+row*timelineRowHeight(),timelineLabelWidth()-36+std::min(timelineColumns(l),int(currentDocument().timeline().state().frames.size())-currentView().frames)*timelineFrameWidth()+1,1)),false);}else{const int col=d.targetColumn-currentView().frames+(d.after?1:0);skin_.drawSelectionBorder(g,uiPhysical(gfx::Rect(l.workX+5+timelineLabelWidth()+col*timelineFrameWidth(),l.layerTop+timelineHeaderOffset(),1,std::min(timelineCapacity(l),TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_).size()-currentView().layers)*timelineRowHeight()+timelineHeaderHeight()+1)),false);}}
 
     }
 
@@ -1637,7 +1729,7 @@ bool Editor::processTimelineInput(ui::Message* msg){
 
     if(pending_==Pending::None && columnShown(2) && msg->type()==ui::kDoubleClickMessage && static_cast<ui::MouseMessage*>(msg)->left()){const auto point=static_cast<ui::MouseMessage*>(msg)->position();for(std::size_t col=0;col<frameHeaders_.size();++col)if(frameHeaders_[col]->timelineVisible && frameHeaders_[col]->bounds().contains(point)){openFramePropertiesFor(currentView().frames+col);return true;}}
 
-    if(pending_==Pending::None && columnShown(2) && msg->type()==ui::kDoubleClickMessage && static_cast<ui::MouseMessage*>(msg)->left()){const auto point=static_cast<ui::MouseMessage*>(msg)->position();for(auto icon:layerContentIcons_)if(icon->timelineVisible&&icon->bounds().contains(point)&&timelineRowViewport().contains(point))return true;for(std::size_t row=0;row<layerRows_.size();++row)if(layerRows_[row]->timelineVisible && layerRows_[row]->bounds().contains(point)){TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);if(rows.mask(currentView().layers+int(row)))showAttachedMaskMenu(rows.owner(currentView().layers+int(row)),currentDocument().frame().id);else openLayerPropertiesFor(currentView().layers+row);return true;}}
+    if(pending_==Pending::None && columnShown(2) && msg->type()==ui::kDoubleClickMessage && static_cast<ui::MouseMessage*>(msg)->left()){const auto point=static_cast<ui::MouseMessage*>(msg)->position();for(auto icon:layerContentIcons_)if(icon->timelineVisible&&icon->bounds().contains(point)&&timelineRowViewport().contains(point))return true;for(std::size_t row=0;row<layerRows_.size();++row)if(layerRows_[row]->timelineVisible && layerRows_[row]->bounds().contains(point)){TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);if(!rows.mask(currentView().layers+int(row)))openLayerPropertiesFor(currentView().layers+row);return true;}}
 
     if(msg->type()==ui::kFocusLeaveMessage)stopCelNavigation();
 

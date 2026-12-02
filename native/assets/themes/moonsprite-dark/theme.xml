@@ -28,6 +28,7 @@
     <color id="groupClickedInk" value="#C0C0C0" />
   </colors>
   <parts>
+    <part id="palette_resize_grip" x="0" y="788" w="3" h="5" />
     <part id="frame" x="60" y="0" w1="3" w2="3" w3="3" h1="3" h2="3" h3="3" />
     <part id="tab" x="72" y="0" w1="3" w2="3" w3="3" h1="3" h2="6" h3="0" />
     <part id="field" x="84" y="0" w1="1" w2="7" w3="1" h1="1" h2="7" h3="1" />
@@ -292,6 +293,7 @@
     <part id="lua_radio.hover" x="30" y="776" w1="1" w2="1" w3="1" h1="1" h2="1" h3="1" />
   </parts>
   <styles>
+    <style id="palette_resize_grip"><icon part="palette_resize_grip" /></style>
     <style id="role_button.normal">
       <background-border part="role_button_normal" />
     </style>

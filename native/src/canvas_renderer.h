@@ -4,6 +4,7 @@
 #include "layer_compositor.h"
 #include "os/os.h"
 #include "ui/graphics.h"
+#include "gfx/region.h"
 #include "include/core/SkBitmap.h"
 namespace moon {
 // Legacy view transforms use Number-sized coordinates. Keep physical widget
@@ -47,6 +48,7 @@ class CanvasRenderer {
   std::vector<PixelRegion> tilemapPreviewRegions_;bool tilemapPreviewLocal_=false;
   bool syncTilemapPreview(const Document&,const std::string&,bool eligible);
   PixelRegion pendingChange_,gradientBounds_;std::uint64_t gradientRevision_=0,floatingRevision_=0;
+  gfx::Region pendingRegions_;
   SkBitmap checker_;
   gfx::Color checkerA_=0,checkerB_=0;
 public:
@@ -56,8 +58,9 @@ public:
   void noteChange(const Document& document);
   void sync(const Document& document);
   void syncFrame(const Document& document,const std::string& frame);
-  void draw(ui::Graphics& g,const gfx::RectT<double>& target,double pixelScale,gfx::Color a,gfx::Color b,int checkerSize=16);
+  void draw(ui::Graphics& g,const gfx::RectT<double>& target,double pixelScale,gfx::Color a,gfx::Color b,int checkerSize=16,bool smoothMinification=false);
   std::uint64_t uploadedPixels() const {return uploadedPixels_;}
+  const os::SurfaceRef& contrastSource() const {return content_;}
   unsigned uploads() const {return uploads_;}
 };
 }

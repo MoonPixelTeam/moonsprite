@@ -33,7 +33,7 @@ void Editor::syncReferencePanels(){
 }
 void Editor::layoutReferencePanel(){
  if(!referencePanel_)return;const bool show=columnShown(9)&&!homeOpen_;referencePanel_->setVisible(show);if(!show)return;
- auto chrome=PanelChromeLayout(columnFrame(9),columnFrameTop(9)==0,0);if(columnFloating(9)){const auto frame=columnFrame(9);chrome.content={frame.x+UiSpacing::related,FloatingColumnChrome::bodyTop(frame),frame.w-2*UiSpacing::related,std::max(0,frame.y2()-UiSpacing::related-FloatingColumnChrome::bodyTop(frame))};}
+ auto chrome=columnChrome(9);if(columnFloating(9)){const auto frame=columnFrame(9);chrome.content={frame.x+UiSpacing::related,FloatingColumnChrome::bodyTop(frame),frame.w-2*UiSpacing::related,std::max(0,frame.y2()-UiSpacing::related-FloatingColumnChrome::bodyTop(frame))};}
  referencePanel_->setBounds(toDisplay(chrome.content));
 }
 void Editor::openReferenceWindow(const std::string& id){

@@ -7,6 +7,7 @@
 #include "native_preferences_language.h"
 #include "palette_extraction_language.h"
 #include "native_control_motion.h"
+#include "native_ui_motion_layers.h"
 #include "component_library_dialog.h"
 #include "editor_theme.h"
 #include "ui_frame_capture.h"
@@ -107,6 +108,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
       if(!currentView().showSelectionOutline || !currentDocument().selection() || !documentOpen_ || homeOpen_ || !isVisible()){antsTimer_.stop();return;}
 
+      if(floatingDragging_||selectionBoxDragging_)return;
       antsOffset_=(antsOffset_+1)&7;
       if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){invalidateRect(canvasViewport());return;}
 
@@ -142,7 +144,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     canvasVertical_->changed=[this](int value){const auto v=canvasViewport();const auto b=canvasDisplayBounds();const double start=v.y,page=v.h,size=b.h;const double upper=clampVirtualCanvasAxis(INFINITY,start,page,size),lower=clampVirtualCanvasAxis(-INFINITY,start,page,size),unit=std::max(1.,(upper-lower+page)/(INT_MAX-1.));panCanvasDisplay(0,upper-value*unit-b.y);constrainCanvas();saveDocumentView();invalidateRect(canvasViewport());};
 
-    paletteGrowthHandle_=button(U"Ⅱ",[]{});paletteGrowthHandle_->centerCaption=true;paletteGrowthHandle_->skinStyle="button";paletteGrowthHandle_->pointerPress=[this](const ui::MouseMessage& mouse){beginPaletteGrowth(mouse);};paletteGrowthHandle_->paletteViewport=[this]{return paletteViewportBounds();};
+    paletteGrowthHandle_=button(U"",[]{});paletteGrowthHandle_->centerCaption=true;paletteGrowthHandle_->skinStyle="palette-resize";paletteGrowthHandle_->setTransparent(true);paletteGrowthHandle_->pointerPress=[this](const ui::MouseMessage& mouse){beginPaletteGrowth(mouse);};paletteGrowthHandle_->paletteViewport=[this]{return paletteViewportBounds();};
 
     paletteHorizontalBar_=scroll(false);paletteHorizontalBar_->changed=[this](int value){currentView().paletteScrollX=value;layoutPalette(0);invalidateRect(paletteContentBounds());};
 
@@ -233,7 +235,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     for(const auto icon:{"playback-first","playback-previous","playback-play","playback-next","playback-last","onion","plus","delete","plus","newFolder","lock","link"}){const auto index=timelineInactive_.size();auto b=timelineButton(U"",[this,index]{switch(index){case 0:toolbarSelectFrame(0);break;case 1:toolbarStepFrame(-1);break;case 2:togglePlayback();break;case 3:toolbarStepFrame(1);break;case 4:toolbarSelectFrame(currentDocument().timeline().state().frames.size()-1);break;case 5:toggleOnion();break;case 6:frameAction(1);break;case 7:deleteTimelineItems();break;case 8:createLayer();break;}});b->iconSkin=&toolIcons_;b->icon=icon;b->skinStyle=index<10?"icon_button":"timeline-row";if(index<10){b->iconGroupIndex=int(index<5?index:index<8?index-5:index-8);b->iconGroupCount=index<5?5:3;}timelineInactive_.push_back(b);if(index==5)b->context=[this]{showOnionMenu();};if(index==2)b->context=[this]{showPlaybackMenu();};}
 
-    layerEye_=timelineButton(U"",[this]{const auto& layer=currentDocument().timeline().state().layers.at(currentView().layers);currentDocument().beginVisibilityGesture();currentDocument().previewVisibilityGesture(layer.id,!layer.visible);currentDocument().commitVisibilityGesture();refresh();});layerEye_->iconSkin=&toolIcons_;layerEye_->skinStyle="timeline-row";
+    layerEye_=timelineButton(U"",[this]{const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);const auto* node=rows.at(currentView().layers);if(!node)return;const auto id=node->id;currentDocument().beginVisibilityGesture();currentDocument().previewVisibilityGesture(id,!visibilityValue(id));currentDocument().commitVisibilityGesture();refresh();});layerEye_->iconSkin=&toolIcons_;layerEye_->skinStyle="timeline-row";
 
     layerRow_=timelineButton(currentDocument().layer().name,[]{});
 
@@ -320,7 +322,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     paletteInput_->accept=[this]{resolve(pending_==Pending::PaletteSave || pending_==Pending::BrushFolderName || pending_==Pending::PaletteName || pending_==Pending::PaletteExtract || pending_==Pending::LayerOpacity);};
 
-    paletteInput_->Change.connect([this]{if(pending_==Pending::BrushFolderName&&!status_.empty()){status_.clear();refresh();}if(pending_==Pending::PaletteSave)paletteSaveName_=unicodeText(paletteInput_->text());if(pending_==Pending::LayerOpacity){const auto name=unicodeText(paletteInput_->text());previewLayerProperty(*this,LayerPropertyField::Name,[this,name]{currentDocument().previewLayerName(name);});refresh();}if(pending_==Pending::OnionValue)previewOnionValue();});
+    paletteInput_->Change.connect([this]{if(pending_==Pending::BrushFolderName&&!status_.empty()){status_.clear();refresh();}if(pending_==Pending::PaletteSave)paletteSaveName_=unicodeText(paletteInput_->text());if(pending_==Pending::LayerOpacity){const auto name=unicodeText(paletteInput_->text());previewLayerProperty(*this,LayerPropertyField::Name,[this,name]{currentDocument().previewLayerName(name);});}if(pending_==Pending::OnionValue)previewOnionValue();});
 
     paletteInput_->cancel=[this]{resolve(false);};
 
@@ -342,6 +344,23 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     panelDockTimer_.Tick.connect([this]{tickPanelGesture();});
 
+    auto hostClip=std::make_shared<ui_motion::HostPaintClip>();
+    hostClip->clip=[this](ui::Widget& widget,gfx::Region region){
+      auto direct=&widget;while(direct->parent()&&direct->parent()!=this)direct=direct->parent();
+      if(modalControl(direct)||direct==modalSurface_)return region;
+      if(pending_!=Pending::None&&modalSurface_&&modalSurface_->isVisible())
+        region-=gfx::Region(modalSurface_->bounds());
+      if(region.isEmpty())return region;
+      const int own=widgetColumn(direct);const auto geometry=columnGeometry(uiLogical(clientBounds()));
+      for(const auto& pane:documentPanes_.floating)if(pane.pinned&&(direct->getProperty("moonsprite.document-pane."+pane.document)||direct->getProperty("moonsprite.document-controls."+pane.document)))return region;
+      for(int id=0;id<panels::columnCount;++id)if(geometry.shown[id]&&columnFloating(id)){
+        if(ui_motion::enteringColumn(*this,id))continue;
+        if(own>=0&&docking_.groupOf(own)==docking_.groupOf(id))continue;
+        if(own>=0&&columnFloating(own)&&(groupFocus(id)<groupFocus(own)||(groupFocus(id)==groupFocus(own)&&docking_.groupOf(id)<docking_.groupOf(own))))continue;
+        const auto r=geometry.panel[id];region-=gfx::Region(toDisplay({r.x,r.y,r.w,r.h}));
+      }
+      return region;
+    };setProperty(hostClip);
     modalSurface_=new FloatingColumnSurface;addChild(modalSurface_);
 
     modalSurface_->paint=[this](ui::Graphics& child){const auto clip=child.getClipBounds().offset(modalSurface_->bounds().origin()-bounds().origin());ui::Graphics g(child.display(),base::AddRef(child.getInternalSurface()),bounds().x,bounds().y);g.saveClip();g.clipRect(clip);paintDialog(g);g.restoreClip();};
@@ -374,13 +393,13 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     if(!smoke_)try{colorPicker_->setQuantization(loadColorPickerQuantization(palettePreferencePath().parent_path()/"color-picker-quantization-v1.txt"));}catch(const std::exception& e){pickerQuantizationReadable_=false;status_=unicodeText(e.what());}
 
-    pickerScheme_=button(U"",[this]{colorPicker_->finishInteraction();auto at=pickerScheme_->bounds();configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));showColorPickerSchemeMenu(*this,font_,skin_,toolIcons_,colorPicker_->scheme(),{at.x,at.y2()},display(),[this](ColorPickerScheme scheme){colorPicker_->setScheme(scheme);if(!smoke_&&pickerSchemeReadable_)try{saveColorPickerScheme(palettePreferencePath().parent_path()/"color-picker-scheme-v1.txt",scheme);}catch(const std::exception& e){status_=U"调色盘方案保存失败："+unicodeText(e.what());}refresh();},colorPicker_->moonField(),[this](PickerMoonField field){colorPicker_->setMoonField(field);if(!smoke_&&pickerMoonFieldReadable_)try{saveColorPickerMoonField(palettePreferencePath().parent_path()/"color-picker-moon-field-v1.txt",field);}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();},colorPicker_->quantization(),[this](PickerQuantization config){colorPicker_->setQuantization(config);if(!smoke_&&pickerQuantizationReadable_)try{saveColorPickerQuantization(palettePreferencePath().parent_path()/"color-picker-quantization-v1.txt",config);}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();},false);requestFocus();});pickerScheme_->iconSkin=&toolIcons_;pickerScheme_->icon="moreLines";
+    pickerScheme_=button(U"",[this]{colorPicker_->finishInteraction();auto at=pickerScheme_->bounds();configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));showColorPickerSchemeMenu(*this,font_,skin_,toolIcons_,colorPicker_->scheme(),{at.x,at.y2()},display(),[this](ColorPickerScheme scheme){colorPicker_->setScheme(scheme);if(!smoke_&&pickerSchemeReadable_)try{saveColorPickerScheme(palettePreferencePath().parent_path()/"color-picker-scheme-v1.txt",scheme);}catch(const std::exception& e){status_=U"调色盘方案保存失败："+unicodeText(e.what());}refresh();},colorPicker_->moonField(),[this](PickerMoonField field){colorPicker_->setMoonField(field);if(!smoke_&&pickerMoonFieldReadable_)try{saveColorPickerMoonField(palettePreferencePath().parent_path()/"color-picker-moon-field-v1.txt",field);}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();},colorPicker_->quantization(),[this](PickerQuantization config){colorPicker_->setQuantization(config);if(!smoke_&&pickerQuantizationReadable_)try{saveColorPickerQuantization(palettePreferencePath().parent_path()/"color-picker-quantization-v1.txt",config);}catch(const std::exception& e){status_=unicodeText(e.what());}refresh();},true);requestFocus();});pickerScheme_->iconSkin=&toolIcons_;pickerScheme_->icon="moreLines";
 
-    colorPicker_->changed=[this](Pixel color,bool secondary){setSharedColor(color,secondary);refresh();};
+    colorPicker_->changed=[this](Pixel color,bool secondary){setSharedColor(color,secondary);syncPaletteButtons();pickerPrimary_->swatch=currentDocument().displayPalette().primary;pickerSecondary_->swatch=currentDocument().displayPalette().secondary;pickerPrimary_->invalidate();pickerSecondary_->invalidate();for(auto button:{eyedropperForegroundButton_,eyedropperBackgroundButton_})if(button){button->swatch=button==eyedropperForegroundButton_?currentDocument().displayPalette().primary:currentDocument().displayPalette().secondary;button->invalidate();}colorPicker_->syncColors(currentDocument().displayPalette().primary,currentDocument().displayPalette().secondary);for(auto& picker:pickerColumns_)if(picker.picker)picker.picker->syncColors(currentDocument().displayPalette().primary,currentDocument().displayPalette().secondary);if(gradientPending_){gradientRequest_=true;gradientTick();}updateNavigationCursor();const auto damage=brushPreviewDamage(paletteMousePosition_);if(!damage.isEmpty())invalidateRect(damage);};
 
-    pickerPrimary_=button(U"",[this]{showRoleColorEditor(false);});pickerPrimary_->colorRole=true;
+    pickerPrimary_=button(U"",[this]{showRoleColorEditor(false,pickerPrimary_);});pickerPrimary_->colorRole=true;
 
-    pickerSecondary_=button(U"",[this]{showRoleColorEditor(true);});pickerSecondary_->colorRole=true;
+    pickerSecondary_=button(U"",[this]{showRoleColorEditor(true,pickerSecondary_);});pickerSecondary_->colorRole=true;
     bindGlobalColorDrag(*pickerPrimary_,[this](Pixel c){setSharedColor(c,false);refresh();});
     bindGlobalColorDrag(*pickerSecondary_,[this](Pixel c){setSharedColor(c,true);refresh();});
 
@@ -416,18 +435,18 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     layerTooltips_=new ui::TooltipManager;addChild(layerTooltips_);
 
-    layerDescription_=new PixelTextArea(font_,skin_);addChild(layerDescription_);layerDescription_->setVisible(false);layerDescription_->changed=[this](const std::u32string& text){previewLayerProperty(*this,LayerPropertyField::Description,[this,text]{currentDocument().previewLayerDescription(text);});refresh();};layerDescription_->cancel=[this]{resolve(false);};
+    layerDescription_=new PixelTextArea(font_,skin_);addChild(layerDescription_);layerDescription_->setVisible(false);
 
-    layerDisplayColor_=button(U"",[this]{if(pending_!=Pending::LayerOpacity)return;if(!colorEditorPopup_)colorEditorPopup_=std::make_unique<ColorEditorPopup>(font_,skin_,toolIcons_,smoke_?assets_.parent_path()/"color-editor-smoke-size.txt":palettePreferencePath().parent_path()/"color-editor-role-size.txt");std::vector<Pixel> colors;for(const auto& c:currentDocument().palette().entries)if(c.id)colors.push_back(c.color);colorEditorPopup_->open(layerDisplayColor_->bounds(),bounds(),layerDisplayColor_->swatch,preferenceMessage(*this,U"layers.colorControl"),colors,[this](Pixel color){if(pending_==Pending::LayerOpacity){previewLayerProperty(*this,LayerPropertyField::Color,[this,color]{currentDocument().previewLayerDisplayColor(color);});layerDisplayColor_->swatch=color;layerNoColor_->active=false;refresh();}},{});});layerDisplayColor_->colorRole=true;layerDisplayColor_->setVisible(false);
-    bindGlobalColorDrag(*layerDisplayColor_,[this](Pixel c){if(pending_==Pending::LayerOpacity){previewLayerProperty(*this,LayerPropertyField::Color,[this,c]{currentDocument().previewLayerDisplayColor(c);});layerDisplayColor_->swatch=c;layerNoColor_->active=false;refresh();}});
+    layerDisplayColor_=button(U"",[this]{if(pending_!=Pending::LayerOpacity)return;if(!colorEditorPopup_)colorEditorPopup_=std::make_unique<ColorEditorPopup>(font_,skin_,toolIcons_,smoke_?assets_.parent_path()/"color-editor-smoke-size.txt":palettePreferencePath().parent_path()/"color-editor-role-size.txt");std::vector<Pixel> colors;for(const auto& c:currentDocument().palette().entries)if(c.id)colors.push_back(c.color);std::vector<Pixel> presets{0};presets.insert(presets.end(),runtimePreferences_.layerDisplayColors.begin(),runtimePreferences_.layerDisplayColors.end());colorEditorPopup_->setQuickPresets(presets);colorEditorPopup_->open(layerDisplayColor_->bounds(),bounds(),layerDisplayColor_->swatch,preferenceMessage(*this,U"layers.colorControl"),colors,[this](Pixel color){if(pending_==Pending::LayerOpacity){if(color==0){layerNoColor_->Click();layerDisplayColor_->swatch=0;}else{previewLayerProperty(*this,LayerPropertyField::Color,[this,color]{currentDocument().previewLayerDisplayColor(color);});layerDisplayColor_->swatch=color;layerNoColor_->active=false;}invalidateRect(dialogDisplayBounds());}},{});});layerDisplayColor_->colorRole=true;layerDisplayColor_->setVisible(false);
+    bindGlobalColorDrag(*layerDisplayColor_,[this](Pixel c){if(pending_==Pending::LayerOpacity){previewLayerProperty(*this,LayerPropertyField::Color,[this,c]{currentDocument().previewLayerDisplayColor(c);});layerDisplayColor_->swatch=c;layerNoColor_->active=false;invalidateRect(dialogDisplayBounds());}});
 
-    layerNoColor_=button(U"无色",[this]{previewLayerProperty(*this,LayerPropertyField::Color,[this]{currentDocument().previewLayerDisplayColor({});});layerDisplayColor_->swatch=0xffff7929u;layerNoColor_->active=true;refresh();});layerNoColor_->setVisible(false);
+    layerNoColor_=button(U"无色",[this]{previewLayerProperty(*this,LayerPropertyField::Color,[this]{currentDocument().previewLayerDisplayColor({});});layerDisplayColor_->swatch=0xffff7929u;layerNoColor_->active=true;invalidateRect(dialogDisplayBounds());});layerNoColor_->setVisible(false);
 
-    layerBlendMode_=new PixelDropdown(font_,skin_);addChild(layerBlendMode_);layerBlendMode_->setOptions({U"正常",U"变暗",U"正片叠底",U"颜色加深",U"线性加深",U"变亮",U"滤色",U"颜色减淡",U"线性减淡（添加）",U"叠加",U"柔光",U"强光",U"亮光",U"线性光",U"点光",U"实色混合",U"差值",U"排除",U"减去",U"划分",U"色相",U"饱和度",U"颜色",U"明度"});layerBlendMode_->setVisible(false);layerBlendMode_->changed=[this](int index){previewLayerProperty(*this,LayerPropertyField::Blend,[this,index]{currentDocument().previewLayerBlendMode(std::string(layerBlendModeName(LayerBlendMode(index))));});refresh();};
+    layerBlendMode_=new PixelDropdown(font_,skin_);addChild(layerBlendMode_);layerBlendMode_->setOptions({U"正常",U"变暗",U"正片叠底",U"颜色加深",U"线性加深",U"变亮",U"滤色",U"颜色减淡",U"线性减淡（添加）",U"叠加",U"柔光",U"强光",U"亮光",U"线性光",U"点光",U"实色混合",U"差值",U"排除",U"减去",U"划分",U"色相",U"饱和度",U"颜色",U"明度"});layerBlendMode_->setVisible(false);layerBlendMode_->changed=[this](int index){previewLayerProperty(*this,LayerPropertyField::Blend,[this,index]{currentDocument().previewLayerBlendMode(std::string(layerBlendModeName(LayerBlendMode(index))));});invalidateRect(dialogDisplayBounds());};
 
     layerOpacityRange_=new PixelSlider(font_,skin_);addChild(layerOpacityRange_);layerOpacityRange_->setVisible(false);
 
-    layerOpacityRange_->changed=[this](int value){previewLayerProperty(*this,LayerPropertyField::Opacity,[this,value]{currentDocument().previewLayerOpacity(value/100.0);});invalidate();};
+    layerOpacityRange_->changed=[this](int value){previewLayerProperty(*this,LayerPropertyField::Opacity,[this,value]{currentDocument().previewLayerOpacity(value/100.0);});};
     layerOpacityRange_->interactionBegin=[this]{if(auto state=layerPropertyPreview(*this))state->dragging=true;};
     layerOpacityRange_->interactionCommit=[this]{if(auto state=layerPropertyPreview(*this))state->finish();};
     layerOpacityRange_->interactionCancel=layerOpacityRange_->interactionCommit;

@@ -40,17 +40,5 @@ struct NativeWorkspaceState {
   group({10},10,panels::Dock::Floating,1,260);
   return value;
  }
- // legacy/src/shared/workspace-normal.json. Legacy color is one panel while
- // native color models are tabs in one host; other registered panels stay
- // hidden, independently dockable, and present in the native model.
- static NativeWorkspaceState normal(panels::Rect area){
-  auto value=baseline(area);value.timelineHidden=true;value.railSide=1;value.visible.fill(false);
-  for(int id:{0,1,2,3,4,5,6,7,8})value.visible[id]=true;
-  value.model.groups.clear();value.model.leftWidth=240;value.model.rightWidth=280;value.model.bottomHeight=220;value.model.bottomShare=220.0/std::max(1,value.viewport.h);
-  auto group=[&](std::vector<int> tabs,int active,panels::Dock dock,double weight,int width){panels::Group g;g.tabs=std::move(tabs);g.active=active;g.dock=dock;g.weight=weight;g.width=width;value.model.groups.push_back(std::move(g));};
-  group({0},0,panels::Dock::Left,1,240);group({1,4,5,6,7},1,panels::Dock::Left,1,240);group({3},3,panels::Dock::Left,1,240);
-  group({8},8,panels::Dock::Right,1,280);group({2},2,panels::Dock::Right,1,280);group({13},13,panels::Dock::Right,1,280);group({9},9,panels::Dock::Right,1,280);group({11},11,panels::Dock::Right,1,280);group({12},12,panels::Dock::Right,1,280);group({10},10,panels::Dock::Floating,1,260);
-  return value;
- }
 };
 }

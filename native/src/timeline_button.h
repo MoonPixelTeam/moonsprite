@@ -9,6 +9,9 @@ public:
   std::vector<std::optional<std::uint32_t>> timelineAncestorColors;
   inline static constexpr int timelineIndentWidth=12;
   bool timelineCel=false;
+  // LayerTimelineCells: masks have square slot markers, never utility icons
+  // or ordinary cel balls. Activity and marker selection are independent.
+  bool timelineMaskCell=false,timelineMaskMarkerSelected=false;
   bool timelineSelected=false;
   bool timelineBackgroundHover=false;
   bool timelineParentPainted=false,timelineVisible=false;

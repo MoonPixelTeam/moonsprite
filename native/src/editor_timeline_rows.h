@@ -24,8 +24,10 @@ public:
   auto original=buildLayerPanelTree(state,collapsed);rows_.reserve(original.size()+std::min(original.size(),maskOwners.size()));
   for(auto& row:original){
    const bool include=includeMaskRows&&maskOwners.count(row.id);
+   // layer-panel-structure.ts: independent mask row immediately before its
+   // owner, at the same tree depth (it is not a child layer).
+   if(include){auto mask=row;mask.id=maskRowId(mask.id);rows_.push_back(std::move(mask));}
    rows_.push_back(std::move(row));
-   if(include){auto mask=rows_.back();mask.id=maskRowId(mask.id);++mask.depth;rows_.push_back(std::move(mask));}
   }
   rowIndices_.reserve(rows_.size());maskRows_.reserve(rows_.size());owners_.reserve(rows_.size());
   for(int i=0;i<int(rows_.size());++i){const auto& id=rows_[i].id;const bool mask=maskIds.count(id)!=0;rowIndices_.emplace(id,i);maskRows_.push_back(mask);owners_.push_back(mask?id.substr(10):id);}

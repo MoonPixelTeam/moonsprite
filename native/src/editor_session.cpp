@@ -1085,7 +1085,8 @@ void Editor::openPath(const std::filesystem::path& path) {
         if(ext==L".psd")return openPsd(path);
         if(ase){auto candidate=openAseprite(path);candidate.setSourceFilePath(path);return candidate;}
         if(raster){auto candidate=ext==L".gif"?openGifAnimation(path):openRasterImage(path);candidate.setSourceFilePath(path);return candidate;}
-        const project::Limits limits;
+        project::Limits limits;
+        MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};if(GlobalMemoryStatusEx(&memory))limits.expandedBytes=std::size_t(std::clamp<ULONGLONG>(memory.ullAvailPhys/4,256ull*1024*1024,2ull*1024*1024*1024));
 
         std::ifstream file(path,std::ios::binary|std::ios::ate);
 
@@ -1719,7 +1720,7 @@ void Editor::showNewDocument(bool verify) {
     popup.createWithMode=[this](std::u32string name,int width,int height,bool record,color_mode::Mode mode){
       try{auto created=Document::withBuiltinPalette(width,height,std::move(name),mode);created.setImportedPixelFormat(color_mode::PixelFormat(runtimePreferences_.index("colorLayers.pixelFormat.Select")));created.mutableTimelapseSettings().enabled=record;addProject(std::move(created));usageStatistics_.recordEvent("newProject");return true;}catch(const std::exception& e){status_=unicodeText(e.what());return false;}
     };
-    popup.setDisplay(display(),false);const auto area=bounds();const int width=std::max(320*uiScale,popup.minimumDialogSize(320*uiScale).w);popup.setBounds({area.center().x-width/2,area.center().y-125*uiScale,width,popup.preferredHeight(width/uiScale)*uiScale});
+    popup.setDisplay(display(),false);const auto area=bounds();const int width=std::max(210*uiScale,popup.minimumDialogSize(210*uiScale).w);popup.setBounds({area.center().x-width/2,area.center().y-125*uiScale,width,popup.preferredHeight(width/uiScale)*uiScale});
     popup.probeClipboard(verify?new_document::SizeReader([]{return std::optional<new_document::Size>{{23,17}};}):smoke_?new_document::SizeReader([]{return std::optional<new_document::Size>{};}):pixelClipboard_.newDocumentSizeReader(layerClipboardSnapshot_.has_value()));
 
     int geometryPhase=0;std::vector<gfx::Color> incremental;
@@ -1734,9 +1735,20 @@ void Editor::showNewDocument(bool verify) {
 
         if(phase==0){popup.smokeGeometryStep((geometryPhase-1)/3);return;}
 
-        if(phase==1){incremental.resize(pixels);{os::SurfaceLock lock(surface.get());for(int y=0;y<surface->height();++y)for(int x=0;x<surface->width();++x)incremental[y*surface->width()+x]=surface->getPixel(x,y);}popup.manager()->invalidate();return;}
+        if(phase==1){
+          // Geometry equivalence compares one settled visual state. focusName /
+          // focusCancel transitions otherwise sample different colors 80ms
+          // apart, even with a complete repaint at both positions.
+          ui_motion::finishStyles();popup.manager()->flushRedraw();popup.manager()->dispatchMessages();popup.manager()->flipAllDisplays();
+          incremental.resize(pixels);{os::SurfaceLock lock(surface.get());for(int y=0;y<surface->height();++y)for(int x=0;x<surface->width();++x)incremental[y*surface->width()+x]=surface->getPixel(x,y);}popup.manager()->invalidate();return;
+        }
 
-        {os::SurfaceLock lock(surface.get());for(int y=0;y<surface->height();++y)for(int x=0;x<surface->width();++x)if(incremental[y*surface->width()+x]!=surface->getPixel(x,y))throw std::runtime_error("Popup incremental/full redraw mismatch phase="+std::to_string(geometryPhase/3)+" at "+std::to_string(x)+","+std::to_string(y));}return;
+        {os::SurfaceLock lock(surface.get());for(int y=0;y<surface->height();++y)for(int x=0;x<surface->width();++x)if(incremental[y*surface->width()+x]!=surface->getPixel(x,y)){
+          const auto folder=assets_.parent_path()/"build/test-tmp";std::filesystem::create_directories(folder);
+          auto partial=os::instance()->makeRgbaSurface(surface->width(),surface->height());{os::SurfaceLock partialLock(partial.get());for(int py=0;py<surface->height();++py)for(int px=0;px<surface->width();++px)partial->putPixel(incremental[py*surface->width()+px],px,py);}
+          writeSmokeFrame(partial.get(),folder/"new-document-move-partial.bmp");writeSmokeFrame(surface.get(),folder/"new-document-move-full.bmp");
+          throw std::runtime_error("Popup incremental/full redraw mismatch phase="+std::to_string(geometryPhase/3)+" at "+std::to_string(x)+","+std::to_string(y)+" partial="+std::to_string(incremental[y*surface->width()+x])+" full="+std::to_string(surface->getPixel(x,y)));
+        }}return;
 
       }
 

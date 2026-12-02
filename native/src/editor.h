@@ -1,3 +1,4 @@
+#include "canvas_adaptive_contrast.h"
 #pragma once
 #include "native_tool_icon_size.h"
 #include "tile_repeat.h"
@@ -1532,7 +1533,7 @@ public:
 
     static constexpr int panelY=menuHeight,documentY=panelY,optionsY=documentY+projectTabHeight+frame+gap,optionsHeight=textControlHeight,workY=optionsY+optionsHeight,inset=frame+gap;
 
-    int right,rightX,workX,workW,tabY=optionsY,top=workY+gap,bottom,split,layerTop,pickerTop=-1;
+    int right,rightX,workX,workW,tabY=optionsY,top=workY,bottom,split,layerTop,pickerTop=-1;
 
 
     struct RailGeometry {gfx::Rect viewport,main,bar,grip;bool horizontal=false,overflow=false;int step=15,total=1,page=1;};
@@ -1550,7 +1551,7 @@ public:
       return r;
     }
     explicit Layout(gfx::Rect rc,bool layers=true,int dockWidth=0,double paletteShare=0,int timelineHeight=109,int railSide=0,int railCount=13){
-      const auto area=rail(rc,railSide,railCount).main;rightX=area.x;tabY=area.y;top=tabY+optionsHeight+gap;bottom=area.y2();
+      const auto area=rail(rc,railSide,railCount).main;rightX=area.x;tabY=area.y;top=tabY+optionsHeight;bottom=area.y2();
       right=std::clamp(dockWidth?dockWidth:std::clamp(rc.w/6,116,120),116,std::max(116,area.w-gap-160));workX=rightX+right+gap;workW=std::max(1,area.x2()-workX);
       split=paletteShare>0?top+int(std::round((bottom-top)*paletteShare)):tabY+(bottom-tabY)*2/5;split=std::clamp(split,top+70,std::max(top+70,bottom-100));layerTop=layers?bottom-std::clamp(timelineHeight,65,std::max(65,bottom-top-100)):bottom+gap;
     }
@@ -1855,7 +1856,7 @@ public:
 
   void moveFloatingWidgets(int id,gfx::Point delta);
 
-  void layoutGestureColumns(int id,bool all);
+  void layoutGestureColumns(int id,bool all,const panels::Geometry* previous=nullptr);
 
   void updatePanelGesture(gfx::Point pointer);
 
@@ -2137,7 +2138,7 @@ private:
   static const char* modalSizeKey(Pending action);
 
   PixelButton* workspaceMenuButton_=nullptr;
-  std::string workspaceBaseline_,workspaceNormalBaseline_,activeWorkspacePreset_="builtin-default",activeWorkspacePresetName_="默认工作区";
+  std::string workspaceBaseline_,activeWorkspacePreset_="builtin-default",activeWorkspacePresetName_="默认工作区";
   bool workspacePresetReady_=false,workspacePresetApplying_=false,workspacePresetDirty_=false,workspacePresetDialogOpen_=false;
   ui::Timer workspacePresetTimer_{800,this};
   std::optional<std::filesystem::path> workspacePresetTestDirectory_;
@@ -2797,6 +2798,7 @@ private:
 
   void useEyedropperTool();
 
+  bool samplingPointerActive() const;
   void flushQuickEyedropperColor();
   void smokeQuickEyedropper();
 
@@ -2879,6 +2881,8 @@ public:
   bool selectionPointerVisible(gfx::Point position) const;
 
   void refreshCanvasPointerFeedback();
+  sk_sp<SkShader> artworkContrastShader(const VirtualCanvasRect&,bool screen=false);
+  gfx::Color pointerContrastBackground(gfx::Point)const;
   PaintingCursorPlan paintingPointerPlan(gfx::Point,const char*)const;
   void paintPaintingPointer(ui::Graphics&);
   double preferredCursorScale()const{return std::array<double,6>{1,2,3,4,1.25,1.5}.at(runtimePreferences_.index("cursor.cursorScale.Select"));}
@@ -3581,6 +3585,7 @@ public:
   gfx::Color selectionPreviewColor(int x,int y,bool selection=true) const;
 
   void paintSelectionFeedback(ui::Graphics& g,const VirtualCanvasRect& cv,const gfx::Rect& viewport);
+  void paintSelectionSizeInfo(ui::Graphics& g,const gfx::Rect& viewport);
 
   // legacy useCanvasBrushOverlay, canvas-render-brush and connected-line preview.
 

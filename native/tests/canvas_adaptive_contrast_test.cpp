@@ -4,6 +4,9 @@
 #include "ui/paint.h"
 #include "os/skia/skia_surface.h"
 #include "include/core/SkImage.h"
+#include "include/core/SkSurface.h"
+#include "include/core/SkCanvas.h"
+#include "include/core/SkPaint.h"
 #include "include/core/SkShader.h"
 #include "include/core/SkTileMode.h"
 #include "include/core/SkSamplingOptions.h"
@@ -14,10 +17,22 @@
 #include <vector>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 using namespace moon;
 int main(int argc,char** argv){try{
  if(argc!=2)throw std::runtime_error("Expected actual legacy oracle path");std::ifstream input(argv[1]);int count;if(!(input>>count)||count<1)throw std::runtime_error("Missing legacy adaptive contrast oracle");
- auto system=os::System::make();system->setAppMode(os::AppMode::GUI);int maximum=0,coverageDelta=0,browserDelta=0;
+ auto system=os::System::make();system->setAppMode(os::AppMode::GUI);
+ {auto surface=os::instance()->makeRgbaSurface(12,4);surface->clear();ui::Graphics g(surface);g.fillRect(gfx::rgba(128,128,128),{0,0,4,4});g.fillRect(gfx::rgba(192,192,192),{4,0,4,4});g.fillRect(gfx::rgba(128,128,128),{8,0,4,4});
+  auto pixels=SkSurfaces::Raster(SkImageInfo::MakeN32Premul(12,4));pixels->getCanvas()->clear(SK_ColorTRANSPARENT);SkPaint dark;dark.setColor(SK_ColorBLACK);pixels->getCanvas()->drawRect(SkRect::MakeXYWH(8,0,4,4),dark);auto image=pixels->makeImageSnapshot();auto shader=image->makeShader(SkTileMode::kDecal,SkTileMode::kDecal,SkSamplingOptions(SkFilterMode::kNearest));
+  std::vector<gfx::Rect> marks{{1,1,2,2},{5,1,2,2},{9,1,2,2}};fillCanvasAdaptiveContrast(g,marks,shader);
+  if(surface->getPixel(2,2)!=gfx::rgba(0,0,0)||surface->getPixel(6,2)!=gfx::rgba(0,0,0)||surface->getPixel(10,2)!=gfx::rgba(255,255,255))throw std::runtime_error("Artwork contrast depends on checker color or ignores opaque dark artwork");
+  g.fillRect(gfx::rgba(0,0,0),{4,0,4,4});const std::uint8_t one=255;auto cross=SkImages::RasterFromData(SkImageInfo::MakeA8(1,1),SkData::MakeWithCopy(&one,1),1);
+  drawCanvasAdaptiveMask(g,cross,{5,1,2,2},{},shader,std::make_pair(gfx::rgba(192,192,192),gfx::rgba(128,128,128)));
+  if(surface->getPixel(6,2)!=gfx::rgba(255,255,255))throw std::runtime_error("Pointer failed to contrast black hover brush preview");
+
+ }
+if(std::getenv("MOONSPRITE_ARTWORK_CONTRAST_ONLY")){std::cout<<"Artwork contrast checker independence passed\n";return 0;}
+int maximum=0,coverageDelta=0,browserDelta=0;
  for(int sample=0;sample<count;++sample){int w,h,dx,dy,cx,cy,cw,ch,segments;float width;std::array<float,6> matrix;input>>w>>h>>width;for(auto& value:matrix)input>>value;input>>dx>>dy>>cx>>cy>>cw>>ch>>segments;
   gfx::Path path;for(int i=0;i<segments;++i){float x,y,a,b;input>>x>>y>>a>>b;path.moveTo(x,y).lineTo(a,b);}auto surface=os::instance()->makeRgbaSurface(w,h);surface->clear();std::vector<unsigned> base(std::size_t(w)*h),filtered(base.size()),browserMask(base.size()),expected(base.size());
   {ui::Graphics g(surface);for(int y=0;y<h;++y)for(int x=0;x<w;++x){unsigned value;input>>value;base[std::size_t(y)*w+x]=value;g.putPixel(gfx::rgba(value&255,(value>>8)&255,(value>>16)&255,value>>24),x,y);}}

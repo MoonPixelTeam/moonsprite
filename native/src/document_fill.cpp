@@ -201,7 +201,7 @@ bool Document::fillPatternPixels(Point point,Pixel color,const PatternFillOption
 
 namespace moon {
 bool Document::eraseMatchingColor(Point point,WandOptions options,bool preview){
- commitFloatingPaste();const bool mask=!activeMaskId_.empty();if(active()||!layer().kind.empty()||(mask?!maskBrushAvailable():!rasterToolsAvailable()))return false;
+ commitFloatingPaste();const bool mask=!activeMaskId_.empty();if(active()||(!mask&&!layer().kind.empty())||(mask?!maskBrushAvailable():!rasterToolsAvailable()))return false;
  if(point.x<0||point.y<0||point.x>=width_||point.y>=height_||(selection_&&!selectionContains(selection_,point.x,point.y)))return false;
  const auto* slot=timeline_.findCel(layer().id,frame().id);if(!slot&&!mask)return false;
  const auto resolved=slot?timeline_.resolveSurface(slot->id):timeline::Resolution{};if(!mask&&(resolved.issue!=timeline::LinkIssue::None||!resolved.surface||!resolved.source))return false;

@@ -1,5 +1,7 @@
 #include "pixel_font.h"
 #include "ui/graphics.h"
+#include "ui/paint.h"
+#include "include/core/SkColorFilter.h"
 #include "ui_scale.h"
 #include <fstream>
 #include <filesystem>
@@ -10,6 +12,7 @@
 #include <cstdint>
 #include <chrono>
 #include <iostream>
+#include <cmath>
 namespace moon {
 PixelFont::PixelFont(const std::string& path) {
   load(path,false);
@@ -55,10 +58,12 @@ void PixelFont::load(const std::string& path,bool fallback) {
   if (!sizeFound || (!fallback&&!glyphs_.count(65534))) throw std::runtime_error("Fusion 10px font or missing-glyph marker unavailable");
 }
 void PixelFont::draw(ui::Graphics& g,const std::u32string& text,int x,int y,gfx::Color color) const {
+  if(compactUiText){g.save();const float s=.8f;g.concat(gfx::Matrix::MakeAll(s,0,(x+g.getInternalDeltaX())*(1-s),0,s,(y+g.getInternalDeltaY())*(1-s)+1,0,0,1));// Keep compact sampling active in the untransformed glyph loop below.
+  }
   for(char32_t c:text) {
     const auto it=glyphs_.find(c);
     const auto& glyph=it==glyphs_.end()?glyphs_.at(65534):it->second;
-    if(gfx::geta(color)!=255) {
+    if(!compactUiText && gfx::geta(color)!=255) {
       // laf's color filter rounds translucent overlaps differently from the
       // original rectangles. Keep that uncommon path pixel-exact.
       // Adjacent opaque mask pixels on one row have disjoint coverage;
@@ -78,10 +83,15 @@ void PixelFont::draw(ui::Graphics& g,const std::u32string& text,int x,int y,gfx:
         surface->setImmutable();
       }
       // Reuse MIT UI/laf's nearest-neighbor, foreground-colored bitmap path.
-      g.drawColoredRgbaSurface(surface.get(),color,x+glyph.x,y+9-glyph.height-glyph.y);
+      if(compactUiText){
+        ui::Paint paint;paint.blendMode(os::BlendMode::SrcOver);
+        paint.skPaint().setColorFilter(SkColorFilters::Blend(color,SkBlendMode::kSrcIn));
+        g.drawSurface(surface.get(),{0,0,glyph.width,glyph.height},{x+glyph.x,y+9-glyph.height-glyph.y,glyph.width,glyph.height},os::Sampling(os::Sampling::Filter::Linear),&paint);
+      }else g.drawColoredRgbaSurface(surface.get(),color,x+glyph.x,y+9-glyph.height-glyph.y);
     }
     x+=glyph.advance;
   }
+  if(compactUiText)g.restore();
 }
 void PixelFont::smokeRasterEquivalent() const {
   auto reference=[&](const std::u32string& value){gfx::Rect ink;int pen=0;for(auto c:value){const auto it=glyphs_.find(c);const auto& glyph=it==glyphs_.end()?glyphs_.at(65534):it->second;for(int y=0;y<glyph.height;++y)for(int x=0;x<glyph.width;++x)if(glyph.rows[y]&(1u<<(glyph.width-1-x))){const gfx::Rect pixel(pen+glyph.x+x,9-glyph.height-glyph.y+y,1,1);ink=ink.isEmpty()?pixel:ink.createUnion(pixel);}pen+=glyph.advance;}return ink;};
@@ -120,11 +130,13 @@ void PixelFont::smokeRasterEquivalent() const {
   }
 }
 int PixelFont::measure(const std::u32string& text) const {
+  if(compactUiText){CompactUiTextScope raw(false);return int(std::ceil(measure(text)*.8));}
   int width=0;
   for(auto c:text) {const auto it=glyphs_.find(c);width+=it==glyphs_.end()?10:it->second.advance;}
   return width;
 }
 gfx::Rect PixelFont::inkBounds(const std::u32string& text) const {
+  if(compactUiText){CompactUiTextScope raw(false);const auto r=inkBounds(text);return {int(std::floor(r.x*.8)),int(std::floor(r.y*.8))+1,int(std::ceil(r.w*.8)),int(std::ceil(r.h*.8))};}
   gfx::Rect ink;int pen=0;
   for(auto c:text) {
     const auto it=glyphs_.find(c);

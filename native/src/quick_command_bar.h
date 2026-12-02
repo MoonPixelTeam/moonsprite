@@ -10,6 +10,8 @@ class QuickCommandBar : public ui::Widget {
  quick::Bar bar_;gfx::Rect viewport_;bool translucent_=false,moving_=false;
  quick::Drag drag_{quick::Edge::Top,0};
  os::SurfaceRef composite_;std::uint64_t compositeSignature_=0;
+ bool invalidating_=false;
+ void onInvalidateRegion(const gfx::Region&) override;
  void paintComposite(ui::Graphics&);
  void layoutControls();
 public:
@@ -20,6 +22,8 @@ public:
  QuickCommandBar(const PixelFont&,const Skin&,const Skin&);
  void sync(const quick::Bar&,gfx::Rect viewport,bool translucent,bool interactive);
  void onPaint(ui::PaintEvent&) override;
+ bool ownsCapture() const;
+ const char* cursorAt(gfx::Point) const;
  void smoke();
 };
 }

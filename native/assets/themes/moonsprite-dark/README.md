@@ -114,3 +114,5 @@
 Group name cells and virtual frame cells use the user-requested Aseprite visual reference colors: normal #41444A/#636D79, hover #D9D9D9/#636D79, active #C0C0C0/#41444A and pressed #536069/#C0C0C0. These are independently authored theme tokens; no Aseprite code or art was copied. The surrounding MoonSprite #171A21/#202635 workspace and Fusion Pixel 10px at default 2x remain.
 
 The group's optional display color covers the whole name cell, after the state background; it does not tint visibility/lock/auto-link columns or frame cells. The existing white external selection material draws last. Folder/folderOpen are exact conversions of the opaque and .42 translucent paths in legacy/src/renderer/src/components/PixelUtilityIcon.tsx, using the existing SVG rasterizer. Normal/disabled variants occupy new sheet regions without repacking existing pixels. See sheet-regions.json for replaceable coordinates and provenance.
+
+2026-11-29: palette_resize_grip (0,788,3,5) extracted at1x from user Aseprite reference19e18b40, transparent double-bar handle. No Aseprite source artwork copied.

@@ -21,6 +21,7 @@ public:
  std::uint64_t visualState()const{return std::uint64_t(down_)|(std::uint64_t(isSelected())<<1)|(std::uint64_t(active)<<2)|(std::uint64_t(isEnabled())<<3)|(std::uint64_t(hasMouse())<<4);}
  Control(QuickCommandBar& owner,std::string id,std::string image):PixelButton(owner.font_,owner.skin_,U"",[]{}),owner_(owner),id_(std::move(id)){
   iconSkin=&owner.icons_;icon=std::move(image);skinStyle="icon_button";setFocusStop(false);setTransparent(true);
+  if(!std::getenv("MOONSPRITE_QUICK_REPLAY_REFERENCE"))setProperty(std::make_shared<ui::Property>("moonsprite.parent-painted"));
   release_.Tick.connect([this]{release_.stop();down_=false;setSelected(false);invalidate();});
  }
  bool onProcessMessage(ui::Message* message) override {
@@ -42,7 +43,11 @@ public:
   if(type==ui::kFocusLeaveMessage&&down_){if(hasCapture())releaseMouse();down_=false;setSelected(false);if(owner_.moving_){owner_.moving_=false;if(owner_.changed)owner_.changed(owner_.bar_);}}
   return PixelButton::onProcessMessage(message);
  }
- void onPaint(ui::PaintEvent&)override{} // Parent background replay paints the complete alpha group.
+ void onInvalidateRegion(const gfx::Region& region)override{
+  if(!ui_motion::parentPainted(*this)){PixelButton::onInvalidateRegion(region);return;}
+  if(!owner_.invalidating_&&isVisible())owner_.invalidateRegion(region);
+ }
+ void onPaint(ui::PaintEvent&)override{} // Pixels belong to the complete parent alpha group.
  void render(ui::Graphics& g){
   UiPaintScale scale(g);const auto r=uiLogical(clientBounds());
   const double actions=id_=="toggle"?1:ui_motion::scalar(owner_,"quick-actions-opacity",owner_.bar_.expanded?1:0,ui_motion::Channel::Fast);ui_motion::OpacityLayer actionOpacity(g,actions);
@@ -52,7 +57,11 @@ public:
  }
 
 };
-QuickCommandBar::QuickCommandBar(const PixelFont& f,const Skin& s,const Skin& icons):font_(f),skin_(s),icons_(icons){setTransparent(true);tips_=new ui::TooltipManager;addChild(tips_);}
+QuickCommandBar::QuickCommandBar(const PixelFont& f,const Skin& s,const Skin& icons):font_(f),skin_(s),icons_(icons){setTransparent(false);tips_=new ui::TooltipManager;addChild(tips_);}
+void QuickCommandBar::onInvalidateRegion(const gfx::Region& region){
+ const bool previous=invalidating_;invalidating_=true;
+ ui::Widget::onInvalidateRegion(region);invalidating_=previous;
+}
 void QuickCommandBar::sync(const quick::Bar& bar,gfx::Rect viewport,bool translucent,bool interactive){
  if(!moving_)bar_=bar;viewport_=viewport;if(translucent_!=translucent){translucent_=translucent;invalidate();for(auto b:controls_)b->invalidate();}
  if(controls_.empty()){
@@ -72,13 +81,17 @@ void QuickCommandBar::layoutControls(){
  std::vector<Control*> expanded{controls_[0]};for(auto& c:bar_.commands)if(c.enabled)for(unsigned i=0;i<std::size(quick::metadata);++i)if(c.id==quick::metadata[i].id)expanded.push_back(controls_[i+1]);expanded.push_back(controls_[controls_.size()-2]);expanded.push_back(controls_.back());
  const double actionOpacity=ui_motion::scalar(*this,"quick-actions-opacity",bar_.expanded?1:0,ui_motion::Channel::Fast);
  auto visible=bar_.expanded||actionOpacity>0?expanded:std::vector<Control*>{controls_[0]};
- const int cell=15*uiScale,gap=2*uiScale,pad=2*uiScale,desired=int(bar_.expanded?expanded.size():1)*(cell+gap)-gap+pad*2;
+ const int cell=15*uiScale,gap=2*uiScale,pad=2*uiScale;
+ auto groupBreak=[&](Control* a,Control* b){return a==controls_[0] || b==controls_[controls_.size()-2];};
+ int desired=2*pad+cell;if(bar_.expanded)for(std::size_t i=1;i<expanded.size();++i)desired+=cell+(groupBreak(expanded[i-1],expanded[i])?gap:-uiScale);
  const int targetLength=std::max(0,std::min(desired,(vertical?viewport_.h:viewport_.w)-16*uiScale));auto motion=ui_motion::WidgetState::get(*this);motion->layout=[this]{layoutControls();};const int length=int(std::lround(ui_motion::scalar(*this,"quick-length",targetLength,ui_motion::Channel::Panel,ui_motion::Ease::Panel))),thickness=cell+pad*2;
  gfx::Rect next(0,0,vertical?thickness:length,vertical?length:thickness);
  if(vertical){next.x=bar_.edge==quick::Edge::Left?viewport_.x+2*uiScale:viewport_.x2()-next.w-2*uiScale;next.y=viewport_.y+int(viewport_.h*bar_.position)-next.h/2;}else{next.x=viewport_.x+int(viewport_.w*bar_.position)-next.w/2;next.y=bar_.edge==quick::Edge::Top?viewport_.y+2*uiScale:viewport_.y2()-next.h-2*uiScale;}
- const auto old=bounds();if(old!=next){if(parent())parent()->invalidateRect(old);setBounds(next);if(parent())parent()->invalidateRect(next);}
- for(auto c:controls_)if(std::find(visible.begin(),visible.end(),c)==visible.end()){c->shown=false;if(c->isVisible())c->setVisible(false);}const int shift=int(std::lround(ui_motion::scalar(*this,"quick-actions-shift",bar_.expanded?0:-uiGap*uiScale,ui_motion::Channel::Panel,ui_motion::Ease::Panel)));int offset=pad;for(auto c:visible){auto r=vertical?gfx::Rect(next.x+pad,next.y+offset,cell,cell):gfx::Rect(next.x+offset,next.y+pad,cell,cell);if(c!=controls_[0])r.offset(vertical?gfx::Point(0,shift):gfx::Point(shift,0));if(c->bounds()!=r)c->setBounds(r);const bool show=!(next&r).isEmpty();c->shown=show;if(c->isVisible()!=show)c->setVisible(show);offset+=cell+gap;}
+ const auto old=bounds();if(old!=next){if(parent())parent()->invalidateRect(old);setBounds(next);compositeSignature_=0;if(parent()){parent()->invalidateRect(next);parent()->invalidateRect(viewport_);}}
+ for(auto c:controls_)if(std::find(visible.begin(),visible.end(),c)==visible.end()){c->shown=false;if(c->isVisible())c->setVisible(false);}const int shift=int(std::lround(ui_motion::scalar(*this,"quick-actions-shift",bar_.expanded?0:-uiGap*uiScale,ui_motion::Channel::Panel,ui_motion::Ease::Panel)));int offset=pad;for(auto c:visible){auto r=vertical?gfx::Rect(next.x+pad,next.y+offset,cell,cell):gfx::Rect(next.x+offset,next.y+pad,cell,cell);if(c!=controls_[0])r.offset(vertical?gfx::Point(0,shift):gfx::Point(shift,0));if(c->bounds()!=r)c->setBounds(r);const bool show=!(next&r).isEmpty();c->shown=show;if(c->isVisible()!=show)c->setVisible(show);const auto at=std::find(visible.begin(),visible.end(),c);offset+=cell;if(at+1!=visible.end())offset+=groupBreak(c,*(at+1))?gap:-uiScale;}
 }
+bool QuickCommandBar::ownsCapture()const{auto capture=ui::Manager::getDefault()->getCapture();return capture&&std::find(controls_.begin(),controls_.end(),capture)!=controls_.end();}
+const char* QuickCommandBar::cursorAt(gfx::Point p)const{return moving_?"move":!controls_.empty()&&controls_.back()->isVisible()&&controls_.back()->bounds().contains(p)?"move":"default";}
 void QuickCommandBar::paintComposite(ui::Graphics& g){
  bool hover=hasMouse();for(auto child:controls_)hover|=child->hasMouse()||child->hasFocus();
  if(moving_)ui_motion::WidgetState::get(*this)->values.insert_or_assign("quick-opacity",ui_motion::Value(255));
@@ -102,7 +115,7 @@ void QuickCommandBar::smoke(){
    const auto mid=ui_motion::controlColor(colorFixture,"test-color",blue,true,start+std::chrono::milliseconds(30));if(gfx::getr(mid)!=160||gfx::getb(mid)!=80||gfx::geta(mid)!=191)throw std::runtime_error("Control color/alpha did not use common fast linear sample");
    const auto reverse=ui_motion::controlColor(colorFixture,"test-color",red,true,start+std::chrono::milliseconds(30));if(reverse!=mid)throw std::runtime_error("Control color reversal jumped");
    if(ui_motion::controlColor(colorFixture,"test-color",red,true,start+std::chrono::milliseconds(60))!=red)throw std::runtime_error("Control color reversal failed to settle");
-   ui_motion::iconPressOffset(colorFixture,false,true,start);ui_motion::iconPressOffset(colorFixture,true,true,start);if(ui_motion::iconPressOffset(colorFixture,true,true,start+std::chrono::milliseconds(60))!=1)throw std::runtime_error("Control glyph press offset failed");
+   ui_motion::iconPressOffset(colorFixture,false,true,start);ui_motion::iconPressOffset(colorFixture,true,true,start);if(ui_motion::iconPressOffset(colorFixture,true,true,start+std::chrono::milliseconds(60))!=0)throw std::runtime_error("Control glyph press offset failed");
    ui_motion::finishStyles();if(ui_motion::WidgetState::get(colorFixture)->pending(ui_motion::Clock::now()))throw std::runtime_error("Theme retained control color/press timer");
   }
   const auto revision=ui_motion::revision;ui_motion::finishStyles();if(ui_motion::revision==revision||ui_motion::WidgetState::get(fixture)->pending(ui_motion::Clock::now()))throw std::runtime_error("Theme change retained material transition");

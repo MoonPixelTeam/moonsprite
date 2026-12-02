@@ -5,6 +5,7 @@
 #include "layer_blend.h"
 #include "raster_geometry.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -106,13 +107,23 @@ std::vector<Pixel> compositeNormalRegion(const timeline::Timeline& timeline,cons
   if(cacheContent?!timeline.hasVisiblePixels(cel->id,colors):timeline.isKnownEmpty(cel->id,colors))return;
   const auto left=std::max<std::int64_t>(r.x,s.offsetX),top=std::max<std::int64_t>(r.y,s.offsetY);
   const auto right=std::min<std::int64_t>(std::int64_t(r.x)+r.width,std::int64_t(s.offsetX)+s.width),bottom=std::min<std::int64_t>(std::int64_t(r.y)+r.height,std::int64_t(s.offsetY)+s.height);
+  // A transparent destination keeps source RGB. Preserve the scalar alpha
+  // rounding order, but compute it once per possible byte instead of per pixel.
+  std::array<Pixel,256> isolatedAlpha{};
+  if(mode==LayerBlendMode::Normal && opacity!=1)
+   for(unsigned a=1;a<256;++a)isolatedAlpha[a]=Pixel(std::floor((a/255.0*opacity)*255+0.5))<<24;
   for(auto y=top;y<bottom;++y){
    if(right<=left)continue;
    const auto src=raster::worldIndex(s,left,y).value(),dst=std::size_t(y-r.y)*r.width+std::size_t(left-r.x);
    if(s.format==timeline::RasterFormat::Indexed||(mask&&mask->visible)||timeline::styleVisible(layer.layerStyles)){for(auto x=left;x<right;++x){auto& dstPixel=out[dst+std::size_t(x-left)];const auto p=masked(colors.rgba(s.format,s.pixels[src+std::size_t(x-left)]),int(x),int(y));dstPixel=mode==LayerBlendMode::Normal?over(dstPixel,p,opacity):blendLayerPixel(dstPixel,p,opacity,mode);}continue;}
    if(mode!=LayerBlendMode::Normal)blendLayerRow(out.data()+dst,s.pixels.data()+src,std::size_t(right-left),opacity,mode);
    else if(opacity==1)compositeOpaqueRgbaRow(out.data()+dst,s.pixels.data()+src,std::size_t(right-left));
-   else for(auto x=left;x<right;++x)out[dst+std::size_t(x-left)]=over(out[dst+std::size_t(x-left)],s.pixels[src+std::size_t(x-left)],opacity);
+   else {
+    auto* output=out.data()+dst;const auto* source=s.pixels.data()+src;
+    for(std::size_t x=0;x<std::size_t(right-left);++x){const Pixel p=source[x];const auto alpha=p>>24;if(!alpha)continue;
+     output[x]=(output[x]>>24)?over(output[x],p,opacity):(p&0xffffff)|isolatedAlpha[alpha];
+    }
+   }
   }
  };
  if(sampling||(colors.indexed()&&std::any_of(state.groups.begin(),state.groups.end(),[](const auto& g){return timeline::styleVisible(g.layerStyles);}))||std::any_of(state.layers.begin(),state.layers.end(),[](const auto& l){return layerStyleNeedsSampling(l.layerStyles);})||std::any_of(state.groups.begin(),state.groups.end(),[](const auto& g){return layerStyleNeedsSampling(g.layerStyles);})||std::any_of(state.layers.begin(),state.layers.end(),[](const auto& l){return l.clippingMask;})||std::any_of(state.groups.begin(),state.groups.end(),[](const auto& g){return g.clippingMask||g.cumulativeBlend;}))return compositeClippingRegion(timeline,frameId,r,[&](auto i,auto tile,auto& pixels){renderLayer(i,tile,pixels,true);},maskPreview,previewLayer,preview,previewWidth,previewX,previewY,maskPixelsPreview,&colors,sampling);

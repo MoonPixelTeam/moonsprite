@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <optional>
+#include <cstdint>
 namespace moon {
 // Legacy scaledCursorUrl Canvas nearest sampling: destination centers; an
 // exact source-pixel boundary belongs to the preceding pixel.
@@ -10,7 +12,7 @@ inline int cursorSourceCoordinate(int coordinate,int original,int scaled){return
 // canvas-pen-cursor-state.ts: descriptors are independent of the view matrix.
 struct PaintingCursorPlan {
  enum Shape {Cross,Dot,PixelCross};
- bool visible=false;Shape shape=Cross;gfx::RectF target;
+ bool visible=false,native=false;std::optional<std::uint32_t> color;Shape shape=Cross;gfx::RectF target;
 };
 inline PaintingCursorPlan paintingCursorPlan(const std::string& role,int shape,double scale,bool local,bool selectionPointer,float x,float y,int interfaceScale){
  const bool selection=role=="crosshair"||role=="selection-black"||role=="selection-white"||role.rfind("custom-crosshair:",0)==0;

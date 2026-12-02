@@ -7,15 +7,15 @@ using namespace moon;
 static void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 int main(){try{
  {
-  // Compare against the previous scan-based row semantics, including damaged
+  // Compare against legacy layer-panel-structure displayRows, including damaged
   // duplicate IDs, group masks, missing owners and compact/collapsed views.
   auto reference=[](const timeline::State& state,const std::vector<std::string>& collapsed,bool include){
    std::vector<LayerPanelNode> result;
    for(const auto& row:buildLayerPanelTree(state,collapsed)){
-    result.push_back(row);
     if(include&&std::any_of(state.masks.begin(),state.masks.end(),[&](const auto& m){return m.ownerId==row.id;})){
-     auto mask=row;mask.id=editor::TimelineRows::maskRowId(row.id);++mask.depth;result.push_back(std::move(mask));
+     auto mask=row;mask.id=editor::TimelineRows::maskRowId(row.id);result.push_back(std::move(mask));
     }
+    result.push_back(row);
    }
    return result;
   };

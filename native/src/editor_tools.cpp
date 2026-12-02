@@ -1,5 +1,6 @@
 #include "editor.h"
 #include "modifier_brush_preview.h"
+#include "native_pointer_frame.h"
 #include "brush_preference_write.h"
 #include "selection_property_transform.h"
 #include "dropdown_pixel_previews.h"
@@ -263,6 +264,9 @@ bool Editor::processMagicEraserInput(ui::Message* msg){
   if(mouse->right()){cancelStroke();return true;}
   if(msg->type()==ui::kMouseUpMessage&&mouse->button()==strokeButton_){magicEraserDragging_=false;Document::HistoryLabelScope label(currentDocument(),U"魔术橡皮擦");currentDocument().commitStroke();if(hasCapture())releaseMouse();refresh();}return true;
  }
+ // Legacy canvas-pointer-down starts this one-shot gesture only for a left
+ // press. Let moves and other buttons reach their normal handlers.
+ if(msg->type()!=ui::kMouseDownMessage||!mouse->left())return false;
  if(spaceHeld_||currentTools().handTool||eyedropperHeld_)return false;
  if(msg->type()==ui::kMouseDownMessage&&canvasViewport().contains(mouse->position())){
   if(!mouse->left()||!canvasDocumentContains(mouse->position()))return true;
@@ -291,7 +295,7 @@ void Editor::layoutAirbrushOptions(){
   // Reuse the same draft, range and profile persistence controls as the ordinary brush.
   if(i==3&&currentTools().airbrushTool){if(!brushOpacityInput_->hasFocus())brushOpacityInput_->setText(std::to_string(currentTools().brushProfiles[0].opacity));for(int index:{4,5}){auto widget=toolControls_[index].first;const int width=toolControls_[index].second;widget->setVisible(true);widget->setEnabled(usable);placePropertyControl(widget,x,width);x+=propertyControlWidth(widget,width)+uiGap;}if(layerTooltips_)layerTooltips_->addTooltipFor(brushOpacityInput_,utf8Text(preferenceMessage(*this,U"layers.opacityValue")));}
   if(i%2==1){auto label=static_cast<PixelButton*>(control.first);label->caption=preferenceMessage(*this,airbrushFieldKeys[(i-1)/2]);control.second=font_.measure(label->caption);}
-  const bool visible=currentTools().airbrushTool&&!(settings.shape==BrushShape::Round&&(i==5||i==6));control.first->setVisible(visible);control.first->setEnabled(usable);if(visible){placePropertyControl(control.first,x,control.second);x+=propertyControlWidth(control.first,control.second)+uiGap;}
+  const bool radiusCaption=i==1;const bool visible=currentTools().airbrushTool&&!radiusCaption&&!(settings.shape==BrushShape::Round&&(i==5||i==6));control.first->setVisible(visible);control.first->setEnabled(usable);if(visible){placePropertyControl(control.first,x,control.second);x+=propertyControlWidth(control.first,control.second)+uiGap;}
  }
  for(int field=0;field<5;++field)if(!airbrushFields_[field]->hasFocus()&&airbrushFields_[field]->text()!=std::to_string(values[field]))airbrushFields_[field]->setText(std::to_string(values[field]));
 }
@@ -480,6 +484,8 @@ void Editor::loadWorkspaceSizes() {
 
     bool pickerLayoutLoaded=false;
     std::ifstream panelsIn(palettePreferencePath().parent_path()/"workspace-panels.txt");if(docking_.read(panelsIn)){bool p,c,l,v;if(panelsIn>>p>>c>>l>>v){palettePanelOpen_=p;colorPickerOpen_=c;layersPanelOpen_=l;previewPanelOpen_=v;std::string tag;if(panelsIn>>tag && tag=="picker-columns-v1"){pickerLayoutLoaded=true;for(int id=4;id<8;++id)if(!(panelsIn>>pickerOpen_[id]))pickerLayoutLoaded=false;}}}if(!pickerLayoutLoaded)setupDefaultPickerGroup();
+    for(int id=4;id<8;++id)if(pickerOpen_[id]){if(!colorPickerOpen_){colorPicker_->setScheme(pickerColumnScheme(id));colorPickerOpen_=true;}pickerOpen_[id]=false;}
+
 
   }
 
@@ -1727,6 +1733,9 @@ void Editor::migratePropertyDropdowns() {
   }
 
 void Editor::initializePropertyEntryWidths() {
+    CompactUiTextScope compact(true);
+    for(const auto& item:toolControls_)if(auto entry=dynamic_cast<PixelEntry*>(item.first))entry->compactToolControl=true;
+    for(const auto* list:{&selectionControls_,&fillControls_,&gradientControls_,&shapeControls_,&smoothControls_,&airbrushControls_,&liquifyControls_})for(const auto& item:*list)if(auto entry=dynamic_cast<PixelEntry*>(item.first))entry->compactToolControl=true;
 
     // Reserve the full supported display range once, independently of edits.
 
@@ -1749,6 +1758,8 @@ void Editor::initializePropertyEntryWidths() {
   }
 
 int Editor::propertyControlWidth(ui::Widget* control,int width) const {
+    CompactUiTextScope compact(true);
+    if(auto entry=dynamic_cast<PixelEntry*>(control))entry->compactToolControl=true;
 
     const auto button=dynamic_cast<PixelButton*>(control);
 
@@ -1758,15 +1769,17 @@ int Editor::propertyControlWidth(ui::Widget* control,int width) const {
 
     if(auto dropdown=dynamic_cast<PixelDropdown*>(control))return std::max(width,font_.measure(dropdown->caption)+25);
 
+    if(button&&button->labelOnly)return font_.measure(button->caption);
+    if(button&&button->isCheckbox())return 15+uiGap+font_.measure(button->caption);
     return button && !button->icon.empty() && button->caption.empty()?propertyIconWidth:width;
 
   }
 
 void Editor::placePropertyControl(ui::Widget* control,int x,int width) {
+    if(auto b=dynamic_cast<PixelButton*>(control))b->compactToolControl=true;
+    if(auto e=dynamic_cast<PixelEntry*>(control))e->compactToolControl=true;
 
-    const auto button=dynamic_cast<PixelButton*>(control);
-
-    const int height=(!selectionControls_.empty() && control==selectionControls_[0].first) || (button && !button->icon.empty() && button->caption.empty())?propertyIconHeight:button && button->labelOnly?Layout::optionsHeight:textControlHeight;
+    const int height=15;
 
     const auto next=uiPhysical(gfx::Rect(x,uiLogical(bounds()).y+optionsTop()+(Layout::optionsHeight-height)/2,propertyControlWidth(control,width),height));
     // Entries also refresh text/caret viewport after content and suffix changes.
@@ -1846,6 +1859,7 @@ void Editor::finishToolScrollLayout() {
   }
 
 void Editor::layoutToolOptions() {
+    CompactUiTextScope compact(true);
     if(auto preview=modifierBrushPreview(*this);preview&&preview->rollback&&!preview->valid(currentDocument().identity(),activeRailTool())){preview->discard();const bool pressed=brushFeedback_.modifierBrushSize_&&brushFeedback_.modifierBrushSize_->pressed;brushFeedback_.modifierBrushSize_.reset();brushFeedback_.brushPreferencesPending_=false;if(pressed&&hasCapture())releaseMouse();}
     if(auto state=selectionPropertyControls(*this)){if(!currentTools().selectionTool)state->algorithmLabel->setVisible(false);const bool active=currentTools().selectionTool&&selectionPropertiesActive_&&bool(currentDocument().selection());if(!active){state->shear->setVisible(false);state->ratioButton->setVisible(false);for(auto label:state->labels)label->setVisible(false);}const auto identity=currentDocument().identity();if(state->identity!=identity){if(state->identity)state->sessions[state->identity]={state->ratio,state->revision,state->floating};const auto saved=state->sessions.find(identity);state->ratio=saved==state->sessions.end()?std::nullopt:saved->second.ratio;state->revision=saved==state->sessions.end()?currentDocument().selectionRevision():saved->second.revision;state->floating=saved!=state->sessions.end()&&saved->second.floating;state->identity=identity;for(auto it=state->sessions.begin();it!=state->sessions.end();){bool alive=it->first==identity;for(std::size_t n=0;!alive&&n<projects_.size();++n)alive=projectDocument(n).identity()==it->first;if(!alive)it=state->sessions.erase(it);else ++it;}}
       const bool floating=bool(currentDocument().floating());if(currentView().freeTransform||!currentDocument().selection()||(state->revision!=currentDocument().selectionRevision()&&!floating&&!state->floating))state->ratio.reset();state->revision=currentDocument().selectionRevision();state->floating=floating;}
@@ -1905,9 +1919,11 @@ void Editor::layoutToolOptions() {
 
     commands_[0]->setVisible(false);
 
-    commands_[3]->setBounds(uiPhysical(gfx::Rect(rc.x+optionsLayout.workX+optionsLayout.workW-43-uiGap-43,rc.y+optionsTop(),43,textControlHeight)));
+    commands_[3]->compactToolControl=true;commands_[4]->compactToolControl=true;
+    for(auto action:{commands_[3],commands_[4]}){action->caption.clear();action->iconWithCaption=false;}
+    commands_[3]->setBounds(uiPhysical(gfx::Rect(rc.x+optionsLayout.workX+optionsLayout.workW-29,rc.y+optionsTop()+(Layout::optionsHeight-15)/2,15,15)));
 
-    commands_[4]->setBounds(uiPhysical(gfx::Rect(rc.x+optionsLayout.workX+optionsLayout.workW-43,rc.y+optionsTop(),43,textControlHeight)));
+    commands_[4]->setBounds(uiPhysical(gfx::Rect(rc.x+optionsLayout.workX+optionsLayout.workW-15,rc.y+optionsTop()+(Layout::optionsHeight-15)/2,15,15)));
 
     if(eyedropperSourceButton_)eyedropperSourceButton_->setVisible(false);
     for(auto control:{eyedropperForegroundButton_,eyedropperBackgroundButton_,eyedropperReplaceButton_})if(control)control->setVisible(false);
@@ -2010,7 +2026,7 @@ void Editor::layoutToolOptions() {
 
       gradientType_->caption.clear();gradientType_->icon="gradient-linear";gradientType_->active=!currentTools().gradientRadial;gradientRadialButton_->active=currentTools().gradientRadial;if(!gradientTolerance_->hasFocus())syncText(gradientTolerance_,std::to_string(currentTools().gradientOptions.tolerance));gradientContiguous_->icon=currentTools().gradientOptions.contiguous?"check":"checkboxUnchecked";gradientReference_->caption.clear();gradientConnectivity_->caption=currentTools().gradientOptions.connectivity==4?U"4 方连接":U"8 方连接";const char32_t* dithers[]{U"无抖动",U"Bayer 2×2",U"Bayer 4×4",U"Bayer 8×8",U"棋盘",U"对角线",U"反向对角线",U"水平线",U"垂直线"};const char32_t* ditherKeys[]{U"toolOptions.gradientDither.none",U"toolOptions.gradientDither.bayer2",U"toolOptions.gradientDither.bayer4",U"toolOptions.gradientDither.bayer8",U"toolOptions.gradientDither.checker",U"toolOptions.gradientDither.diagonalLeft",U"toolOptions.gradientDither.diagonalRight",U"toolOptions.gradientDither.horizontal",U"toolOptions.gradientDither.vertical"};gradientDither_->caption=preferenceMessage(*this,ditherKeys[currentTools().gradientDither]);gradientFreeformButton_->icon.clear();gradientMode_->caption=currentTools().gradientConfirm?U"确认应用":U"即时应用";gradientFreeformButton_->caption=preferenceMessage(*this,U"toolOptions.gradientFreeform");gradientContiguous_->caption=preferenceMessage(*this,U"toolOptions.contiguous");if(!currentTools().gradientStops.empty()){gradientStop_=std::clamp(gradientStop_,0,int(currentTools().gradientStops.size())-1);if(!gradientStopPosition_->hasFocus()){std::ostringstream text;text<<currentTools().gradientStops[gradientStop_].position*100;syncText(gradientStopPosition_,text.str());}if(!gradientStopColor_->hasFocus())syncText(gradientStopColor_,paletteHex(currentTools().gradientStops[gradientStop_].color));}
 
-      for(int i=0;i<int(gradientControls_.size());++i){auto [w,width]=gradientControls_[i];if(w->id()=="gradient-tolerance-label"){auto label=static_cast<PixelButton*>(w);label->caption=preferenceMessage(*this,U"toolOptions.tolerance");width=font_.measure(label->caption);}if(w==gradientContiguous_)width=11+uiGap+font_.measure(gradientContiguous_->caption);if(w==gradientFreeformButton_)width=font_.measure(gradientFreeformButton_->caption)+8;if(i==9||i==10){auto button=static_cast<PixelButton*>(w);button->caption=preferenceMessage(*this,i==9?U"common.apply":U"common.cancel");width=font_.measure(button->caption)+8;}width=propertyControlWidth(w,width);const bool applies=(i<8 && i!=5) || (i>=9 && i<11 && gradientPending_);w->setVisible(applies);w->setEnabled(pending_==Pending::None && !gradientDragging_);placePropertyControl(w,x,width);if(i==0){gradientType_->setBounds(uiPhysical(gfx::Rect(x,rc.y+optionsTop()+(Layout::optionsHeight-16)/2,15,16)));placePropertyControl(gradientRadialButton_,x+14,15);gradientRadialButton_->setVisible(!w->hasFlags(ui::HIDDEN));gradientRadialButton_->setEnabled(w->isEnabled());}if(applies)x+=width+uiGap;}layoutSymmetryOptions();return;}
+      for(int i=0;i<int(gradientControls_.size());++i){auto [w,width]=gradientControls_[i];if(w->id()=="gradient-tolerance-label"){auto label=static_cast<PixelButton*>(w);label->caption=preferenceMessage(*this,U"toolOptions.tolerance");width=font_.measure(label->caption);}if(w==gradientContiguous_)width=11+uiGap+font_.measure(gradientContiguous_->caption);if(w==gradientFreeformButton_)width=font_.measure(gradientFreeformButton_->caption)+8;if(i==9||i==10){auto button=static_cast<PixelButton*>(w);button->caption=preferenceMessage(*this,i==9?U"common.apply":U"common.cancel");width=font_.measure(button->caption)+8;}width=propertyControlWidth(w,width);const bool applies=(i<8 && i!=5) || (i>=9 && i<11 && gradientPending_);w->setVisible(applies);w->setEnabled(pending_==Pending::None && !gradientDragging_);placePropertyControl(w,x,width);if(i==0){gradientType_->setBounds(uiPhysical(gfx::Rect(x,rc.y+optionsTop()+(Layout::optionsHeight-15)/2,15,15)));placePropertyControl(gradientRadialButton_,x+14,15);gradientRadialButton_->setVisible(!w->hasFlags(ui::HIDDEN));gradientRadialButton_->setEnabled(w->isEnabled());}if(applies)x+=width+uiGap;}layoutSymmetryOptions();return;}
 
 
 
@@ -2042,7 +2058,7 @@ void Editor::layoutToolOptions() {
       if(auto transform=selectionTransformTarget()){const auto value=selectionPropertyTarget(*transform);const auto target=&value;const double values[]{target->x,target->y,target->width*(target->flipHorizontal?-1:1),target->height*(target->flipVertical?-1:1),target->angle};for(int i=0;i<5;++i)if(!selectionTransformFields_[i]->hasFocus()){std::ostringstream text;text<<values[i];syncText(selectionTransformFields_[i],text.str());}}
 
       auto placeSelectionProperties=[&]{auto state=selectionPropertyControls(*this);if(!state)return;const char32_t* keys[]{U"X",U"Y",U"common.width",U"common.height",U"toolOptions.selectionRotation",U"toolOptions.selectionShearAngle"};for(int n=0;n<6;++n){auto entry=n<5?selectionTransformFields_[n]:state->shear;auto label=state->labels[n];label->caption=n<2?keys[n]:preferenceMessage(*this,keys[n]);label->setVisible(true);placePropertyControl(label,x,font_.measure(label->caption));x+=font_.measure(label->caption)+uiGap;entry->setVisible(true);entry->setEnabled((usable||currentDocument().floating())&&!selectionDragging_&&!floatingDragging_);if(!entry->hasFocus()){std::ostringstream text;text<<entry->numericValue();syncText(entry,text.str());}placePropertyControl(entry,x,entry->contentWidth());x+=entry->contentWidth()+uiGap;if(n==2){auto button=state->ratioButton;button->setVisible(true);button->active=bool(state->ratio)&&!currentView().freeTransform;button->setEnabled(!currentView().freeTransform);button->hover=[this,state]{status_=preferenceMessage(*this,state->ratio?U"imageResize.unlockRatio":U"imageResize.lockRatio");invalidate();};placePropertyControl(button,x,15);x+=15+uiGap;}}};
-      for(std::size_t i=0;i<selectionControls_.size();++i){auto [control,width]=selectionControls_[i];if(i==9){control->setVisible(false);continue;}if(selectionPropertiesActive_&&currentDocument().selection()&&i>=10&&i<15){if(i==10)placeSelectionProperties();continue;}if(control==wandGapLabel)continue;if(control==selectionRoundedButton_)width=11+uiGap+font_.measure(selectionRoundedButton_->caption);if(currentTools().selectionKind==4&&!selectionPropertiesActive_&&i>=1&&i<8){if(i==1)placeWandOptions(x,false);continue;}width=propertyControlWidth(control,width);const bool show=i!=6 && ((i==9 && selectionPropertiesActive_) || (i==17 && currentTools().selectionKind==0 && !selectionPropertiesActive_) || (i==18 && currentTools().selectionKind==0 && currentTools().selectionRounded && !selectionPropertiesActive_) || ((i==15 || i==16) && currentDocument().selection()) || (selectionPropertiesActive_ && currentDocument().selection()?i>=10 && i<17:i==0 || (currentTools().selectionKind==4 && i>0 && i<8) || (currentTools().selectionKind==5 && i==8 && currentTools().brushProfiles[0].size>1 && currentTools().brushProfiles[0].shape!=BrushShape::Round)));control->setVisible(show);control->setEnabled((usable || currentDocument().floating()) && !selectionDragging_ && !floatingDragging_ && (control!=wandGapButton_ && control!=wandGapInput_ || currentTools().wandOptions.contiguous));placePropertyControl(control,x,width);if(i==0)for(int m=0;m<4;++m)selectionModeButtons_[m]->setBounds(uiPhysical(gfx::Rect(x+m*14,rc.y+optionsTop()+(Layout::optionsHeight-propertyIconHeight)/2,propertyIconWidth,propertyIconHeight)));if(show)x+=width+uiGap;}if(auto state=selectionPropertyControls(*this)){auto label=state->algorithmLabel;label->caption=preferenceMessage(*this,U"toolOptions.selectionRotationAlgorithm");label->setVisible(true);placePropertyControl(label,x,font_.measure(label->caption));x+=font_.measure(label->caption)+uiGap;selectionAlgorithmButton_->setVisible(true);selectionAlgorithmButton_->setEnabled((usable||currentDocument().floating())&&!selectionDragging_&&!floatingDragging_);placePropertyControl(selectionAlgorithmButton_,x,propertyControlWidth(selectionAlgorithmButton_,70));x+=propertyControlWidth(selectionAlgorithmButton_,70)+uiGap;}layoutDrawingAnchor(x);layoutSymmetryOptions();return;}
+      for(std::size_t i=0;i<selectionControls_.size();++i){auto [control,width]=selectionControls_[i];if(i==9){control->setVisible(false);continue;}if(selectionPropertiesActive_&&currentDocument().selection()&&i>=10&&i<15){if(i==10)placeSelectionProperties();continue;}if(control==wandGapLabel)continue;if(control==selectionRoundedButton_)width=11+uiGap+font_.measure(selectionRoundedButton_->caption);if(currentTools().selectionKind==4&&!selectionPropertiesActive_&&i>=1&&i<8){if(i==1)placeWandOptions(x,false);continue;}width=propertyControlWidth(control,width);const bool show=i!=6 && ((i==9 && selectionPropertiesActive_) || (i==17 && currentTools().selectionKind==0 && !selectionPropertiesActive_) || (i==18 && currentTools().selectionKind==0 && currentTools().selectionRounded && !selectionPropertiesActive_) || ((i==15 || i==16) && currentDocument().selection()) || (selectionPropertiesActive_ && currentDocument().selection()?i>=10 && i<17:i==0 || (currentTools().selectionKind==4 && i>0 && i<8) || (currentTools().selectionKind==5 && i==8 && currentTools().brushProfiles[0].size>1 && currentTools().brushProfiles[0].shape!=BrushShape::Round)));control->setVisible(show);control->setEnabled((usable || currentDocument().floating()) && !selectionDragging_ && !floatingDragging_ && (control!=wandGapButton_ && control!=wandGapInput_ || currentTools().wandOptions.contiguous));placePropertyControl(control,x,width);if(i==0)for(int m=0;m<4;++m)selectionModeButtons_[m]->setBounds(uiPhysical(gfx::Rect(x+m*14,rc.y+optionsTop()+(Layout::optionsHeight-15)/2,propertyIconWidth,15)));if(show)x+=width+uiGap;}if(auto state=selectionPropertyControls(*this)){auto label=state->algorithmLabel;label->caption=preferenceMessage(*this,U"toolOptions.selectionRotationAlgorithm");label->setVisible(true);placePropertyControl(label,x,font_.measure(label->caption));x+=font_.measure(label->caption)+uiGap;selectionAlgorithmButton_->setVisible(true);selectionAlgorithmButton_->setEnabled((usable||currentDocument().floating())&&!selectionDragging_&&!floatingDragging_);placePropertyControl(selectionAlgorithmButton_,x,propertyControlWidth(selectionAlgorithmButton_,70));x+=propertyControlWidth(selectionAlgorithmButton_,70)+uiGap;}layoutDrawingAnchor(x);layoutSymmetryOptions();return;}
 
     for(auto& c:selectionControls_)c.first->setVisible(false);
 
@@ -2234,11 +2250,16 @@ std::pair<std::uint64_t,std::uint64_t> eyedropperLensWorkCounts(const ui::Widget
  return work?std::make_pair(work->renders,work->reads):std::make_pair(std::uint64_t(0),std::uint64_t(0));
 }
 
+bool Editor::samplingPointerActive() const {
+ const auto work=std::dynamic_pointer_cast<EyedropperLensWork>(getProperty("moonsprite.eyedropper-lens-work"));
+ return eyedropperHeld_||paletteSamplingHeld_||eyedropperGesture_.active()||currentTools().eyedropperTool||(work&&work->quickActive&&work->quickOwner==currentDocument().identity());
+}
+
 void Editor::flushQuickEyedropperColor(){
  const auto work=std::dynamic_pointer_cast<EyedropperLensWork>(getProperty("moonsprite.eyedropper-lens-work"));
  if(!work||!work->quickColor)return;
  const auto color=*work->quickColor;work->quickColor.reset();
- if(work->quickOwner==currentDocument().identity()&&currentDocument().palette().primary!=color){setSharedColor(color,false);refresh();}
+ if(work->quickOwner==currentDocument().identity()&&currentDocument().palette().primary!=color){setSharedColor(color,false);syncPaletteButtons();pickerPrimary_->swatch=currentDocument().displayPalette().primary;pickerSecondary_->swatch=currentDocument().displayPalette().secondary;pickerPrimary_->invalidate();pickerSecondary_->invalidate();for(auto button:{eyedropperForegroundButton_,eyedropperBackgroundButton_})if(button){button->swatch=button==eyedropperForegroundButton_?currentDocument().displayPalette().primary:currentDocument().displayPalette().secondary;button->invalidate();}colorPicker_->syncColors(currentDocument().displayPalette().primary,currentDocument().displayPalette().secondary);for(auto& picker:pickerColumns_)if(picker.picker)picker.picker->syncColors(currentDocument().displayPalette().primary,currentDocument().displayPalette().secondary);if(gradientPending_){gradientRequest_=true;gradientTick();}}
 }
 
 bool Editor::processQuickEyedropper(ui::Message* msg){
@@ -2249,6 +2270,7 @@ bool Editor::processQuickEyedropper(ui::Message* msg){
  auto clear=[&](bool suppressed){
   work->quickActive=false;work->quickSuppressed=suppressed;work->quickOriginal.reset();work->quickColor.reset();
   if(!eyedropperGesture_.active()){work->pending=false;eyedropperLensSurface_.reset();invalidateRect(canvasViewport());}
+  refreshCanvasPointerFeedback();updateNavigationCursor();
  };
  // Legacy blur/focus cancels transient sampling without restoring the color.
  if(work&&(work->quickOwner!=currentDocument().identity()||!enabled||
@@ -2307,7 +2329,8 @@ bool Editor::processQuickEyedropper(ui::Message* msg){
  if(!work->quickOriginal)work->quickOriginal=currentDocument().palette().primary;
  updateEyedropperLens(*pointer,color);
  work->quickColor=color;
- if(down)flushQuickEyedropperColor();else invalidateRect(canvasViewport());
+ if(down)flushQuickEyedropperColor();
+ else if(!eyedropperLensEnabled_)NativePointerFrame::queue(*this,[this]{flushQuickEyedropperColor();});
  updateNavigationCursor();return true;
 }
 
@@ -2378,6 +2401,15 @@ void Editor::smokeQuickEyedropper(){
   currentTools().moveTool=false;currentPlayback().playing=false;currentView().freeTransform=false;canvasResizePreview_.reset();
   if(gate==4)currentDocument().cancelStroke();requestFocus();
  }
+ // Legacy sampling cursor belongs to the canvas viewport, including its empty surroundings.
+ {const bool eyedropper=currentTools().eyedropperTool;currentTools().eyedropperTool=true;
+  for(double angle:{0.,31.}){setViewRotation(angle);
+   check(std::string(cursorAt(at(2,2)))=="eyedropper","Selected eyedropper missing inside rotated image");
+   check(std::string(cursorAt(at(-2,-2)))=="eyedropper","Legacy eyedropper missing in canvas viewport margin");
+   check(std::string(cursorAt({bounds().x+2,bounds().y+2}))!="eyedropper","Eyedropper escapes canvas viewport into UI");
+  }
+  setViewRotation(0);currentTools().eyedropperTool=eyedropper;
+ }
  // Configured modifier chord: either constituent releases the gesture.
  shortcutBindings_["tool.eyedropper.quick"]={"Ctrl+F8"};hover(2,2);key(ui::kKeyDownMessage,ui::kKeyF8,ui::kKeyCtrlModifier);
  check(work->quickActive&&currentDocument().palette().primary==0x80443322,"Configured modified quick binding");
@@ -2385,6 +2417,15 @@ void Editor::smokeQuickEyedropper(){
  check(!work->quickActive&&currentDocument().palette().primary==0xffabcdef,"Modifier release commits pending sample");key(ui::kKeyUpMessage);
  shortcutBindings_["tool.eyedropper.quick"]={"Alt"};resetColor();hover(2,2);key(ui::kKeyDownMessage,ui::kKeyAlt,ui::kKeyAltModifier);
  check(work->quickActive&&eyedropperHeld_,"Default Alt quick select starts");
+ // Timer messages have no keyboard modifier payload. Stationary Alt must not
+ // oscillate between the painting cursor and sampling cursor on each tick.
+ for(int tick=0;tick<20;++tick){ui::Message idle(ui::kTimerMessage);syncShortcutTools(idle);check(eyedropperHeld_&&samplingPointerActive()&&std::string(cursorAt(*paletteMousePosition_))=="eyedropper"&&!paintingPointerPlan(*paletteMousePosition_,"pencil-black").visible,"Stationary Alt lost cursor ownership on timer tick");}
+
+ {const bool held=eyedropperHeld_,rotate=currentTools().rotateTool;eyedropperHeld_=false;currentTools().rotateTool=true;
+  check(samplingPointerActive()&&std::string(cursorAt(*paletteMousePosition_))=="eyedropper"&&!paintingPointerPlan(*paletteMousePosition_,"crosshair").visible&&!selectionPointerVisible(*paletteMousePosition_),"Quick sampling exclusively owns cursor while temporary tool state is syncing");
+  currentTools().rotateTool=rotate;eyedropperHeld_=held;
+ }
+
  key(ui::kKeyDownMessage,ui::kKeyLControl,ui::KeyModifiers(ui::kKeyCtrlModifier|ui::kKeyAltModifier));key(ui::kKeyUpMessage,ui::kKeyLControl,ui::kKeyAltModifier);key(ui::kKeyUpMessage,ui::kKeyAlt);
  check(work->quickSuppressed&&currentDocument().palette().primary==0xff102030,"Alt chord rollback stays suppressed");
  key(ui::kKeyDownMessage,ui::kKeyAlt,ui::kKeyAltModifier);check(work->quickActive,"Fresh Alt press resets suppression");key(ui::kKeyUpMessage,ui::kKeyAlt);
@@ -2417,6 +2458,7 @@ void Editor::smokeQuickEyedropper(){
  check(!work->quickActive&&!work->quickOriginal&&!work->quickColor,"Quick document switch clears transient state");
 }
 
+static gfx::Rect lensDamage(gfx::Point pointer,gfx::Rect viewport,int index){const double scales[]{.5,.75,1,1.25};const int size=int(128*scales[std::clamp(index,0,3)])*uiScale;const auto p=eyedropper_lens::position({double(pointer.x-viewport.x),double(pointer.y-viewport.y)},{double(viewport.w),double(viewport.h)},size);gfx::Rect r(viewport.x+int(std::floor(p.x)),viewport.y+int(std::floor(p.y)),size,size);r.enlarge(12*uiScale);return r&viewport;}
 void Editor::updateEyedropperLens(gfx::Point pointer,Pixel sampled) {
 
     auto work=std::dynamic_pointer_cast<EyedropperLensWork>(getProperty("moonsprite.eyedropper-lens-work"));
@@ -2424,7 +2466,8 @@ void Editor::updateEyedropperLens(gfx::Point pointer,Pixel sampled) {
     if(!eyedropperLensEnabled_){work->pending=false;eyedropperLensSurface_.reset();return;}
     if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto at=canvasDocumentPoint(pointer);if(!repeat::map({at.x,at.y},currentDocument().width(),currentDocument().height(),currentView().tileRepeat)&&!work->quickActive)return;}
     // First preview remains immediate; subsequent pointer bursts render once at paint.
-    if(!work->rendering&&eyedropperLensSurface_){work->pointer=pointer;work->sampled=sampled;work->pending=true;invalidateRect(canvasViewport());return;}
+    if(!work->rendering&&!eyedropperLensSurface_)invalidateRect(lensDamage(pointer,canvasViewport(),eyedropperLensSize_));
+    if(!work->rendering&&eyedropperLensSurface_){invalidateRect(lensDamage(eyedropperLensPointer_,canvasViewport(),eyedropperLensSize_));work->pointer=pointer;work->sampled=sampled;work->pending=true;invalidateRect(lensDamage(pointer,canvasViewport(),eyedropperLensSize_));return;}
     work->pending=false;
 
     if(!eyedropperLensSurface_)eyedropperLensPrevious_=work->quickActive&&!eyedropperGesture_.active()&&work->quickOriginal?*work->quickOriginal:eyedropperGesture_.secondary()?currentDocument().palette().secondary:currentDocument().palette().primary;
@@ -2466,7 +2509,7 @@ void Editor::updateEyedropperLens(gfx::Point pointer,Pixel sampled) {
     const eyedropper_lens::Field field{displayPixels,{px,py},sx,sy,currentView().zoom*2,currentView().rotation,runtimePreferences_.flag("tools.eyedropperMagnifierDistortionEnabled")};
     const auto& pointerBitmap=*eyedropperLensPointers_[eyedropper_lens::luminance(sampled)<145?1:0].bitmap;
     const auto shell=eyedropper_lens::shell(field,{eyedropperLensMasks_[0].bitmap.get(),eyedropperLensMasks_[1].bitmap.get(),eyedropperLensMasks_[2].bitmap.get(),eyedropperLensMasks_[3].bitmap.get()},pointerBitmap,sampled,eyedropperLensPrevious_,ink,runtimePreferences_.index("tools.eyedropperMagnifierStyle.Select")==1);
-    eyedropperLensSurface_=os::instance()->makeRgbaSurface(128,128);
+    if(!eyedropperLensSurface_)eyedropperLensSurface_=os::instance()->makeRgbaSurface(128,128);
     os::SurfaceLock lock(eyedropperLensSurface_.get());
     for(int y=0;y<128;++y)for(int x=0;x<128;++x){const auto c=shell[y*128+x];eyedropperLensSurface_->putPixel(gfx::rgba(c&255,(c>>8)&255,(c>>16)&255,c>>24),x,y);}
 
@@ -2585,7 +2628,7 @@ void Editor::sampleEyedropperAt(Point p,std::optional<gfx::Point> displayPoint){
   if(!reference&&tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);if(!mapped)return;p={int(mapped->local.x),int(mapped->local.y)};}
   const auto color=reference?*reference:sampleEyedropper(currentDocument(),p.x,p.y,eyedropperSource_);
   eyedropperGesture_.sample(color);setSharedColor(color,eyedropperGesture_.secondary());if(colorEditorSampling_&&colorEditorSamplingTarget_)colorEditorSamplingTarget_->sampled(color);
-  if(replaceSampling_>=0)changeReplaceColor(replaceSampling_,color,true);refresh();
+  if(replaceSampling_>=0){changeReplaceColor(replaceSampling_,color,true);refresh();}else{syncPaletteButtons();pickerPrimary_->swatch=currentDocument().displayPalette().primary;pickerSecondary_->swatch=currentDocument().displayPalette().secondary;pickerPrimary_->invalidate();pickerSecondary_->invalidate();for(auto button:{eyedropperForegroundButton_,eyedropperBackgroundButton_})if(button){button->swatch=button==eyedropperForegroundButton_?currentDocument().displayPalette().primary:currentDocument().displayPalette().secondary;button->invalidate();}colorPicker_->syncColors(currentDocument().displayPalette().primary,currentDocument().displayPalette().secondary);for(auto& picker:pickerColumns_)if(picker.picker)picker.picker->syncColors(currentDocument().displayPalette().primary,currentDocument().displayPalette().secondary);if(gradientPending_){gradientRequest_=true;gradientTick();}}
  }catch(const std::exception& e){status_=U"采色失败："+unicodeText(e.what());invalidate();}
 }
 
@@ -2740,8 +2783,6 @@ void Editor::createEyedropperOptions(){
     eyedropperForegroundButton_->hover=[this]{status_=preferenceMessage(*this,U"toolOptions.eyedropperForeground");invalidate();};
     eyedropperBackgroundButton_->hover=[this]{status_=preferenceMessage(*this,U"toolOptions.eyedropperBackground");invalidate();};
     eyedropperReplaceButton_=button(U"替换颜色",[this]{openReplaceColor();});
-    eyedropperReplaceButton_->icon="refresh";eyedropperReplaceButton_->iconSkin=&toolIcons_;
-    eyedropperReplaceButton_->bareIconWithCaption=true;
   }
 
 std::string Editor::primaryRailTool(std::size_t index) const {auto state=railMemory(const_cast<Editor&>(*this));return rail::primary(index,state?state->values:rail::Memory{},activeRailTool(),[this](const char* id){return isToolAvailableForSession(id);}).id;}

@@ -1,4 +1,5 @@
 #include "canvas_renderer.h"
+#include "layer_style_sampler.h"
 #include "canvas_feedback_composite.h"
 #include "eyedropper_model.h"
 #include "cel_thumbnail.h"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iostream>
+#include <cstring>
 #include <stdexcept>
 
 using namespace moon;
@@ -191,8 +193,8 @@ static void tilemapPreviewOracle(){
  auto& grid=*state.cels.front().tilemap;grid.cells[std::size_t(50/2)*grid.columns+50/2]=tiles::Cell{setId,tileId,true,false,1};state.cels.front().surface->pixels=tiles::render(grid,state.tilesets);state.frames.push_back({"other-frame",100});auto second=state.cels.front();second.id="other-cel";second.frameId="other-frame";state.cels.push_back(second);
  auto doc=Document::fromImported(size,size,state,{},"tile-preview-oracle",U"Tile preview",std::make_shared<const std::vector<std::uint8_t>>());doc.selectLayer(layerId);doc.selectFrame(frameId);doc.setTilemapMode(tiles::Mode::Hybrid);const auto authority=doc.timeline().state().tilesets.front().pixels,baseline=doc.canvasPixels();const auto history=doc.historySize(),revision=doc.contentRevision();
  CanvasRenderer cache,other;cache.sync(doc);other.syncFrame(doc,"other-frame");
- auto oracle=[&](CanvasRenderer& renderer,const std::string& frame){auto expected=compositeNormalRegion(doc.displayTimeline(),frame,{0,0,size,size},{},nullptr,0,0,0,false);auto rendered=os::instance()->makeRgbaSurface(size,size),reference=os::instance()->makeRgbaSurface(size,size);rendered->clear();reference->clear();{ui::Graphics g(rendered);renderer.draw(g,{0,0,size,size},1,gfx::rgba(0,0,0),gfx::rgba(0,0,0));}auto content=os::instance()->makeRgbaSurface(size,size);uploadRgbaRegion(*content,expected.data(),size,size,size);{ui::Graphics g(reference);g.fillRect(gfx::rgba(0,0,0),{0,0,size,size});ui::Paint p;p.blendMode(os::BlendMode::SrcOver);g.drawSurface(content.get(),gfx::Rect(0,0,size,size),gfx::Rect(0,0,size,size),os::Sampling(),&p);}for(int y=0;y<size;++y)for(int x=0;x<size;++x)require(rendered->getPixel(x,y)==reference->getPixel(x,y),"Tile preview actual canvas pixel differs from full composite");};
- auto sync=[&]{const auto before=cache.uploadedPixels(),beforeOther=other.uploadedPixels();cache.sync(doc);other.syncFrame(doc,"other-frame");require(cache.uploadedPixels()-before<=32&&other.uploadedPixels()-beforeOther<=32,"Tile preview forced full canvas/frame upload");oracle(cache,frameId);oracle(other,"other-frame");require(doc.historySize()==history&&doc.contentRevision()==revision&&doc.timeline().state().tilesets.front().pixels==authority,"Preview polluted authority/history");};
+ auto oracle=[&](CanvasRenderer& renderer,const std::string& frame){auto expected=compositeNormalRegion(doc.displayTimeline(),frame,{0,0,size,size},{},nullptr,0,0,0,false);auto rendered=os::instance()->makeRgbaSurface(size,size),reference=os::instance()->makeRgbaSurface(size,size);rendered->clear();reference->clear();{ui::Graphics g(rendered);renderer.draw(g,gfx::RectT<double>(0,0,size,size),1,gfx::rgba(0,0,0),gfx::rgba(0,0,0));}auto content=os::instance()->makeRgbaSurface(size,size);uploadRgbaRegion(*content,expected.data(),size,size,size);{ui::Graphics g(reference);g.fillRect(gfx::rgba(0,0,0),{0,0,size,size});ui::Paint p;p.blendMode(os::BlendMode::SrcOver);g.drawSurface(content.get(),gfx::Rect(0,0,size,size),gfx::Rect(0,0,size,size),os::Sampling(),&p);}for(int y=0;y<size;++y)for(int x=0;x<size;++x)require(rendered->getPixel(x,y)==reference->getPixel(x,y),"Tile preview actual canvas pixel differs from full composite");};
+ auto sync=[&]{const auto before=cache.uploadedPixels(),beforeOther=other.uploadedPixels();cache.sync(doc);other.syncFrame(doc,"other-frame");if(cache.uploadedPixels()-before>32||other.uploadedPixels()-beforeOther>32)throw std::runtime_error("Tile preview forced full canvas/frame upload current="+std::to_string(cache.uploadedPixels()-before)+" other="+std::to_string(other.uploadedPixels()-beforeOther)+" regions="+std::to_string(doc.tilemapPreviewRegions()?doc.tilemapPreviewRegions()->size():0)+" revision="+std::to_string(doc.contentRevision())+" gradient="+std::to_string(doc.gradientRevision()));oracle(cache,frameId);oracle(other,"other-frame");require(doc.historySize()==history&&doc.contentRevision()==revision&&doc.timeline().state().tilesets.front().pixels==authority,"Preview polluted authority/history");};
  ShapeSpec shape;shape.kind=ShapeKind::Rectangle;shape.bounds={2,2,1,1};require(doc.beginShapePreview()&&doc.updateShapePreview(shape,0xff998877),"Local shape begin");sync();shape.bounds={8,8,2,2};doc.updateShapePreview(shape,0xffabcdef);sync();shape.bounds={9,9,1,1};doc.updateShapePreview(shape,0xffaabbcc);sync();doc.cancelShapePreview();sync();require(doc.canvasPixels()==baseline,"Local shape cancellation changed authority");
  doc.previewSelection(SelectionMask{2,2,1,1,{}});WandOptions options;GradientSpec gradient;gradient.start={2,2};gradient.end={3,3};gradient.first=gradient.last=0xff776655;require(doc.beginGradient({2,2},options)&&doc.updateGradient(gradient,options),"Local gradient begin");sync();gradient.first=gradient.last=0xff554433;doc.updateGradient(gradient,options);sync();doc.cancelGradient();sync();
  doc.previewSelection({});cache.sync(doc);other.syncFrame(doc,"other-frame");
@@ -238,8 +240,66 @@ static void adjustmentDisplayOracle(){
   verify(source);ColorAdjustment adjustment;adjustment.brightness=20;require(doc.beginColorAdjustment()&&doc.updateColorAdjustment(adjustment),"Adjustment display begin");const Pixel first=ColorAdjustmentSampler(adjustment)(source,0,0);verify(first);adjustment.brightness=40;require(doc.updateColorAdjustment(adjustment),"Adjustment second update");const Pixel second=ColorAdjustmentSampler(adjustment)(source,0,0);verify(second);require(doc.activeSurface().pixels==raw&&doc.historyPosition()==history&&!doc.dirty(),"Adjustment display changed baseline");doc.cancelColorAdjustment();verify(source);require(doc.beginColorAdjustment()&&doc.updateColorAdjustment(adjustment)&&doc.commitColorAdjustment(),"Adjustment display commit");verify(second);doc.undo();verify(source);doc.redo();verify(second);
  }
 }
+static void largeCanvasDirtyOracle(){
+ for(int size:{2048,4096})for(int layers:{1,2}){
+  auto doc=fixture(size,layers,1);CanvasRenderer cache;cache.sync(doc);const auto uploaded=cache.uploadedPixels();
+  // Separate short marks arrive in one display interval (e.g. fast events or
+  // symmetric edits). No mark connects opposite corners of the canvas.
+  for(auto point:{Point{32,32},Point{size-40,32},Point{32,size-40},Point{size-40,size-40}}){
+   doc.beginStroke(point,0x804422aa,{5,50,BrushShape::Square});cache.noteChange(doc);doc.commitStroke();cache.noteChange(doc);
+  }
+  const auto start=Clock::now();cache.sync(doc);const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+  if(!std::getenv("MOONSPRITE_DIRTY_UNION_REFERENCE"))require(cache.uploadedPixels()-uploaded==100,"Separated large-canvas marks expanded to a canvas-sized upload");
+  CanvasRenderer fresh;fresh.sync(doc);
+  auto render=[&](CanvasRenderer& renderer){auto image=os::instance()->makeRgbaSurface(size,size);ui::Graphics g(image);renderer.draw(g,gfx::RectT<double>(0,0,size,size),1,gfx::rgba(23,26,33),gfx::rgba(31,38,53));return image;};
+  auto actual=render(cache),expected=render(fresh);const auto& a=static_cast<os::SkiaSurface*>(actual.get())->bitmap();const auto& b=static_cast<os::SkiaSurface*>(expected.get())->bitmap();
+  for(int y=0;y<size;++y)require(std::memcmp(a.getAddr32(0,y),b.getAddr32(0,y),std::size_t(size)*4)==0,"Large canvas local repair differs from full RGBA compositor");
+  std::cout<<"large_dirty size="<<size<<" layers="<<layers<<" sync_ms="<<ms<<" uploaded_pixels="<<cache.uploadedPixels()-uploaded<<'\n';
+  doc.undo();cache.noteChange(doc);cache.sync(doc);doc.redo();cache.noteChange(doc);cache.sync(doc);
+  auto restored=render(cache);const auto& restoredBitmap=static_cast<os::SkiaSurface*>(restored.get())->bitmap();for(int y=0;y<size;++y)require(std::memcmp(restoredBitmap.getAddr32(0,y),b.getAddr32(0,y),std::size_t(size)*4)==0,"Large canvas undo/redo render mismatch");
+ }
+}
+static void disjointDirtyBoundaryOracle(){
+ for(int mode=0;mode<3;++mode)for(bool onion:{false,true}){
+  constexpr int size=256;auto doc=fixture(size,2,onion?2:1);
+  if(mode==1)require(doc.convertColorMode(color_mode::Mode::Indexed),"Dirty indexed fixture");
+  if(mode==2)require(doc.convertColorMode(color_mode::Mode::Grayscale),"Dirty gray fixture");
+  OnionSkinSettings settings;settings.enabled=onion;CanvasRenderer cache;cache.setOnionSkin(settings);cache.sync(doc);
+  auto render=[&](CanvasRenderer& renderer){auto image=os::instance()->makeRgbaSurface(size,size);ui::Graphics g(image);renderer.draw(g,gfx::RectT<double>(0,0,size,size),1,gfx::rgba(23,26,33),gfx::rgba(31,38,53));return image;};
+  auto check=[&]{cache.sync(doc);CanvasRenderer fresh;fresh.setOnionSkin(settings);fresh.sync(doc);auto actual=render(cache),expected=render(fresh);const auto& a=static_cast<os::SkiaSurface*>(actual.get())->bitmap();const auto& b=static_cast<os::SkiaSurface*>(expected.get())->bitmap();for(int y=0;y<size;++y)require(std::memcmp(a.getAddr32(0,y),b.getAddr32(0,y),std::size_t(size)*4)==0,"Disjoint color/onion dirty cache differs from full renderer");};
+  // Duplicate notifications, cancellation and overlapping damage.
+  doc.beginStroke({5,7},0x804422aa,{3,50,BrushShape::Square});cache.noteChange(doc);cache.noteChange(doc);doc.updateStroke({8,7});cache.noteChange(doc);doc.cancelStroke();cache.noteChange(doc);check();
+  // Exceed the bounded rectangle list, retaining correctness after collapse.
+  for(int n=0;n<80;++n){doc.beginStroke({3+(n%10)*24,3+(n/10)*28},0xff4422aa);cache.noteChange(doc);doc.commitStroke();cache.noteChange(doc);}check();
+  // A missing content revision must keep the full-repair fallback.
+  doc.beginStroke({250,250},0xffabcdef);doc.commitStroke();doc.beginStroke({2,250},0xffabcdef);cache.noteChange(doc);doc.commitStroke();check();
+  doc.setLayerOpacity(.5);check();doc.undo();check();
+ }
+}
+static void rotatedInteractionOracle(){
+ Document document(128,128);document.fillSelectionOrCanvas(0xffabcdef);CanvasRenderer renderer;renderer.sync(document);
+ auto output=os::instance()->makeRgbaSurface(1200,900),reference=os::instance()->makeRgbaSurface(1200,900);
+ const auto matrix=gfx::Matrix::MakeAll(.8386706f,-.544639f,340,.544639f,.8386706f,-140,0,0,1);const auto background=gfx::rgba(23,26,33);gfx::RectT<double> target(80,90,1024,1024);
+ auto draw=[&](os::SurfaceRef surface,gfx::Rect clip){ui::Graphics graphics(surface);graphics.save();graphics.clipRect(clip);graphics.fillRect(background,{0,0,1200,900});graphics.concat(matrix);renderer.draw(graphics,target,8,gfx::rgba(192,192,192),gfx::rgba(128,128,128));graphics.restore();};
+ draw(output,{0,0,1200,900});const auto start=Clock::now();for(int i=0;i<240;++i)draw(output,{250+i%160,250+i%73,40,40});const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();draw(reference,{0,0,1200,900});
+ for(int y=0;y<900;++y)for(int x=0;x<1200;++x)require(output->getPixel(x,y)==reference->getPixel(x,y),"Rotated cached pointer clips differ from full frame");
+ for(int i=0;i<12;++i){document.beginStroke({30+i,30},0xff123456);document.commitStroke();renderer.noteChange(document);renderer.sync(document);auto dirty=matrix.mapRect(gfx::RectF(float(80+(30+i)*8-3),float(90+30*8-3),14,14));gfx::Rect clip(int(std::floor(dirty.x))-2,int(std::floor(dirty.y))-2,int(std::ceil(dirty.w))+4,int(std::ceil(dirty.h))+4);draw(output,clip);draw(reference,{0,0,1200,900});for(int y=0;y<900;++y)for(int x=0;x<1200;++x)if([&]{const auto a=output->getPixel(x,y),b=reference->getPixel(x,y);return std::abs(gfx::getr(a)-gfx::getr(b))>1||std::abs(gfx::getg(a)-gfx::getg(b))>1||std::abs(gfx::getb(a)-gfx::getb(b))>1||gfx::geta(a)!=gfx::geta(b);}())throw std::runtime_error("Rotated stroke local cache differs i="+std::to_string(i)+" x="+std::to_string(x)+" y="+std::to_string(y)+" got="+std::to_string(output->getPixel(x,y))+" expected="+std::to_string(reference->getPixel(x,y)));}
+ const auto navigationStart=Clock::now();for(int i=0;i<120;++i){target.x=80+(i%40)*.25;target.y=90+(i%30)*.25;draw(output,{0,0,1200,900});}const auto navigationMs=std::chrono::duration<double,std::milli>(Clock::now()-navigationStart).count();draw(reference,{0,0,1200,900});for(int y=0;y<900;++y)for(int x=0;x<1200;++x)require(output->getPixel(x,y)==reference->getPixel(x,y),"Rotated fractional placement differs from full frame");std::cout<<"rotated_navigation_120_ms="<<navigationMs<<"\n";
+ std::cout<<"rotated_pointer_240_ms="<<ms<<" pixels=pass uploads="<<renderer.uploads()<<"\n";
+}
+static void blendPerformanceOracle(){std::vector<Pixel> source(8192),destination(8192);std::uint32_t random=123;for(std::size_t i=0;i<source.size();++i){random=random*1664525+1013904223;source[i]=i%4?random:random&0xffffff;destination[i]=random^0x79abcdef;}const auto start=Clock::now();std::uint64_t hash=0;for(int mode=0;mode<24;++mode)for(int iteration=0;iteration<16;++iteration){auto row=destination;blendLayerRow(row.data(),source.data(),row.size(),iteration%2?.37:1,LayerBlendMode(mode));for(auto p:row)hash=(hash*1099511628211ull)^p;}std::cout<<"blend24_hash="<<hash<<" elapsed_ms="<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()<<"\n";}
+static void stylePerformanceOracle(){
+ constexpr int size=96;std::vector<Pixel> pixels(size*size);std::uint32_t random=17;for(int y=0;y<size;++y)for(int x=0;x<size;++x){random=random*1664525+1013904223;pixels[y*size+x]=(x>20&&x<76&&y>20&&y<76)?random:0;}
+ auto read=[&](int x,int y){return x>=0&&y>=0&&x<size&&y<size?pixels[y*size+x]:Pixel(0);};std::uint64_t hash=1469598103934665603ull;const auto start=Clock::now();
+ for(int effect=0;effect<8;++effect)for(int variant=0;variant<3;++variant){timeline::ColorOverlayStyle style;style.overlayEnabled=effect==0||effect==7;style.gradientEnabled=effect==1||effect==7;style.gradientMapEnabled=effect==2;style.shadow.enabled=effect==3||effect==7;style.innerGlow.enabled=effect==4||effect==7;style.stroke.enabled=effect==5||effect==6||effect==7;style.gradientAngle=37+variant*51;style.gradientDither=variant;style.shadow.blur=8+variant*4;style.shadow.offsetX=3;style.shadow.offsetY=-2;style.shadow.smart=variant==2;style.innerGlow.size=5+variant;style.stroke.size=4;style.stroke.smartHue=variant==1;style.stroke.followOpacity=variant==2;style.stroke.position=variant;LayerStyleSampler sampler(style);for(int y=0;y<size;++y)for(int x=0;x<size;++x){LayerStyleParts parts;const auto p=sampler.sample(read(x,y),x,y,0,0,size,size,read,&parts);hash=(hash^p)*1099511628211ull;for(auto part:parts)hash=(hash^part)*1099511628211ull;}}
+ std::cout<<"styles_all_parts_hash="<<hash<<" elapsed_ms="<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()<<"\n";
+}
 int main(int argc,char* argv[]){try{
   auto system=os::System::make();system->setAppMode(os::AppMode::GUI);
+  if(argc>1&&std::string(argv[1])=="--blend-performance"){blendPerformanceOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--style-performance"){stylePerformanceOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--rotated-interaction"){rotatedInteractionOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--large-canvas"){largeCanvasDirtyOracle();disjointDirtyBoundaryOracle();std::cout<<"large_canvas_pixels_and_dirty_boundaries=pass\n";return 0;}
   if(argc>1&&std::string(argv[1])=="--tilemap-preview"){tilemapPreviewOracle();hybridFloatingRenderOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--palette-preview"){palettePreviewOracle();adjustmentDisplayOracle();return 0;}
   checkerboardOracle();if(argc>1 && std::string(argv[1])=="--checkerboard")return 0;

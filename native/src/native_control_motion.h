@@ -11,7 +11,7 @@ inline gfx::Color controlColor(ui::Widget& owner,const std::string& key,gfx::Col
 }
 inline int controlOpacity(ui::Widget& owner,const std::string& key,int target,bool live=true){return !live?target:std::clamp(int(std::lround(scalar(owner,key,target,Channel::Fast))),0,255);}
 inline int iconPressOffset(ui::Widget& owner,bool pressed,bool live=true,Time now=Clock::now()){
- if(!live||level==Level::Off)return 0;auto state=WidgetState::get(owner);auto [at,inserted]=state->values.try_emplace("button-icon-press",pressed?1.:0.);at->second.retarget(pressed?1.:0.,duration(Channel::Fast),Ease::Linear,now);if(at->second.running(now))state->timer.start();return int(std::lround(at->second.sample(now)));
+ return 0; // PixelButton owns the shared half-pixel press transform.
 }
 // Actual Button variants use padding feedback; explicit button-press-content
 // uses the CSS fast transform. Mark only verified action consumers.
@@ -23,7 +23,7 @@ inline void markActionContent(ui::Widget& owner,bool wrapped=false){auto prior=s
 inline std::optional<int> actionContentOffset(ui::Widget& owner,bool pressed,bool live=true){
  auto property=std::dynamic_pointer_cast<ActionContent>(owner.getProperty("moonsprite.action-press-content"));if(!property)return {};
  if(!live||level==Level::Off)return 0;
- return property->wrapped?iconPressOffset(owner,pressed,live):(pressed?1:0);
+ return 0;
 }
 
 }

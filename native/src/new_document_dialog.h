@@ -47,6 +47,7 @@ class NewDocumentDialog final : public PixelDialog {
   PixelPresetControls presetControls_;
   std::array<Segment*,3> modes_{};std::vector<Segment*> sizes_;
   PixelScrollBar* sizeBar_=nullptr;int sizeScroll_=0;gfx::Rect sizeViewport_;
+  gfx::Rect sizeViewport()const{return gfx::Rect(sizeViewport_).offset(bounds().origin());}
   std::vector<std::array<int,2>> dimensions_{{16,16},{32,32},{64,64},{128,128},{256,256},{320,180}};
   color_mode::Mode mode_=color_mode::Mode::Rgba;
   void setMode(color_mode::Mode mode){mode_=mode;for(int i=0;i<3;++i){modes_[i]->active=int(mode)==i;modes_[i]->invalidate();}}
@@ -90,7 +91,7 @@ public:
   void setSizePresets(const std::vector<std::array<int,2>>& values){
     if(values.empty())throw std::invalid_argument("Size presets cannot be empty");
     for(auto button:sizes_){removeChild(button);delete button;}sizes_.clear();dimensions_=values;sizeScroll_=0;
-    for(const auto d:dimensions_){auto button=new Segment(font_,skin_,unicodeText(std::to_string(d[0])+"x"+std::to_string(d[1])),"",[this,d]{manualSizeChanged_=true;setSize(d[0],d[1]);});button->paletteViewport=[this]{return sizeViewport_;};sizes_.push_back(button);addChild(button);}
+    for(const auto d:dimensions_){auto button=new Segment(font_,skin_,unicodeText(std::to_string(d[0])+"x"+std::to_string(d[1])),"",[this,d]{manualSizeChanged_=true;setSize(d[0],d[1]);});button->paletteViewport=[this]{return sizeViewport();};sizes_.push_back(button);addChild(button);}
     if(width_)sync();relayout();
   }
   void setRecordingDefault(bool value){recording_->setChecked(value);}
@@ -109,7 +110,7 @@ public:
     for(int i=0;i<3;++i){modes_[i]=new Segment(f,s,labels[i],std::string("new_document.color-mode-")+artwork[i],[this,i]{setMode(color_mode::Mode(i));});addChild(modes_[i]);modes_[i]->active=i==0;modes_[i]->setEnabled(true);}
     sizeBar_=new PixelScrollBar(skin_,true);addChild(sizeBar_);sizeBar_->changed=[this](int value){sizeScroll_=value;onLayout();invalidate();};
     // Segment construction does not dispatch input before all controls exist.
-    for(const auto d:dimensions_){auto button=new Segment(f,s,unicodeText(std::to_string(d[0])+"x"+std::to_string(d[1])),"",[this,d]{manualSizeChanged_=true;setSize(d[0],d[1]);});button->paletteViewport=[this]{return sizeViewport_;};sizes_.push_back(button);addChild(button);}
+    for(const auto d:dimensions_){auto button=new Segment(f,s,unicodeText(std::to_string(d[0])+"x"+std::to_string(d[1])),"",[this,d]{manualSizeChanged_=true;setSize(d[0],d[1]);});button->paletteViewport=[this]{return sizeViewport();};sizes_.push_back(button);addChild(button);}
 
     recording_=new PixelSwitch(f,s,U"记录绘画过程",false,std::function<void(bool)>{});addChild(recording_);recording_->setEnabled(true);recording_->iconSkin=&skin_;recording_->icon="new_document.record-drawing";
     // Keep original colored record artwork and its native pixel dimensions.
@@ -120,11 +121,11 @@ public:
   }
   void setLanguage(int locale){configurePreferencesLanguage(*this,script::executableDirectory()/"assets",locale);auto language=preferencesLanguage(*this);const auto old=unicodeText(name_->text());if(auto found=language->text.find(U"newDocument.untitled");found!=language->text.end()&&std::find(found->second.begin(),found->second.end(),old)!=found->second.end())name_->setText(utf8Text(t("newDocument.untitled")));cancel_->caption=t("common.cancel");create_->caption=t("newDocument.create");save_->caption=t("app.export.savePreset");presetName_->setPlaceholder(utf8Text(t("app.export.presetName")));recording_->caption=t("newDocument.recordDrawing");const char* kinds[]{"rgba","indexed","grayscale"};for(int i=0;i<3;++i){modes_[i]->caption=t((std::string("colorMode.")+kinds[i]).c_str());tips_.addTooltipFor(modes_[i],utf8Text(t((std::string("colorMode.")+kinds[i]+"Description").c_str())));}tips_.addTooltipFor(recording_,utf8Text(t("newDocument.recordDrawingHint")));tips_.addTooltipFor(remove_,utf8Text(t("app.export.deletePreset")));tips_.addTooltipFor(close_,utf8Text(t("common.close")));if(nameError_)error_=fileNameError(unicodeText(name_->text()));updateOptions();relayout();}
   std::u32string displayedError()const{if(error_==U"预设保存失败，请重试")return t("app.export.presetSaveFailed");if(error_==U"请输入预设名称")return t("app.export.presetNameRequired");if(error_==U"预设已保存")return message("app.export.presetSaved",U"{name}",unicodeText(presetName_->text()));if(error_==U"画布尺寸或像素预算超限")return t("native.newDocument.sizeError");if(error_==U"创建画布失败")return t("native.newDocument.failed");if(error_==U"预设文件损坏，保存已禁用")return t("native.newDocument.corruptPresets");return error_;}
-  std::vector<std::u32string> footerNotes(int width)const{auto text=displayedError();if(!text.empty())text+=U"\n";text+=t("newDocument.note");std::vector<std::u32string> lines;std::u32string line;for(auto c:text){if(c==U'\n'||(!line.empty()&&font_.measure(line+std::u32string(1,c))>std::max(1,width-12))){lines.push_back(line);line.clear();if(c==U'\n')continue;}line+=c;}lines.push_back(line);return lines;}
+  std::vector<std::u32string> footerNotes(int width)const{auto text=displayedError();std::vector<std::u32string> lines;std::u32string line;for(auto c:text){if(c==U'\n'||(!line.empty()&&font_.measure(line+std::u32string(1,c))>std::max(1,width-12))){lines.push_back(line);line.clear();if(c==U'\n')continue;}line+=c;}if(!line.empty())lines.push_back(line);return lines;}
   bool accepted()const{return accepted_;}
   ~NewDocumentDialog(){if(clipboardTimer_)clipboardTimer_->stop();}
   void stopClipboardProbe(){if(clipboardTimer_)clipboardTimer_->stop();}
-  void smokeLanguages(const std::function<void(int)>& capture){const auto oldName=name_->text();const auto oldBounds=bounds();for(int locale=0;locale<9;++locale){setLanguage(locale);if(fileNameError(U"　").empty()||fileNameError(U"Con.txt").empty()||fileNameError(std::u32string(128,U'🌙')).empty()||!fileNameError(std::u32string(127,U'🌙')+U"a").empty())throw std::runtime_error("New document UTF-16/whitespace/reserved filename contract");for(const auto& name:{U"a/b",U"bad.",U"bad ",U"LPT9"})if(fileNameError(name).empty())throw std::runtime_error("Invalid filename accepted");if(!fileNameError(U"valid name").empty())throw std::runtime_error("Valid filename rejected");const int width=std::max(320*uiScale,minimumDialogSize(oldBounds.w).w);setBounds({oldBounds.x,oldBounds.y,width,preferredHeight(width/uiScale)*uiScale});if(create_->bounds().intersects(cancel_->bounds())||save_->bounds().intersects(presetName_->bounds()))throw std::runtime_error("Localized new document controls overlap");capture(locale);}setLanguage(0);name_->setText(oldName);error_.clear();setBounds({oldBounds.x,oldBounds.y,oldBounds.w,preferredHeight(oldBounds.w/uiScale)*uiScale});}
+  void smokeLanguages(const std::function<void(int)>& capture){const auto oldName=name_->text();const auto oldBounds=bounds();for(int locale=0;locale<9;++locale){setLanguage(locale);if(fileNameError(U"　").empty()||fileNameError(U"Con.txt").empty()||fileNameError(std::u32string(128,U'🌙')).empty()||!fileNameError(std::u32string(127,U'🌙')+U"a").empty())throw std::runtime_error("New document UTF-16/whitespace/reserved filename contract");for(const auto& name:{U"a/b",U"bad.",U"bad ",U"LPT9"})if(fileNameError(name).empty())throw std::runtime_error("Invalid filename accepted");if(!fileNameError(U"valid name").empty())throw std::runtime_error("Valid filename rejected");const int width=std::max(210*uiScale,minimumDialogSize(210*uiScale).w);setBounds({oldBounds.x,oldBounds.y,width,preferredHeight(width/uiScale)*uiScale});if(create_->bounds().intersects(cancel_->bounds())||save_->bounds().intersects(presetName_->bounds()))throw std::runtime_error("Localized new document controls overlap");capture(locale);}setLanguage(0);name_->setText(oldName);error_.clear();setBounds({oldBounds.x,oldBounds.y,oldBounds.w,preferredHeight(oldBounds.w/uiScale)*uiScale});}
   void smokeClipboard(){
     if(number(width_)!=23||number(height_)!=17)throw std::runtime_error("Asynchronous clipboard timer did not apply initial size");
     auto check=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};
@@ -138,7 +139,7 @@ public:
     manualSizeChanged_=false;applyClipboardSize(new_document::Size{4294967296ll,1});check(width_->text()=="4294967296"&&number(width_)==0,"Distant layer union must preserve wide draft");submit();check(!accepted_&&!error_.empty(),"Wide layer union must reject creation");
     setSize(64,64);manualSizeChanged_=false;error_.clear();relayout();
   }
-  int preferredHeight(int width)const{return DialogLayout::fit(presetY(width)+60+int(footerNotes(width).size())*11);}
+  int preferredHeight(int width)const{return DialogLayout::fit(presetY(width)+56+int(footerNotes(width).size())*11);}
   void onResize(ui::ResizeEvent& ev)override {
     setBoundsQuietly(ev.bounds());onLayout();
   }
@@ -147,16 +148,16 @@ public:
     layoutHeaderButton(close_);place(name_,6,DialogLayout::field(),body,textControlHeight);place(width_,6,DialogLayout::field(1),half,textControlHeight);place(height_,6+half+2,DialogLayout::field(1),body-half-2,textControlHeight);
     const int columns=sizeColumns(w),cy=colorY(w),py=presetY(w);
     const int rows=(int(sizes_.size())+columns-1)/columns,shown=std::min(3,rows),sizeTotal=rows*(textControlHeight+2)-2;
-    sizeViewport_={r.x+6*uiScale,r.y+sizeY()*uiScale,body*uiScale,(shown*(textControlHeight+2)-2)*uiScale};
+    sizeViewport_={6*uiScale,sizeY()*uiScale,body*uiScale,(shown*(textControlHeight+2)-2)*uiScale};
     const bool overflow=rows>shown;sizeScroll_=std::clamp(sizeScroll_,0,std::max(0,sizeTotal*uiScale-sizeViewport_.h));
-    sizeBar_->setDockBounds(PixelScrollBar::edgeBounds(sizeViewport_,true));sizeBar_->configure(sizeTotal*uiScale,sizeViewport_.h,sizeScroll_);sizeBar_->wheelStep=(textControlHeight+2)*uiScale;sizeBar_->setVisible(overflow);sizeBar_->setEnabled(overflow);
+    sizeBar_->setDockBounds(PixelScrollBar::edgeBounds(sizeViewport(),true));sizeBar_->configure(sizeTotal*uiScale,sizeViewport_.h,sizeScroll_);sizeBar_->wheelStep=(textControlHeight+2)*uiScale;sizeBar_->setVisible(overflow);sizeBar_->setEnabled(overflow);
     if(overflow)sizeViewport_.w-=8*uiScale;const int sizeWidth=sizeViewport_.w/uiScale;
-    for(int row=0;row*columns<int(sizes_.size());++row){const int count=std::min(columns,int(sizes_.size())-row*columns);int x=6;for(int col=0;col<count;++col){const int right=6+sizeWidth*(col+1)/count;auto button=sizes_[row*columns+col];place(button,x,sizeY()+row*(textControlHeight+2)-sizeScroll_/uiScale,right-x,textControlHeight);button->setVisible(sizeViewport_.intersects(button->bounds()));x=right-1;}}
+    for(int row=0;row*columns<int(sizes_.size());++row){const int count=std::min(columns,int(sizes_.size())-row*columns);int x=6;for(int col=0;col<count;++col){const int right=6+sizeWidth*(col+1)/count;auto button=sizes_[row*columns+col];place(button,x,sizeY()+row*(textControlHeight+2)-sizeScroll_/uiScale,right-x,textControlHeight);button->setVisible(sizeViewport().intersects(button->bounds()));x=right-1;}}
 
     int total=-2;for(auto b:modes_)total+=b->minimumWidth();const int extra=body-total;
     int x=6;for(int i=0;i<3;++i){const int width=modes_[i]->minimumWidth()+extra*(i+1)/3-extra*i/3;place(modes_[i],x,cy+12,width,textControlHeight);x+=width-1;}
-    place(recording_,6,cy+34,body,textControlHeight);presetControls_.layout(uiPhysical(gfx::Rect(6,py+12,body,42)).offset(bounds().origin()));const int saveWidth=std::max(58,font_.measure(save_->caption)+12);place(presetName_,6,py+34,body-saveWidth-20,textControlHeight);place(save_,6+body-saveWidth-18,py+34,saveWidth,textControlHeight);
-    const int createWidth=std::max(66,font_.measure(create_->caption)+14),cancelWidth=std::max(66,font_.measure(cancel_->caption)+14),left=(w-createWidth-cancelWidth-2)/2;place(create_,left,r.h/uiScale-textControlHeight-6,createWidth,textControlHeight);place(cancel_,left+createWidth+2,r.h/uiScale-textControlHeight-6,cancelWidth,textControlHeight);
+    place(recording_,6,cy+34,body,textControlHeight);presetControls_.layout(uiPhysical(gfx::Rect(6,py+12,body,42)).offset(bounds().origin()),font_);
+    const int createWidth=std::max(66,font_.measure(create_->caption)+14),cancelWidth=std::max(66,font_.measure(cancel_->caption)+14),left=w-6-createWidth-cancelWidth-2;place(cancel_,left,r.h/uiScale-textControlHeight-6,cancelWidth,textControlHeight);place(create_,left+cancelWidth+2,r.h/uiScale-textControlHeight-6,createWidth,textControlHeight);
   }
   gfx::Size minimumDialogSize(int width)const override {
     int modes=-2;for(auto b:modes_)modes+=b->minimumWidth();
@@ -170,16 +171,29 @@ public:
     int y=presetY(r.w)+60;g.saveClip();g.clipRect({r.x+6,r.y+y,r.w-12,std::max(0,uiLogical(create_->bounds()).y-uiLogical(bounds()).y-y-4)});for(const auto& line:footerNotes(r.w)){font_.draw(g,line,r.x+6,r.y+y,skin_["text"]);y+=11;}g.restoreClip();
   }
   bool onProcessMessage(ui::Message* msg)override {
-    if(msg->type()==ui::kMouseWheelMessage){auto mouse=static_cast<ui::MouseMessage*>(msg);if(sizeBar_&&sizeBar_->isVisible()&&sizeViewport_.contains(mouse->position())){sizeScroll_+=mouse->wheelDelta().y*(textControlHeight+2)*uiScale;onLayout();invalidate();return true;}}
+    if(msg->type()==ui::kMouseWheelMessage){auto mouse=static_cast<ui::MouseMessage*>(msg);if(sizeBar_&&sizeBar_->isVisible()&&sizeViewport().contains(mouse->position())){sizeScroll_+=mouse->wheelDelta().y*(textControlHeight+2)*uiScale;onLayout();invalidate();return true;}}
     if(msg->type()==ui::kKeyDownMessage){const auto key=static_cast<ui::KeyMessage*>(msg);if(key->scancode()==ui::kKeyEsc){closeWindow(nullptr);return true;}if(key->scancode()==ui::kKeyEnter){submit();return true;}}
     return PixelPopupWindow::onProcessMessage(msg);
   }
   void smokeGeometryStep(int step){
     cancel_->requestFocus();const auto r=bounds();gfx::Point from(r.x+r.w/2,r.y+8*uiScale),delta;
+    auto presetPixels=[this]{
+      auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();
+      for(auto button:sizes_)if(button->isVisible()){
+        const auto origin=button->bounds().origin()-bounds().origin();ui::Graphics g(nullptr,image,origin.x,origin.y);
+        g.saveClip();g.clipRect(button->clientBounds());ui::PaintEvent event(button,&g);button->onPaint(event);g.restoreClip();
+      }
+      os::SurfaceLock lock(image.get());std::vector<gfx::Color> pixels;for(int y=0;y<image->height();++y)for(int x=0;x<image->width();++x)pixels.push_back(image->getPixel(x,y));return pixels;
+    };
+    const auto beforePresets=step<2?presetPixels():std::vector<gfx::Color>{};
     switch(step){case 0:delta={74,-36};break;case 1:delta={-131,89};break;case 2:from={r.x2()-1,r.y+r.h/2};delta={40*uiScale-r.w,0};break;case 3:from={r.x+r.w/2,r.y2()-1};delta={0,40*uiScale-r.h};break;case 4:from={r.x+1,r.y+1};delta={-30,-20};break;default:from={r.x2()-1,r.y2()-1};delta={400,40};break;}
     auto send=[&](ui::MessageType type,gfx::Point p){ui::MouseMessage m(type,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,p);onProcessMessage(&m);};
-    send(ui::kMouseDownMessage,from);if(!hasCapture())throw std::runtime_error("Popup geometry capture");send(ui::kMouseMoveMessage,from+delta);send(ui::kMouseUpMessage,from+delta);
-    if(hasCapture()||bounds().y2()-create_->bounds().y2()!=6*uiScale||create_->bounds().x>=cancel_->bounds().x)throw std::runtime_error("Popup footer/capture invariant");
+    send(ui::kMouseDownMessage,from);if(!hasCapture())throw std::runtime_error("Popup geometry capture");
+    for(int sample=1;sample<=200;++sample)send(ui::kMouseMoveMessage,from+gfx::Point(delta.x*sample/200,delta.y*sample/200));
+    if(bounds()!=r)throw std::runtime_error("Popup pointer burst performed eager geometry work");
+    send(ui::kMouseUpMessage,from+delta);
+    if(step<2 && presetPixels()!=beforePresets)throw std::runtime_error("Moved size presets changed rendered pixels/clipping");
+    if(hasCapture()||bounds().y2()-create_->bounds().y2()!=6*uiScale||cancel_->bounds().x>=create_->bounds().x)throw std::runtime_error("Popup footer/capture invariant");
 
     if(step==2&&bounds().w!=minimumDialogSize(bounds().w).w)throw std::runtime_error("Popup content width floor");
     if(step==3&&bounds().h!=minimumDialogSize(bounds().w).h)throw std::runtime_error("Popup responsive height floor");
@@ -205,7 +219,7 @@ public:
   void smokeSizePresets(const std::vector<std::array<int,2>>& values){
     auto check=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};setSizePresets(values);check(sizes_.size()==values.size(),"Custom dimensions absent in new dialog");
     for(std::size_t i=0;i<values.size();++i){sizes_[i]->Click();check(number(width_)==values[i][0]&&number(height_)==values[i][1]&&sizes_[i]->active,"Custom size segment mismatch");applyClipboardSize(new_document::Size{5,7});check(number(width_)==values[i][0],"Clipboard replaced chosen custom dimensions");}
-    if(values.size()>18){check(sizeBar_->isVisible(),"Size presets overflow missing scrollbar");sizeScroll_=1000000;onLayout();check(sizes_.back()->isVisible()&&sizeViewport_.intersects(sizes_.back()->bounds()),"Last custom size unreachable");sizes_.back()->Click();check(number(width_)==values.back()[0],"Last custom size click failed");}
+    if(values.size()>18){check(sizeBar_->isVisible(),"Size presets overflow missing scrollbar");sizeScroll_=1000000;onLayout();check(sizes_.back()->isVisible()&&sizeViewport().intersects(sizes_.back()->bounds()),"Last custom size unreachable");sizes_.back()->Click();check(number(width_)==values.back()[0],"Last custom size click failed");}
   }
   void smokeGrayscale(){
     auto check=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};

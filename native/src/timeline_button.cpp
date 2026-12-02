@@ -22,7 +22,10 @@ void TimelineButton::paintTimelineContent(ui::Graphics& g,gfx::Rect rc,gfx::Poin
     }
     if(!row && !material){g.drawRect(skin_["timelineGrid"],rc);g.drawRect(skin_["timelineEdge"],gfx::Rect(rc.x+1,rc.y+1,rc.w-2,rc.h-2));}
     if(iconSkin && !icon.empty())iconSkin->draw(g,icon+(isEnabled()?"":"-disabled"),gfx::Rect(rc.x+1+(rc.w-12)/2,rc.y+1+(rc.h-12)/2,11,11),true);
-    if(timelineCel)skin_.draw(g,"timeline.dot",gfx::Rect(rc.x+(rc.w-7)/2+1,rc.y+(rc.h-7)/2+1,7,7),true);
+    if(timelineCel){
+      const gfx::Rect marker(rc.x+(rc.w-7)/2+1,rc.y+(rc.h-7)/2+1,7,7);
+      skin_.draw(g,"timeline.dot",marker,true);
+    }
     if(active && !row)g.drawRect(skin_["accent"],gfx::Rect(rc.x+1,rc.y+1,rc.w-2,rc.h-2));
     if(row){
       auto band=rc;
@@ -38,7 +41,7 @@ void TimelineButton::paintTimelineContent(ui::Graphics& g,gfx::Rect rc,gfx::Poin
       }
     }
     if(row && textBounds.w>0)skin_.draw(g,"timeline.cell",gfx::Rect(textBounds.x,textBounds.y,textBounds.w+1,textBounds.h+1));
-    if(timelineImage){const int side=std::min(rc.w,rc.h)-2;const gfx::Rect target(rc.x+(rc.w-side)/2,rc.y+(rc.h-side)/2,side,side);g.drawSurface(timelineImage.get(),gfx::Rect(0,0,timelineImage->width(),timelineImage->height()),target,os::Sampling(),nullptr);}
+    if(timelineImage){const int side=std::min({rc.w-2,rc.h-2,timelineImage->width()/uiScale});const gfx::Rect target(rc.x+(rc.w-side)/2,rc.y+(rc.h-side)/2,side,side);g.drawSurface(timelineImage.get(),gfx::Rect(0,0,timelineImage->width(),timelineImage->height()),target,os::Sampling(),nullptr);}
     if(!caption.empty()){
       g.saveClip();auto captionBounds=textBounds;captionBounds.w=std::max(0,captionBounds.w-timelineCaptionRightPadding);g.clipRect(captionBounds);
       const auto ink=font_.inkBounds(caption);

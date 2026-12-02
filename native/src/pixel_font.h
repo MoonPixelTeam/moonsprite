@@ -8,6 +8,9 @@
 #include "os/os.h"
 namespace ui { class Graphics; }
 namespace moon {
+// Tool options opt into a smaller text presentation; artwork stays at UI scale.
+inline thread_local bool compactUiText=false;
+struct CompactUiTextScope {bool previous;explicit CompactUiTextScope(bool enabled):previous(compactUiText){compactUiText=enabled;}~CompactUiTextScope(){compactUiText=previous;}};
 class PixelFont {
 public:
   static constexpr int cell = 10;

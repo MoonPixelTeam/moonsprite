@@ -2547,5 +2547,6 @@
     "h": 3,
     "source": "legacy/src/renderer/src/styles.css .lua-script-radio-row > button/i; CSS box conversion via native/scripts/import-legacy-lua-radio.ps1",
     "usage": "Lua radio button; native theme colors and shared 2px caption gap"
-  }
+  },
+  {"id": "palette_resize_grip", "x": 0, "y": 788, "w": 3, "h": 5, "source": "User reference codex-clipboard-19e18b40-b0dd-4d26-9e03-943d44d91bbe.png: exact black handle pixels x126..131 y55..64 at2x; transparent center", "usage": "Shared palette-resize button paint; no surrounding button frame"}
 ]

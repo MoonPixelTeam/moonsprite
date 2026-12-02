@@ -153,6 +153,7 @@ private:
   bool contentPointerInside_=false;
 public:
   bool contentPointerInside() const {return contentPointerInside_;}
+  bool compactToolControl=false;
   std::function<void()> hoverRepaint;
   std::function<void(const ui::MouseMessage&)> pointerPress;
   bool centerCaption=false;
@@ -189,7 +190,7 @@ public:
   bool colorRole=false,recentColorSwatch=false;
   int swatchOpenEdges=0; // Joined comparison: bit 1 left, bit 2 right.
   bool columnHeaderAction=false;
-  bool labelOnly=false,transparentLabel=false,iconWithCaption=false,bareIconWithCaption=false;
+  bool labelOnly=false,transparentLabel=false,iconWithCaption=false,bareIconWithCaption=false,bareIconNoBackground=false;
   bool firstTab=false;
   bool tabAdd=false,bareTabIcon=false;
   std::uint32_t swatch=0;
@@ -260,6 +261,7 @@ class PixelEntry : public ui::Entry {
   bool frameHover_=false;
   int scrubLastX_=0;
 public:
+  bool compactToolControl=false;
   std::function<gfx::Rect()> paletteViewport;
   bool numeric=false;
   // Opt-in legacy NumberInput live=false: editor commands change draft only.
@@ -399,10 +401,10 @@ struct PixelPresetControls {
     row.save=button(U"保存预设",std::move(saveAction));row.remove=button(U"",std::move(removeAction));
     row.remove->iconSkin=&icons;row.remove->icon="delete";row.remove->skinStyle="icon_button";return row;
   }
-  void layout(gfx::Rect physical)const {
-    const int unit=uiScale,w=physical.w/unit;auto place=[&](ui::Widget* c,int x,int y,int width,int height){c->setBounds(gfx::Rect(physical.x+x*unit,physical.y+y*unit,width*unit,height*unit));};
-    place(choices,0,0,w,textControlHeight);place(name,0,22,w-78,textControlHeight);
-    place(save,w-76,22,58,textControlHeight);place(remove,w-16,24,16,16);
+  void layout(gfx::Rect physical,const PixelFont& font)const {
+    const int unit=uiScale,w=physical.w/unit,sw=std::max(58,font.measure(save->caption)+12),side=textControlHeight;auto place=[&](ui::Widget* c,int x,int y,int width,int height){c->setBounds(gfx::Rect(physical.x+x*unit,physical.y+y*unit,width*unit,height*unit));};
+    place(choices,0,0,w,textControlHeight);place(name,0,22,std::max(1,w-sw-side-4),textControlHeight);
+    place(save,w-sw-side-2,22,sw,textControlHeight);place(remove,w-side,22,side,side);
   }
 };
 

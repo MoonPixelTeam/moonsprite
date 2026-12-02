@@ -153,5 +153,11 @@ void bindGlobalColorDrag(PixelButton& button,std::function<void(std::uint32_t)> 
 void unbindGlobalColorDrag(PixelButton& button){if(auto s=state(button))s->detach();button.removeProperty(propertyName);}
 bool globalColorDragActive(){for(auto& weak:drags)if(auto s=weak.lock();s&&s->active())return true;return false;}
 void pollGlobalColorDrag(PixelButton& button){if(auto s=state(button))s->tick();}
-bool processGlobalColorDrag(PixelButton& button,ui::Message* message){auto s=state(button);return s&&s->process(message);}
+bool processGlobalColorDrag(PixelButton& button,ui::Message* message){
+ // Paint/layout messages do not change a sampling gesture. In particular,
+ // a disabled color button must not stop/invalidate itself while painting.
+ const auto type=message->type();
+ if(type!=ui::kFocusLeaveMessage&&type!=ui::kCloseMessage&&type!=ui::kKeyDownMessage&&type!=ui::kMouseDownMessage&&type!=ui::kMouseMoveMessage&&type!=ui::kMouseUpMessage)return false;
+ auto s=state(button);return s&&s->process(message);
+}
 }

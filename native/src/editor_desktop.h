@@ -1,6 +1,7 @@
 #include "editor_key_display.h"
 #pragma once
 #include "editor.h"
+#include "native_pointer_frame.h"
 #include "native_canvas_color_sampling.h"
 #include "native_extension_bridge.h"
 
@@ -179,6 +180,7 @@ public:
       // latest geometry before the same dispatch paints, without a 16ms wait.
 
       if(desktop && desktop->editor)desktop->editor->flushPanelGeometry();
+      if(auto surface=msg->display())for(auto window:surface->getWindows())NativePointerFrame::flush(*window);
 
       refreshCursor();return true;
 

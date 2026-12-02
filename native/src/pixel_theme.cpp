@@ -49,7 +49,7 @@ void PixelTheme::paintTextBox(ui::PaintEvent& event){
     // tooltip TextBox using our loaded Fusion sprite font and theme colors.
     if(auto widget=dynamic_cast<ui::Widget*>(event.getSource());skin&&tooltipFont_&&widget&&dynamic_cast<ui::TipWindow*>(widget->parent())){
       const int width=std::max(1,widget->bounds().w/uiScale);auto cached=std::dynamic_pointer_cast<TooltipTextCache>(widget->getProperty("moonsprite.tooltip-lines"));if(!cached){cached=std::make_shared<TooltipTextCache>();widget->setProperty(cached);}if(cached->text!=widget->text()||cached->width!=width){cached->text=widget->text();cached->width=width;cached->layout=tooltipLines(*tooltipFont_,cached->text,width);}
-      auto& g=*event.graphics();UiPaintScale scale(g);int y=0;for(const auto& row:cached->layout.rows){tooltipFont_->draw(g,row,0,y,(*skin)["text"]);y+=12;}
+      auto& g=*event.graphics();UiPaintScale scale(g);g.fillRect(gfx::rgba(32,38,53,255),uiLogical(widget->clientBounds()));int y=0;for(const auto& row:cached->layout.rows){tooltipFont_->draw(g,row,0,y,(*skin)["text"]);y+=12;}
     }else ui::Theme::paintTextBox(event);
 }
 

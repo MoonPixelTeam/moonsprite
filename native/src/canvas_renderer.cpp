@@ -11,7 +11,20 @@
 #include "include/core/SkShader.h"
 #include "include/core/SkTileMode.h"
 #include <stdexcept>
+#include <cstdlib>
 namespace moon {
+namespace {
+// Graphics::getClipBounds is a device clip with only the widget offset removed.
+// Legacy clips the rotation scene in unrotated coordinates. Invert the complete
+// view matrix before using a clip to crop source content.
+gfx::RectT<double> canvasSceneClip(ui::Graphics& g){
+ const auto clip=g.getClipBounds();const float dx=float(g.getInternalDeltaX()),dy=float(g.getInternalDeltaY());SkMatrix inverse;
+ if(!g.matrix().skMatrix().invert(&inverse))return {};
+ const auto rect=inverse.mapRect(SkRect::MakeXYWH(float(clip.x)+dx,float(clip.y)+dy,float(clip.w),float(clip.h)));
+ return {double(rect.x()-dx),double(rect.y()-dy),double(rect.width()),double(rect.height())};
+}
+}
+
 void uploadRgbaRegion(os::Surface& target,const timeline::Pixel* source,int width,int height,std::size_t rowPixels,int x,int y){
   if(!source || width<1 || height<1 || rowPixels<std::size_t(width) || x<0 || y<0 || width>target.width()-x || height>target.height()-y)throw std::invalid_argument("Invalid RGBA upload region source="+std::to_string(bool(source))+" size="+std::to_string(width)+"x"+std::to_string(height)+" stride="+std::to_string(rowPixels)+" origin="+std::to_string(x)+","+std::to_string(y)+" target="+std::to_string(target.width())+"x"+std::to_string(target.height()));
   os::SurfaceLock lock(&target);
@@ -26,10 +39,20 @@ void CanvasRenderer::setOnionSkin(OnionSkinSettings settings,bool playing){
 }
 void CanvasRenderer::noteChange(const Document& doc) {
   if(!content_ || identity_!=doc.identity() || doc.contentRevision()==revision_) return;
+  // Multiple UI consumers can report the same revision (pointer-up after the
+  // last sample). That must not discard the preceding accumulated damage.
+  if(pendingRevision_==doc.contentRevision())return;
   const auto previous=pendingChange_.empty()?revision_:pendingRevision_;
-  if(doc.contentRevision()!=previous+1) {pendingChange_={};pendingRevision_=0;return;}
+  if(doc.contentRevision()!=previous+1) {pendingChange_={};pendingRegions_.clear();pendingRevision_=0;return;}
   const auto region=doc.lastContentChange();
-  if(!region.empty()) {pendingChange_.include(region.x,region.y);pendingChange_.include(region.x+region.w-1,region.y+region.h-1);}
+  if(!region.empty()) {
+    pendingChange_.include(region.x,region.y);pendingChange_.include(region.x+region.w-1,region.y+region.h-1);
+    // Legacy canvas-composite-cache keeps bounded disjoint dirty rectangles.
+    // Keep their exact union; only collapse when fragmentation exceeds its
+    // normal 32-region bound, never allocate a canvas-sized scratch mask.
+    pendingRegions_|=gfx::Region(gfx::Rect(region.x,region.y,region.w,region.h));
+    if(pendingRegions_.size()>32)pendingRegions_=gfx::Region(gfx::Rect(pendingChange_.x,pendingChange_.y,pendingChange_.w,pendingChange_.h));
+  }
   pendingRevision_=doc.contentRevision();
 }
 // Dirty-rectangle adapter, retaining the last displayed preview footprint.
@@ -42,7 +65,7 @@ bool CanvasRenderer::syncTilemapPreview(const Document& doc,const std::string& f
  const RasterColorContext colors(doc.displayPalette().entries,doc.displayPalette().order(),doc.colorMode(),doc.pixelFormat());
  for(const auto& region:unique){auto pixels=onion_.enabled?compositeOnionRegion(doc.displayTimeline(),frame,doc.layer().id,{region.x,region.y,region.w,region.h},onion_,{},nullptr,0,nullptr,&colors):compositeNormalRegion(doc.displayTimeline(),frame,{region.x,region.y,region.w,region.h},{},nullptr,0,0,0,false,{},{},nullptr,nullptr,&colors);if(relativeLuminance_)for(auto& value:pixels)value=relativeLuminancePixel(value);uploadRgbaRegion(*content_,pixels.data(),region.w,region.h,region.w,region.x,region.y);uploadedPixels_+=std::uint64_t(region.w)*region.h;}
  tilemapPreviewRegions_=next?*next:std::vector<PixelRegion>{};tilemapPreviewLocal_=next!=nullptr;
- syncedRelativeLuminance_=relativeLuminance_;onionLayer_=doc.layer().id;syncedOnionGeneration_=onionGeneration_;floatingRevision_=doc.floatingOverlayRevision();gradientRevision_=doc.gradientRevision();gradientBounds_=doc.gradientBounds();identity_=doc.identity();revision_=doc.contentRevision();documentRevision_=doc.revision();++uploads_;pendingChange_={};pendingRevision_=0;return true;
+ syncedRelativeLuminance_=relativeLuminance_;onionLayer_=doc.layer().id;syncedOnionGeneration_=onionGeneration_;floatingRevision_=doc.floatingOverlayRevision();gradientRevision_=doc.gradientRevision();gradientBounds_=doc.gradientBounds();identity_=doc.identity();revision_=doc.contentRevision();documentRevision_=doc.revision();++uploads_;pendingChange_={};pendingRegions_.clear();pendingRevision_=0;return true;
 }
 void CanvasRenderer::sync(const Document& doc) {
   if(!previewFrame_.empty()){previewFrame_.clear();identity_=0;}
@@ -87,24 +110,34 @@ void CanvasRenderer::sync(const Document& doc) {
   const auto* activeSurface=displaySlot?doc.displayTimeline().resolveSurface(displaySlot->id).surface:doc.activeSurfaceIfPresent();
   const bool canvasStorage=doc.gradientPreviewPixels() || (activeSurface && raster::fullCanvas(*activeSurface,doc.width(),doc.height()));
   const bool direct=(!activeSurface||activeSurface->format==timeline::RasterFormat::Rgba)&&!(doc.layer().kind=="tilemap"&&doc.active())&&!doc.maskIsolated()&&doc.displayTimeline().state().masks.empty()&&canvasStorage && !doc.floatingDeferred() && !onion_.enabled && doc.displayTimeline().state().groups.empty() && doc.displayTimeline().state().layers.size()==1 && !timeline::styleVisible(doc.layer().layerStyles) && doc.layer().visible && doc.layer().blendMode=="normal" && frameCelOpacity(doc.displayTimeline(),doc.layer(),doc.frame().id)==1;
-  const auto overlay=doc.floatingDeferred()?doc.floatingOverlayRegion(onion_.enabled?PixelRegion{0,0,doc.width(),doc.height()}:region):std::vector<timeline::Pixel>{};
-  const auto* preview=doc.floatingDeferred()?&overlay:doc.gradientPreviewPixels();
-  if(!preview&&!displaySlot&&activeSurface)preview=&static_cast<const std::vector<timeline::Pixel>&>(activeSurface->pixels);
-  const int previewWidth=doc.floatingDeferred()&&!onion_.enabled?region.w:doc.width();
-  const int previewX=doc.floatingDeferred()&&!onion_.enabled?region.x:0,previewY=doc.floatingDeferred()&&!onion_.enabled?region.y:0;
+  const bool localPatches=!replacement&&!displayChanged&&!gradientChanged&&!floatingChanged&&pendingRevision_==doc.contentRevision()&&!pendingRegions_.isEmpty()&&
+    std::none_of(effectState.layers.begin(),effectState.layers.end(),[](const auto& layer){return timeline::styleVisible(layer.layerStyles);})&&
+    std::none_of(effectState.groups.begin(),effectState.groups.end(),[](const auto& group){return timeline::styleVisible(group.layerStyles);});
   const RasterColorContext colors(doc.displayPalette().entries,doc.displayPalette().order(),doc.colorMode(),doc.pixelFormat());
-  const auto composed=doc.maskIsolated()?doc.maskDisplayRegion(region):direct?std::vector<timeline::Pixel>{}:(onion_.enabled?compositeOnionRegion(doc.displayTimeline(),doc.frame().id,doc.layer().id,{region.x,region.y,region.w,region.h},onion_,doc.layer().id,preview,previewWidth,doc.maskPreview(),&colors):compositeNormalRegion(doc.displayTimeline(),doc.frame().id,{region.x,region.y,region.w,region.h},doc.layer().id,preview,previewWidth,previewX,previewY,!doc.active(),{},{},doc.maskPreview(),nullptr,&colors));
-  {
-    // Resolve the active storage once per upload, not once per pixel. Skia
-    // handles packed straight RGBA -> native premultiplied conversion in bulk.
-    const auto* source=direct?doc.displayPixels().data()+std::size_t(region.y)*doc.width()+region.x:composed.data();
-    if(relativeLuminance_){std::vector<timeline::Pixel> gray(std::size_t(region.w)*region.h);const auto stride=direct?doc.width():region.w;for(int y=0;y<region.h;++y)for(int x=0;x<region.w;++x)gray[std::size_t(y)*region.w+x]=relativeLuminancePixel(source[std::size_t(y)*stride+x]);uploadRgbaRegion(*content_,gray.data(),region.w,region.h,region.w,region.x,region.y);}
-    else uploadRgbaRegion(*content_,source,region.w,region.h,direct?doc.width():region.w,region.x,region.y);
-  }
-  uploadedPixels_+=std::uint64_t(region.w)*region.h;
+  auto upload=[&](PixelRegion region){
+    const auto overlay=doc.floatingDeferred()?doc.floatingOverlayRegion(onion_.enabled?PixelRegion{0,0,doc.width(),doc.height()}:region):std::vector<timeline::Pixel>{};
+    const auto* preview=doc.floatingDeferred()?&overlay:doc.gradientPreviewPixels();
+    if(!preview&&!displaySlot&&activeSurface)preview=&static_cast<const std::vector<timeline::Pixel>&>(activeSurface->pixels);
+    const int previewWidth=doc.floatingDeferred()&&!onion_.enabled?region.w:doc.width();
+    const int previewX=doc.floatingDeferred()&&!onion_.enabled?region.x:0,previewY=doc.floatingDeferred()&&!onion_.enabled?region.y:0;
+    const auto composed=doc.maskIsolated()?doc.maskDisplayRegion(region):direct?std::vector<timeline::Pixel>{}:(onion_.enabled?compositeOnionRegion(doc.displayTimeline(),doc.frame().id,doc.layer().id,{region.x,region.y,region.w,region.h},onion_,doc.layer().id,preview,previewWidth,doc.maskPreview(),&colors):compositeNormalRegion(doc.displayTimeline(),doc.frame().id,{region.x,region.y,region.w,region.h},doc.layer().id,preview,previewWidth,previewX,previewY,!doc.active(),{},{},doc.maskPreview(),nullptr,&colors));
+    {
+      // Resolve the active storage once per upload, not once per pixel. Skia
+      // handles packed straight RGBA -> native premultiplied conversion in bulk.
+      const auto* source=direct?doc.displayPixels().data()+std::size_t(region.y)*doc.width()+region.x:composed.data();
+      if(relativeLuminance_){std::vector<timeline::Pixel> gray(std::size_t(region.w)*region.h);const auto stride=direct?doc.width():region.w;for(int y=0;y<region.h;++y)for(int x=0;x<region.w;++x)gray[std::size_t(y)*region.w+x]=relativeLuminancePixel(source[std::size_t(y)*stride+x]);uploadRgbaRegion(*content_,gray.data(),region.w,region.h,region.w,region.x,region.y);}
+      else uploadRgbaRegion(*content_,source,region.w,region.h,direct?doc.width():region.w,region.x,region.y);
+    }
+    uploadedPixels_+=std::uint64_t(region.w)*region.h;
+  };
+  static const bool dirtyReference=std::getenv("MOONSPRITE_DIRTY_UNION_REFERENCE")!=nullptr;
+  if(localPatches&&!dirtyReference){
+    auto patches=pendingRegions_;patches&=gfx::Region(gfx::Rect(0,0,doc.width(),doc.height()));
+    for(const auto& patch:patches)upload({patch.x,patch.y,patch.w,patch.h});
+  }else upload(region);
   const auto* tileRegions=doc.tilemapPreviewRegions();tilemapPreviewLocal_=tileRegions!=nullptr;tilemapPreviewRegions_=tileRegions?*tileRegions:std::vector<PixelRegion>{};
   syncedRelativeLuminance_=relativeLuminance_;onionLayer_=doc.layer().id;syncedOnionGeneration_=onionGeneration_;
-  floatingRevision_=doc.floatingOverlayRevision();gradientRevision_=doc.gradientRevision();gradientBounds_=doc.gradientBounds();identity_=doc.identity();revision_=doc.contentRevision();documentRevision_=doc.revision();++uploads_;pendingChange_={};pendingRevision_=0;
+  floatingRevision_=doc.floatingOverlayRevision();gradientRevision_=doc.gradientRevision();gradientBounds_=doc.gradientBounds();identity_=doc.identity();revision_=doc.contentRevision();documentRevision_=doc.revision();++uploads_;pendingChange_={};pendingRegions_.clear();pendingRevision_=0;
 }
 void CanvasRenderer::syncFrame(const Document& doc,const std::string& frame){
  if(frame==doc.frame().id){sync(doc);return;}
@@ -114,12 +147,12 @@ void CanvasRenderer::syncFrame(const Document& doc,const std::string& frame){
  if(syncTilemapPreview(doc,frame,same&&displaySame&&!onion_.enabled&&gradientRevision_!=doc.gradientRevision()&&floatingRevision_==doc.floatingOverlayRevision()))return;
  if(!content_||content_->width()!=doc.width()||content_->height()!=doc.height()){content_=os::instance()->makeRgbaSurface(doc.width(),doc.height());if(!content_)throw std::runtime_error("Cannot allocate preview frame");}
  const RasterColorContext colors(doc.displayPalette().entries,doc.displayPalette().order(),doc.colorMode(),doc.pixelFormat());
- auto pixels=compositeNormalRegion(doc.displayTimeline(),frame,{0,0,doc.width(),doc.height()},{},nullptr,0,0,0,false,{},{},nullptr,nullptr,&colors);if(relativeLuminance_)for(auto& value:pixels)value=relativeLuminancePixel(value);uploadRgbaRegion(*content_,pixels.data(),doc.width(),doc.height(),doc.width());previewFrame_=frame;identity_=doc.identity();revision_=doc.contentRevision();documentRevision_=doc.revision();syncedRelativeLuminance_=relativeLuminance_;syncedOnionGeneration_=onionGeneration_;gradientRevision_=doc.gradientRevision();floatingRevision_=doc.floatingOverlayRevision();gradientBounds_=doc.gradientBounds();const auto* regions=doc.tilemapPreviewRegions();tilemapPreviewLocal_=regions!=nullptr;tilemapPreviewRegions_=regions?*regions:std::vector<PixelRegion>{};uploadedPixels_+=std::uint64_t(doc.width())*doc.height();++uploads_;pendingChange_={};pendingRevision_=0;
+ auto pixels=compositeNormalRegion(doc.displayTimeline(),frame,{0,0,doc.width(),doc.height()},{},nullptr,0,0,0,false,{},{},nullptr,nullptr,&colors);if(relativeLuminance_)for(auto& value:pixels)value=relativeLuminancePixel(value);uploadRgbaRegion(*content_,pixels.data(),doc.width(),doc.height(),doc.width());previewFrame_=frame;identity_=doc.identity();revision_=doc.contentRevision();documentRevision_=doc.revision();syncedRelativeLuminance_=relativeLuminance_;syncedOnionGeneration_=onionGeneration_;gradientRevision_=doc.gradientRevision();floatingRevision_=doc.floatingOverlayRevision();gradientBounds_=doc.gradientBounds();const auto* regions=doc.tilemapPreviewRegions();tilemapPreviewLocal_=regions!=nullptr;tilemapPreviewRegions_=regions?*regions:std::vector<PixelRegion>{};uploadedPixels_+=std::uint64_t(doc.width())*doc.height();++uploads_;pendingChange_={};pendingRegions_.clear();pendingRevision_=0;
 }
-void drawVirtualRgbaSurface(ui::Graphics& g,os::Surface& surface,const gfx::RectT<double>& target,const os::Paint& paint){
- const auto visible=target.createIntersection(gfx::RectT<double>(g.getClipBounds()));if(visible.isEmpty())return;
+void drawVirtualRgbaSurface(ui::Graphics& g,os::Surface& surface,const gfx::RectT<double>& target,const os::Paint& paint,bool smooth){
+ const auto visible=target.createIntersection(canvasSceneClip(g));if(visible.isEmpty())return;
  constexpr double exactRange=8.*1024*1024;
- if(surface.width()<exactRange&&surface.height()<exactRange&&std::abs(target.x)<exactRange&&std::abs(target.y)<exactRange&&std::abs(target.x2())<exactRange&&std::abs(target.y2())<exactRange&&target.w<exactRange&&target.h<exactRange&&std::trunc(target.x)==target.x&&std::trunc(target.y)==target.y&&std::trunc(target.w)==target.w&&std::trunc(target.h)==target.h){g.drawSurface(&surface,gfx::Rect(0,0,surface.width(),surface.height()),gfx::Rect(target),os::Sampling(),&paint);return;}
+ if(surface.width()<exactRange&&surface.height()<exactRange&&std::abs(target.x)<exactRange&&std::abs(target.y)<exactRange&&std::abs(target.x2())<exactRange&&std::abs(target.y2())<exactRange&&target.w<exactRange&&target.h<exactRange&&std::trunc(target.x)==target.x&&std::trunc(target.y)==target.y&&std::trunc(target.w)==target.w&&std::trunc(target.h)==target.h){g.drawSurface(&surface,gfx::Rect(0,0,surface.width(),surface.height()),gfx::Rect(target),os::Sampling(smooth?os::Sampling::Filter::Linear:os::Sampling::Filter::Nearest),&paint);return;}
  const double sx=target.w/surface.width(),sy=target.h/surface.height();
  const int left=std::clamp(int(std::floor((visible.x-target.x)/sx)),0,surface.width()-1),top=std::clamp(int(std::floor((visible.y-target.y)/sy)),0,surface.height()-1);
  const int right=std::clamp(int(std::ceil((visible.x2()-target.x)/sx)),left+1,surface.width()),bottom=std::clamp(int(std::ceil((visible.y2()-target.y)/sy)),top+1,surface.height());
@@ -130,9 +163,10 @@ void drawVirtualRgbaSurface(ui::Graphics& g,os::Surface& surface,const gfx::Rect
   const auto image=SkImages::RasterFromPixmap(subset,nullptr,nullptr);
   const double x=target.x+left*sx+g.getInternalDeltaX(),y=target.y+top*sy+g.getInternalDeltaY();
   destination->canvas().drawImageRect(image,SkRect::MakeWH(float(right-left),float(bottom-top)),
-    SkRect::MakeXYWH(float(x),float(y),float((right-left)*sx),float((bottom-top)*sy)),SkSamplingOptions(),&paint.skPaint(),SkCanvas::kStrict_SrcRectConstraint);
+    SkRect::MakeXYWH(float(x),float(y),float((right-left)*sx),float((bottom-top)*sy)),SkSamplingOptions(smooth?SkFilterMode::kLinear:SkFilterMode::kNearest),&paint.skPaint(),SkCanvas::kStrict_SrcRectConstraint);
 }
-void CanvasRenderer::draw(ui::Graphics& g,const gfx::RectT<double>& target,double pixelScale,gfx::Color a,gfx::Color b,int checkerSize) {
+void drawVirtualRgbaSurface(ui::Graphics& g,os::Surface& surface,const gfx::RectT<double>& target,const os::Paint& paint){drawVirtualRgbaSurface(g,surface,target,paint,false);}
+void CanvasRenderer::draw(ui::Graphics& g,const gfx::RectT<double>& target,double pixelScale,gfx::Color a,gfx::Color b,int checkerSize,bool smoothMinification) {
   if(!content_) throw std::runtime_error("Canvas cache must be synchronized before drawing");
   if(checker_.empty() || checkerA_!=a || checkerB_!=b) {
     // legacy uses a fixed 2x2 tile; never allocate a viewport-sized checker.
@@ -147,7 +181,7 @@ void CanvasRenderer::draw(ui::Graphics& g,const gfx::RectT<double>& target,doubl
   // Clip in virtual coordinates before narrowing to the drawing backend.
   // Rebase the immutable bitmap subset to zero to keep SkScalar precision at
   // the final pixel of a thin sheet; no full-size copy or upload is introduced.
-  const gfx::RectT<double> clip(g.getClipBounds());
+  const auto clip=canvasSceneClip(g);
   const auto visible=target.createIntersection(clip);if(visible.isEmpty())return;
   // Keep the established cache/GPU path for ordinary representable canvases.
   // A visible subset is needed only when full-rectangle/source float precision
@@ -165,12 +199,52 @@ void CanvasRenderer::draw(ui::Graphics& g,const gfx::RectT<double>& target,doubl
                                       0,float(cell),float(cached?target.y+g.getInternalDeltaY():std::fmod(target.y+g.getInternalDeltaY(),2*cell)),0,0,1);
     background.skPaint().setShader(checker_.makeShader(SkTileMode::kRepeat,SkTileMode::kRepeat,SkSamplingOptions(),matrix));
   }
+  const auto transform=g.matrix();const bool rotated=std::abs(transform.getSkewX())>1e-6||std::abs(transform.getSkewY())>1e-6;
+  background.antialias(rotated);
+  const os::Sampling sampling(smoothMinification?os::Sampling::Filter::Linear:os::Sampling::Filter::Nearest);
+  if(rotated){
+    // legacy canvas-render-frame: rotate the already zoomed scene, never the
+    // source bitmap. Linear interpolation is limited to one display pixel.
+    // Cache in document display space: a view translation/rotation changes
+    // placement only, not the already zoomed pixels (legacy rotationScene).
+    static const bool screenScene=std::getenv("MOONSPRITE_ROTATION_SCREEN_SCENE_REFERENCE")!=nullptr;
+    const gfx::RectT<double> sceneTarget(screenScene?target.x:0,screenScene?target.y:0,target.w,target.h);
+    auto sceneBox=visible;if(!screenScene)sceneBox.offset(-target.x,-target.y);sceneBox.enlarge(2);sceneBox=sceneBox.createIntersection(sceneTarget);
+    static const bool exactScene=std::getenv("MOONSPRITE_ROTATION_EXACT_SCENE_REFERENCE")!=nullptr;
+    if(!exactScene){constexpr double tile=128;const double l=std::floor(sceneBox.x/tile)*tile,t=std::floor(sceneBox.y/tile)*tile,r=std::ceil(sceneBox.x2()/tile)*tile,b=std::ceil(sceneBox.y2()/tile)*tile;sceneBox=gfx::RectT<double>(l,t,r-l,b-t).createIntersection(sceneTarget);}
+    const int left=int(std::floor(sceneBox.x)),top=int(std::floor(sceneBox.y));
+    const int width=int(std::ceil(sceneBox.x2()))-left,height=int(std::ceil(sceneBox.y2()))-top;
+    if(width>0&&height>0&&std::uint64_t(width)*height<=16ull*1024*1024){
+      struct DisplayScene{const os::Surface* source=nullptr;std::uint64_t identity=0,uploads=0;gfx::Rect box;gfx::RectT<double> target;gfx::Color a=0,b=0;double cell=0;os::SurfaceRef pixels;};
+      static thread_local std::array<DisplayScene,4> scenes;static thread_local unsigned nextScene=0;
+      const gfx::Rect requested(left,top,width,height);DisplayScene* selected=nullptr;
+      auto compatible=[&](const DisplayScene& candidate){return candidate.pixels&&candidate.source==content_.get()&&candidate.identity==identity_&&candidate.target==sceneTarget&&candidate.a==a&&candidate.b==b&&candidate.cell==cell;};
+      if(!exactScene)for(auto& candidate:scenes)if(compatible(candidate)&&candidate.uploads==uploads_&&candidate.box.contains(requested)){selected=&candidate;break;}
+      if(!selected)for(auto& candidate:scenes)if(candidate.pixels&&candidate.box==requested){selected=&candidate;break;}
+      if(!selected){selected=&scenes[nextScene++%scenes.size()];std::uint64_t retained=0;for(auto& candidate:scenes)if(&candidate!=selected&&candidate.pixels)retained+=std::uint64_t(candidate.pixels->width())*candidate.pixels->height();if(retained+std::uint64_t(width)*height>24ull*1024*1024)for(auto& candidate:scenes)if(&candidate!=selected)candidate=DisplayScene{};}
+      auto& scene=*selected;const auto box=compatible(scene)&&scene.uploads==uploads_&&scene.box.contains(requested)?scene.box:requested;
+      if(!compatible(scene)||scene.uploads!=uploads_||scene.box!=box){
+        if(!scene.pixels||scene.pixels->width()<width||scene.pixels->height()<height){const int capacityWidth=(width+127)/128*128,capacityHeight=(height+127)/128*128;scene.pixels=os::instance()->makeRgbaSurface(capacityWidth,capacityHeight);}
+        ui::Graphics local(scene.pixels);local.save();local.clipRect({0,0,width,height});const gfx::RectT<double> localTarget(sceneTarget.x-left,sceneTarget.y-top,target.w,target.h);
+        ui::Paint backdrop(a);if(cell>=2)backdrop.skPaint().setShader(checker_.makeShader(SkTileMode::kRepeat,SkTileMode::kRepeat,SkSamplingOptions(),SkMatrix::MakeAll(float(cell),0,float(localTarget.x),0,float(cell),float(localTarget.y),0,0,1)));
+        local.fillRect(a,{0,0,width,height});local.drawRect(gfx::Rect(0,0,width,height),backdrop);ui::Paint over;over.blendMode(os::BlendMode::SrcOver);drawVirtualRgbaSurface(local,*content_,localTarget,over,smoothMinification);local.restore();
+        scene.source=content_.get();scene.identity=identity_;scene.uploads=uploads_;scene.box=box;scene.target=sceneTarget;scene.a=a;scene.b=b;scene.cell=cell;
+      }
+      // Preserve subpixel placement after rebasing. Integer Graphics::drawSurface
+      // destinations would otherwise snap artwork independently from its frame.
+      ui::Paint over;over.blendMode(os::BlendMode::SrcOver);over.antialias(true);
+      g.save();g.concat(gfx::Matrix::MakeAll(1,0,float(target.x-sceneTarget.x),0,1,float(target.y-sceneTarget.y),0,0,1));
+      g.drawSurface(scene.pixels.get(),{0,0,box.w,box.h},box,os::Sampling(os::Sampling::Filter::Linear),&over);g.restore();
+      return;
+    }
+  }
+
   if(cached){
     g.drawRect(gfx::Rect(target),background);ui::Paint composite;composite.blendMode(os::BlendMode::SrcOver);
-    g.drawSurface(content_.get(),gfx::Rect(0,0,content_->width(),content_->height()),gfx::Rect(target),os::Sampling(),&composite);return;
+    g.drawSurface(content_.get(),gfx::Rect(0,0,content_->width(),content_->height()),gfx::Rect(target),sampling,&composite);return;
   }
   g.drawRect(gfx::Rect(int(std::floor(visible.x)),int(std::floor(visible.y)),int(std::ceil(visible.x2())-std::floor(visible.x)),int(std::ceil(visible.y2())-std::floor(visible.y))),background);
   ui::Paint composite;composite.blendMode(os::BlendMode::SrcOver);
-  drawVirtualRgbaSurface(g,*content_,target,composite);
+  drawVirtualRgbaSurface(g,*content_,target,composite,smoothMinification);
 }
 }

@@ -1,6 +1,7 @@
 #include "preview_panel.h"
 #include "floating_panel_geometry.h"
 #include "reference_images.h"
+#include "canvas_view.h"
 #include "ui/tooltips.h"
 #include "ui/system.h"
 #include "ui/manager.h"
@@ -32,7 +33,7 @@ void PreviewPanel::previewDelay() {const auto& frames=previewDocument().timeline
 
 void PreviewPanel::previewTick() {if(!isVisible()){previewPlayback_.stop();return;}syncPreview();if(previewPlayback_.playing&&std::chrono::steady_clock::now()>=previewDue_){previewPlayback_.step(previewDocument().timeline().state());previewDelay();previewActions_[3]->invalidate();invalidate();}if(previewView_.follow)invalidate();}
 
-void PreviewPanel::previewLayout() {if(!previewActions_[0])return;const auto r=uiLogical(bounds());gfx::Rect frame=r;frame.y+=frameTop;frame.h-=frameTop;PanelChromeLayout chrome(frame,managed&&!frameTop);if(floatingChrome){chrome.actions={frame.x+UiSpacing::related,FloatingColumnChrome::bodyTop(frame),frame.w-2*UiSpacing::related,UiSpacing::iconSize};chrome.content={chrome.actions.x,chrome.actions.y2()+UiSpacing::related,chrome.actions.w,std::max(0,frame.y2()-UiSpacing::related-chrome.actions.y2()-UiSpacing::related)};}for(int i=0;i<4;++i)previewActions_[i]->setBounds(uiPhysical({chrome.actions.x+i*(UiSpacing::iconSize+UiSpacing::related),chrome.actions.y,UiSpacing::iconSize,UiSpacing::iconSize}));previewBox_=uiPhysical(chrome.content);previewView_.capture(double(previewBox_.w)/canvasBackingScale,double(previewBox_.h)/canvasBackingScale);}
+void PreviewPanel::previewLayout() {if(!previewActions_[0])return;const auto r=uiLogical(bounds());gfx::Rect frame=r;frame.y+=frameTop;frame.h-=frameTop;PanelChromeLayout chrome(frame,false);chrome.actions={frame.x+5,frame.y+5,std::max(0,frame.w-10),15};chrome.content={frame.x+5,frame.y+22,std::max(0,frame.w-10),std::max(0,frame.h-27)};for(int i=0;i<4;++i)previewActions_[i]->setBounds(uiPhysical({frame.x2()-20-14*(4-i),frame.y+5,15,15}));close_->setBounds(uiPhysical({frame.x2()-20,frame.y+5,15,15}));close_->setVisible(true);previewBox_=uiPhysical(chrome.content);previewView_.capture(double(previewBox_.w)/canvasBackingScale,double(previewBox_.h)/canvasBackingScale);}
 
 void PreviewPanel::previewSample(gfx::Point p) {if(!previewBox_.contains(p)||!sampled)return;const auto r=previewImage();const double z=previewScale()*canvasBackingScale;const int x=int(std::floor((p.x-r.x)/z)),y=int(std::floor((p.y-r.y)/z));if(x<0||y<0||x>=previewDocument().width()||y>=previewDocument().height())return;const auto overlay=!previewPlayback_.playing&&previewDocument().floatingDeferred()?previewDocument().floatingOverlayRegion(PixelRegion{x,y,1,1}):std::vector<timeline::Pixel>{};const auto* staged=!previewPlayback_.playing?(previewDocument().floatingDeferred()?&overlay:previewDocument().gradientPreviewPixels()):nullptr;const int width=previewDocument().floatingDeferred()?1:previewDocument().width();const RasterColorContext colors(previewDocument().displayPalette().entries,previewDocument().displayPalette().order(),previewDocument().colorMode(),previewDocument().pixelFormat());const auto pixels=compositeNormalRegion(previewDocument().displayTimeline(),previewPlayback_.frame,{x,y,1,1},previewDocument().layer().id,staged,width,previewDocument().floatingDeferred()?x:0,previewDocument().floatingDeferred()?y:0,false,{},{},nullptr,nullptr,&colors);if(!pixels.empty())sampled(pixels[0],previewSecondary_);}
 
@@ -42,7 +43,7 @@ bool PreviewPanel::processPreview(ui::Message* msg) {syncPreview();previewLayout
  if(!previewBox_.contains(mouse->position()))return false;if(msg->type()==ui::kMouseWheelMessage){if(mouse->wheelDelta().y)zoomPreview(mouse->wheelDelta().y<0,mouse->position());return true;}
  if(msg->type()==ui::kMouseDownMessage){if((eyedropper||mouse->altPressed())&&(mouse->left()||mouse->right())){previewSampling_=true;previewSecondary_=mouse->right();captureMouse();previewSample(mouse->position());return true;}if(mouse->left()||mouse->middle()){if(previewView_.follow){previewView_.pan=effectivePreviewPan();previewView_.follow=false;}previewPanning_=true;previewPointerStart_=mouse->position();previewPanStart_=previewView_.pan;captureMouse();return true;}}return false;}
 
-void PreviewPanel::drawPreview(ui::Graphics& g) {syncPreview();previewLayout();auto box=previewBox_;box.offset(-bounds().origin());box=uiLogical(box);g.fillRect(skin_["background"],box);skin_.draw(g,"panel_content",box);auto image=previewImage();image.offset(-bounds().origin());image={std::trunc(image.x/uiScale),std::trunc(image.y/uiScale),std::trunc(image.w/uiScale),std::trunc(image.h/uiScale)};g.saveClip();g.clipRect(box);if(previewPlayback_.playing)renderer_.syncFrame(previewDocument(),previewPlayback_.frame);else renderer_.sync(previewDocument());renderer_.draw(g,image,previewScale()*canvasBackingScale/uiScale,checkerboard.light,checkerboard.dark,checkerboard.size);g.restoreClip();}
+void PreviewPanel::drawPreview(ui::Graphics& g) {syncPreview();previewLayout();auto box=previewBox_;box.offset(-bounds().origin());box=uiLogical(box);g.fillRect(skin_["background"],box);skin_.draw(g,"panel_content",box);auto image=previewImage();image.offset(-bounds().origin());image={std::trunc(image.x/uiScale),std::trunc(image.y/uiScale),std::trunc(image.w/uiScale),std::trunc(image.h/uiScale)};g.saveClip();g.clipRect(box);if(previewPlayback_.playing)renderer_.syncFrame(previewDocument(),previewPlayback_.frame);else renderer_.sync(previewDocument());renderer_.draw(g,image,previewScale()*canvasBackingScale/uiScale,checkerboard.light,checkerboard.dark,checkerboard.size,previewScale()<1);g.restoreClip();}
 
 void PreviewPanel::previewMenu() {syncPreview();PixelMenu menu(skin_);auto item=[&](std::u32string title,std::function<void()> action,std::function<bool()> checked={}){auto b=new PixelMenuItem(font_,skin_,std::move(title));b->checked=std::move(checked);b->Click.connect(std::move(action));menu.addChild(b);};item(previewPlayback_.playing?U"暂停":U"播放",[this]{togglePreviewPlayback();});menu.addChild(new PixelMenuSeparator(skin_));const double rates[]{.25,.5,1,1.5,2,3};const char32_t* names[]{U"0.25×",U"0.5×",U"1×",U"1.5×",U"2×",U"3×"};for(int i=0;i<6;++i)item(names[i],[this,r=rates[i]]{previewPlayback_.rate=r;previewDelay();},[this,r=rates[i]]{return previewPlayback_.rate==r;});menu.addChild(new PixelMenuSeparator(skin_));for(const auto mode:{"once","all","tag"})item(std::string(mode)=="once"?U"播放一次":std::string(mode)=="all"?U"循环全部":U"循环当前段",[this,value=std::string(mode)]{previewPlayback_.setMode(previewDocument().timeline().state(),value);previewDelay();invalidate();},[this,value=std::string(mode)]{return previewPlayback_.mode==value;});item(U"播放完成后返回起点",[this]{previewPlayback_.returnToStart=!previewPlayback_.returnToStart;},[this]{return previewPlayback_.returnToStart;});menu.showPopup(previewActions_[3]->bounds().origin(),display());}
 
@@ -62,7 +63,7 @@ void PreviewPanel::togglePreviewFollow() {syncPreview();if(previewView_.follow)p
 
 double PreviewPanel::previewZoom() {syncPreview();previewLayout();return previewScale();}
 
-void PreviewPanel::zoomPreview(bool in,std::optional<gfx::Point> pointer) {syncPreview();previewLayout();zoomPreviewTo(referenceZoomStep(previewScale(),in),pointer);}
+void PreviewPanel::zoomPreview(bool in,std::optional<gfx::Point> pointer) {syncPreview();previewLayout();zoomPreviewTo(nextCanvasScale(previewScale(),in?1:-1),pointer);}
 
 void PreviewPanel::togglePreviewPlayback() {syncPreview();if(!timelineAvailable||previewDocument().timeline().state().frames.size()<2)return;previewPlayback_.setPlaying(previewDocument().timeline().state(),!previewPlayback_.playing);previewDelay();invalidate();}
 
@@ -176,6 +177,7 @@ const char* PreviewPanel::cursorAt(gfx::Point point) const {
     if(edges)return panelResizeCursor(edges);
 
     if(close_->bounds().contains(point))return "default";
+    for(auto action:previewActions_)if(action&&action->bounds().contains(point))return "default";
 
     if(bounds().contains(point) && point.y<bounds().y+19*uiScale)return "move";
 
@@ -276,6 +278,10 @@ void PreviewPanel::onResize(ui::ResizeEvent& ev) {
   }
 
 bool PreviewPanel::onProcessMessage(ui::Message* msg) {
+    if(auto mouse=dynamic_cast<ui::MouseMessage*>(msg);mouse&&!hasCapture()){
+      if(close_->isVisible()&&close_->bounds().contains(mouse->position()))return false;
+      for(auto action:previewActions_)if(action&&action->isVisible()&&action->bounds().contains(mouse->position()))return false;
+    }
     if(processPreview(msg))return true;
 
     if(msg->type()==ui::kMouseDownMessage && static_cast<ui::MouseMessage*>(msg)->right() && context) {context();return true;}
@@ -342,7 +348,7 @@ void PreviewPanel::onPaint(ui::PaintEvent& ev) {
 
     auto frame=r;frame.y+=frameTop;frame.h-=frameTop;g.fillRect(skin_["panel"],r);if(floatingChrome)FloatingColumnChrome::paint(skin_,g,frame);else skin_.draw(g,"panel_outer",frame);
 
-    if(!managed){const auto ink=font_.inkBounds(U"预览");font_.draw(g,U"预览",r.x+5-ink.x,r.y+(FloatingColumnChrome::headerHeight-ink.h)/2-ink.y,skin_["text"]);}
+    if(!managed){const auto ink=font_.inkBounds(U"预览");font_.draw(g,U"预览",r.x+5-ink.x,r.y+3+(19-ink.h)/2-ink.y,skin_["text"]);}
 
     drawPreview(g);
 

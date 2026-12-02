@@ -6,7 +6,8 @@
 #include <unordered_set>
 namespace moon {
 Document::OutlineTask Document::captureOutlineTask(const OutlineSettings& settings,const std::vector<MaskSlotKey>& masks,bool boundary){
- commitFloatingPaste();cancelStroke();cancelColorAdjustment();
+ // Capture a stable source without clearing a previously published live
+ // outline adjustment. The editor owns gesture completion before scheduling.
  std::uint64_t bytes=0;for(const auto& c:timeline_.state().cels)if(c.surface)bytes+=std::uint64_t(c.surface->pixels.size())*sizeof(Pixel);for(const auto& m:timeline_.state().masks)bytes+=std::uint64_t(m.mask.surface.pixels.size())*sizeof(Pixel);for(const auto& set:timeline_.state().tilesets)bytes+=std::uint64_t(set.pixels.size())*sizeof(Pixel);
  if(bytes>256ull*1024*1024/5||indexed_adjustment::paletteBytes(palette_)>(256ull*1024*1024-bytes*5)/3)throw std::length_error("Outline preview exceeds working memory limit");
  auto draft=std::make_shared<Document>(1,1);draft->pixelFormat_=pixelFormat_;draft->colorMode_=colorMode_;draft->palette_=palette_;draft->width_=width_;draft->height_=height_;draft->timeline_=timeline_;draft->activeLayerId_=activeLayerId_;draft->activeFrameId_=activeFrameId_;draft->setSelectionValue(selection_);draft->timelineSelection_=timelineSelection_;draft->selectedFrames_=selectedFrames_;draft->selectedGroupIds_=selectedGroupIds_;draft->selectedGroupId_=selectedGroupId_;draft->activeMaskId_=activeMaskId_;draft->maskIsolated_=maskIsolated_;

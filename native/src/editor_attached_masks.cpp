@@ -2,6 +2,8 @@
 #include "ui/system.h"
 #include "project_import.h"
 #include "project_file.h"
+#include "ui_frame_capture.h"
+#include "raster_geometry.h"
 namespace moon::editor {
 std::string Editor::selectedMaskPropertyOwner()const{
  if(!currentView().maskSlots.empty()||!currentDocument().timelineSelection().maskRows.empty()||!currentDocument().activeMaskId().empty())return {};
@@ -23,8 +25,8 @@ bool Editor::selectMaskPanelRow(int row,int mode){
  const auto owner=rows.owner(row);auto masks=mode?previous.maskRows:std::vector<std::string>{};
  auto layers=mode?previous.layers:std::vector<std::string>{};auto groups=mode?currentDocument().selectedGroupIds():std::vector<std::string>{};
  if(mode==2){
-  // Selection order follows animationLayerPanelSelectionRows: mask before owner,
-  // independently of the native display order (owner before mask).
+  // Selection and display both follow animationLayerPanelSelectionRows:
+  // mask before owner, at the same depth.
   std::vector<std::string> order;TimelineRows owners(currentDocument().timeline(),currentDocument().collapsedGroupIds(),false);
   for(int r=0;r<owners.size();++r){const auto id=owners.owner(r);if(rows.index(TimelineRows::maskRowId(id))>=0)order.push_back(TimelineRows::maskRowId(id));order.push_back(id);}
   const auto anchor=masks.empty()?previous.layerAnchor:TimelineRows::maskRowId(masks.back());
@@ -46,6 +48,11 @@ bool Editor::selectMaskPanelRow(int row,int mode){
  currentDocument().clearTimelineSelection();currentDocument().clearFrameSelection();
  currentDocument().restoreTimelineRowSelection(std::move(layers),std::move(groups),owner);
  auto selection=currentDocument().timelineSelection();selection.maskRows=std::move(masks);currentDocument().restoreTimelineSelection(std::move(selection),{});
+ // Keep whole-row selection for timeline commands, while making its current
+ // mask the paint target. User correction: no extra cel click to start painting.
+ if(mask&&std::find(currentDocument().timelineSelection().maskRows.begin(),currentDocument().timelineSelection().maskRows.end(),owner)!=currentDocument().timelineSelection().maskRows.end())
+   currentDocument().selectAttachedMask(owner,currentDocument().frame().id,false);
+
  currentView().maskSlots.clear();currentView().maskAnchor.reset();currentView().virtualSlots.clear();currentView().virtualAnchor.reset();currentView().frameSelection=false;
  timelineSelectionIdentity_=currentDocument().identity();currentView().guides=true;paletteFocused_=false;refresh();return true;
 }
@@ -80,7 +87,7 @@ bool Editor::selectMaskSlot(const std::string& owner,const std::string& frame,in
  currentView().maskAnchor=key;currentDocument().exitAttachedMask();currentDocument().clearTimelineSelection();currentDocument().selectFrame(frame);
  if(isolated&&currentDocument().findGroup(owner)){TimelineRows all(currentDocument().timeline(),{},false);if(const auto* row=all.at(all.index(owner)))currentDocument().selectTimelineRow(*row);}
  if(std::find(currentView().maskSlots.begin(),currentView().maskSlots.end(),key)!=currentView().maskSlots.end())currentDocument().selectAttachedMask(owner,frame,isolated);
- currentView().virtualSlots.clear();currentView().virtualAnchor.reset();currentView().frameSelection=false;currentView().guides=true;paletteFocused_=false;currentTools().moveTool=currentTools().selectionTool=currentTools().shapeTool=currentTools().gradientTool=currentTools().fillTool=currentTools().textTool=false;refresh();return true;
+ currentView().virtualSlots.clear();currentView().virtualAnchor.reset();currentView().frameSelection=false;currentView().guides=true;paletteFocused_=false;refresh();return true;
 }
 void Editor::reportMaskTransfer(Document::MaskTransferResult result){
  using R=Document::MaskTransferResult;
@@ -108,6 +115,34 @@ void Editor::buildAttachedMaskMenu(PixelMenu& menu,const std::string& owner,cons
  add(U"连接所选蒙版","animation-auto-link-on",[this,keys]{currentDocument().linkAttachedMasks(keys);},canLink);add(U"断开蒙版链接","animation-auto-link-off",[this,keys]{currentDocument().linkAttachedMasks(keys,true);},canUnlink);add(U"退出蒙版编辑","image",[this]{currentDocument().exitAttachedMask();currentView().maskSlots.clear();});}
 void Editor::showAttachedMaskMenu(const std::string& owner,const std::string& frame){const auto key=std::make_pair(owner,frame);if(std::find(currentView().maskSlots.begin(),currentView().maskSlots.end(),key)==currentView().maskSlots.end())selectMaskSlot(owner,frame);PixelMenu menu(skin_);buildAttachedMaskMenu(menu,owner,frame);menu.showPopup(pointerMenuPosition(ui::get_mouse_position()),display());}
 void Editor::smokeAttachedMasks(){smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;
+ {replaceDocumentForSmoke(Document(2,1));currentDocument().fillSelectionOrCanvas(0xff123456);const auto owner=currentDocument().layer().id,frame=currentDocument().frame().id;
+  currentDocument().setPaletteRole(0xff123456,false,true);currentDocument().setPaletteRole(0xffabcdef,true,true);refresh();
+  currentDocument().createAttachedMask(owner,frame);refresh();if(currentDocument().palette().primary!=0xffffffff||currentDocument().palette().secondary!=0xff000000)throw std::runtime_error("Mask entry must use legacy white/black paint roles");
+  currentDocument().setPaletteRole(0xff888888,false,true);refresh();if(currentDocument().palette().primary!=0xff888888)throw std::runtime_error("Same mask context reset paint color");
+  currentDocument().exitAttachedMask();refresh();if(currentDocument().palette().primary!=0xff123456||currentDocument().palette().secondary!=0xffabcdef)throw std::runtime_error("Mask exit failed to restore artwork paint colors");
+ }
+ // User correction: selecting the independent row is enough to paint;
+ // entering the grayscale mask view uses the same isolation action as Alt.
+ for(bool group:{false,true}){
+  replaceDocumentForSmoke(Document(8,8));currentDocument().fillSelectionOrCanvas(0xff123456);const auto layer=currentDocument().layer().id,frame=currentDocument().frame().id;
+  if(group)currentDocument().createLayerGroup();const auto owner=group?*currentDocument().selectedGroupId():layer;
+  currentDocument().createAttachedMask(owner,frame,group);currentDocument().exitAttachedMask();
+  currentTools()=workspace::ToolSessionState{};timelineHidden_=false;currentView().layers=currentView().frames=0;setBounds({0,0,1280,960});fitCanvas();refresh();
+  TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),true);const int row=rows.index(TimelineRows::maskRowId(owner));
+  ui::MouseMessage press(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,layerRows_[row]->bounds().center());layerRows_[row]->onProcessMessage(&press);
+  if(currentDocument().activeMaskId().empty()||currentDocument().timelineSelection().maskRows!=std::vector<std::string>{owner}||!currentView().maskSlots.empty())throw std::runtime_error("Mask row failed to become paint target without cell selection");
+  currentDocument().setPaletteRole(0xff000000,false,true);refresh();const auto original=currentDocument().pixels();const auto h=currentDocument().historyPosition();
+  const gfx::Point point(int(currentView().canvas.x+2.5*canvasScale()),int(currentView().canvas.y+2.5*canvasScale()));
+  ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,point);onProcessMessage(&down);
+  ui::MouseMessage up(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,point);onProcessMessage(&up);
+  const auto* mask=timeline::resolvedMask(currentDocument().timeline().state(),owner,frame);
+  if(currentDocument().historyPosition()!=h+1||currentDocument().pixels()!=original||timeline::maskCoverage(raster::readWorld(mask->surface,2,2))!=0)throw std::runtime_error("Actual canvas brush after mask row selection did not affect mask only");
+  currentDocument().undo();refresh();currentDocument().redo();refresh();
+  openLayerContentIcon(row,"layerMask");if(!currentDocument().maskIsolated())throw std::runtime_error("Mask icon did not enter grayscale view");
+  CanvasRenderer renderer;renderer.sync(currentDocument());const auto grayscale=renderer.contrastSource();if(!grayscale||gfx::getr(grayscale->getPixel(0,0))!=255||gfx::getr(grayscale->getPixel(2,2))!=0)throw std::runtime_error("Mask isolation did not render grayscale mask pixels");
+  openLayerContentIcon(row,"layerMask");if(currentDocument().maskIsolated()||currentDocument().activeMaskId().empty())throw std::runtime_error("Mask icon did not return to composited mask painting");
+  currentDocument().exitAttachedMask();refresh();
+ }
  // Legacy paste selectInsertedItems clears mask cells/anchor instead of the
  // frame-header click behavior that promotes those cells into mask rows.
  for(bool group:{false,true})for(bool isolated:{false,true})for(bool header:{false,true}){
@@ -134,13 +169,30 @@ void Editor::smokeAttachedMasks(){smoke_=true;homeOpen_=false;documentOpen_=true
   for(int i=0;i<4;++i)currentDocument().addFrame(true);
   const auto frames=currentDocument().timeline().state().frames;if(!currentDocument().createAttachedMask(owner,frames[1].id,group))throw std::runtime_error("Mask selection fixture creation failed");currentDocument().exitAttachedMask();refresh();
   TimelineRows visual(currentDocument().timeline(),currentDocument().collapsedGroupIds(),true);const int row=visual.index(TimelineRows::maskRowId(owner));if(row<0)throw std::runtime_error("Mask selection row missing");
+  const int ownerRowIndex=visual.index(owner);
+  if(row+1!=ownerRowIndex||visual.at(row)->depth!=visual.at(ownerRowIndex)->depth)throw std::runtime_error("Legacy mask must precede its owner at the same depth");
+  if(!layerRows_[row]->icon.empty()||layerRows_[row]->caption!=(group?U"图层组蒙版":U"图层蒙版"))throw std::runtime_error("Mask row caption contains a centered utility icon");
+  bool rightIcon=false;for(auto icon:layerContentIcons_)if(icon->timelineVisible&&icon->icon=="layerMask"&&icon->bounds().y==layerRows_[row]->bounds().y){rightIcon=icon->bounds().x2()==layerRows_[row]->bounds().x2();}
+  if(!rightIcon)throw std::runtime_error("Mask utility icon must occupy the rightmost name slot even on empty frames");
+  const int oldDensity=timelineDensity_;
+  for(int density:{0,2}){timelineDensity_=density;refresh();const int cols=timelineColumns(columnLayout(uiLogical(bounds()),2));auto marker=frameCells_[(row-currentView().layers)*cols+1];
+    if(!marker->timelineMaskCell||!marker->icon.empty()||marker->timelineCel!=(density==0))throw std::runtime_error("Mask slot duplicated ordinary ball/utility icon");
+    if(density==2&&(!marker->timelineImage||marker->timelineImage->width()!=timelineThumbnailSize()*uiScale))throw std::runtime_error("Mask detailed slot must use grayscale canvas thumbnail");
+    auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();{ui::Graphics g(image);paintTimelineGrid(g);}
+    writeSmokeFrame(image.get(),assets_.parent_path()/(std::string("mask-row-")+(group?"group-":"layer-")+std::to_string(density)+".bmp"));
+
+  }
+  timelineDensity_=oldDensity;refresh();
+
   auto point=[&](int col){const auto l=columnLayout(uiLogical(bounds()),2);const int index=(row-currentView().layers)*timelineColumns(l)+col-currentView().frames;if(index<0||index>=int(frameCells_.size())||!frameCells_[index]->timelineVisible)throw std::runtime_error("Mask selection cell outside viewport");return frameCells_[index]->bounds().center();};
   auto down=[&](int col,decltype(ui::kKeyNoneModifier) mods=ui::kKeyNoneModifier){ui::MouseMessage m(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,mods,point(col));const auto l=columnLayout(uiLogical(bounds()),2);frameCells_[(row-currentView().layers)*timelineColumns(l)+col-currentView().frames]->pointerPress(m);};
   auto move=[&](int col){ui::MouseMessage m(ui::kMouseMoveMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,point(col));onProcessMessage(&m);};
   auto up=[&](int col){ui::MouseMessage m(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,point(col));onProcessMessage(&m);};
   const auto history=currentDocument().historyPosition();down(0);
-  if(currentView().maskSlots.size()!=1||!currentDocument().activeMaskId().empty()||currentDocument().frame().id!=frames[0].id||!hasCapture())throw std::runtime_error("Empty mask press/capture failed: group="+std::to_string(group)+" keys="+std::to_string(currentView().maskSlots.size())+" active="+currentDocument().activeMaskId()+" frame="+std::to_string(currentDocument().frame().id==frames[0].id)+" capture="+std::to_string(hasCapture())+" gesture="+std::to_string(timelineGesture_.kind));
-  for(int end:{1,2,3,4,3,2}){move(end);if(currentView().maskSlots.size()!=std::size_t(end+1)||currentDocument().frame().id!=frames[end].id)throw std::runtime_error("Mask drag range did not grow/shrink with pointer");}
+  if(currentView().maskSlots.size()!=1||!currentDocument().activeMaskId().empty()||currentDocument().frame().id!=frames[0].id||!hasCapture()||!layerRows_[row-currentView().layers]->active)throw std::runtime_error("Empty mask press/capture failed: group="+std::to_string(group)+" keys="+std::to_string(currentView().maskSlots.size())+" active="+currentDocument().activeMaskId()+" frame="+std::to_string(currentDocument().frame().id==frames[0].id)+" capture="+std::to_string(hasCapture())+" gesture="+std::to_string(timelineGesture_.kind));
+  for(int end:{1,2,3,4,3,2}){move(end);if(currentView().maskSlots.size()!=std::size_t(end+1)||currentDocument().frame().id!=frames[end].id)throw std::runtime_error("Mask drag range did not grow/shrink with pointer");
+    const int cols=timelineColumns(columnLayout(uiLogical(bounds()),2));for(int c=0;c<5;++c){const auto slot=frameCells_[(row-currentView().layers)*cols+c];if(slot->active!=(c<=end))throw std::runtime_error("Empty mask slot activity must grow/shrink with selection");}
+  }
   up(2);
   auto verifySelectionOutline=[&]{
   for(const auto& outline:timelineOutlines()){
@@ -173,21 +225,21 @@ void Editor::smokeAttachedMasks(){smoke_=true;homeOpen_=false;documentOpen_=true
   down(2,static_cast<decltype(ui::kKeyNoneModifier)>(ui::kKeyAltModifier|ui::kKeyShiftModifier));up(2);if(!currentDocument().maskIsolated()||currentView().maskSlots.size()!=2||currentDocument().frame().id!=frames[2].id)throw std::runtime_error("Alt Shift mask selection failed");
   const auto isolatedId=currentDocument().activeMaskId();const auto isolatedKeys=currentView().maskSlots;down(4,ui::kKeyAltModifier);up(4);if(currentDocument().activeMaskId()!=isolatedId||currentView().maskSlots!=isolatedKeys||currentDocument().frame().id!=frames[2].id)throw std::runtime_error("Alt empty mask slot changed edit target");
   {ui::MouseMessage m(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyAltModifier,layerRows_[row-currentView().layers]->bounds().center());layerRows_[row-currentView().layers]->pointerPress(m);if(currentDocument().maskIsolated())throw std::runtime_error("Mask row Alt shortcut differs from cell");}
-  timelineHidden_=true;refresh();{const TimelineRows compact(currentDocument().timeline(),currentDocument().collapsedGroupIds(),false);const int index=compact.index(owner)-currentView().layers;if(index<0||index>=int(hiddenMaskThumbnails_.size())||!hiddenMaskThumbnails_[index]->isVisible())throw std::runtime_error("Compact mask shortcut thumbnail missing");auto button=hiddenMaskThumbnails_[index];auto click=[&](bool alt){ui::MouseMessage m(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,alt?ui::kKeyAltModifier:ui::kKeyNoneModifier,button->bounds().center());button->onProcessMessage(&m);};
+  timelineHidden_=true;refresh();{const TimelineRows compact(currentDocument().timeline(),currentDocument().collapsedGroupIds(),false);const int index=compact.index(owner)-currentView().layers;if(index<0||index>=int(hiddenMaskThumbnails_.size())||!hiddenMaskThumbnails_[index]->isVisible())throw std::runtime_error("Compact mask shortcut thumbnail missing");auto button=hiddenMaskThumbnails_[index];auto click=[&](bool alt){ui::MouseMessage m(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,alt?ui::kKeyAltModifier:ui::kKeyNoneModifier,button->bounds().center());button->onProcessMessage(&m);ui::MouseMessage up(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,button->bounds().center());onProcessMessage(&up);};
    click(true);if(!currentDocument().maskIsolated()||!currentView().maskSlots.empty())throw std::runtime_error("Compact mask isolation failed to preserve context and clear timeline selection");click(true);if(currentDocument().maskIsolated())throw std::runtime_error("Compact repeated Alt did not exit isolation");click(true);click(false);if(currentDocument().maskIsolated()||currentDocument().activeMaskId().empty()||!currentView().maskSlots.empty())throw std::runtime_error("Compact ordinary mask click changed legacy semantics");}
   timelineHidden_=false;refresh();if(currentDocument().historyPosition()!=shortcutHistory)throw std::runtime_error("Mask isolation changed document history");
   // An alias must display and edit its resolved root flags, never local defaults.
   if(!currentDocument().linkAttachedMasks({{owner,frames[2].id},{owner,frames[4].id}}))throw std::runtime_error("Mask shared flag fixture failed");currentDocument().selectFrame(frames[4].id);refresh();const int controlRow=TimelineRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),true).index(TimelineRows::maskRowId(owner))-currentView().layers;
-  auto press=[&](TimelineButton* button){ui::MouseMessage m(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,button->bounds().center());button->onProcessMessage(&m);};
+  auto press=[&](TimelineButton* button){ui::MouseMessage m(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,button->bounds().center());button->onProcessMessage(&m);ui::MouseMessage up(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,button->bounds().center());onProcessMessage(&up);};
   if(!layerEyes_[controlRow]->isEnabled()||layerLocks_[controlRow]->isEnabled()==group||layerAutoLinks_[controlRow]->isEnabled()==group)throw std::runtime_error("Mask control availability differs from legacy");
-  const auto flagHistory=currentDocument().historyPosition();press(layerEyes_[controlRow]);if(timeline::resolvedMask(currentDocument().timeline().state(),owner,frames[4].id)->visible||!timeline::directMask(currentDocument().timeline().state(),owner,frames[4].id)->mask.visible||layerEyes_[controlRow]->icon!="eyeOff"||currentDocument().historyPosition()!=flagHistory+1)throw std::runtime_error("Linked mask visibility edited local slot instead of resolved root");currentDocument().undo();refresh();
+  const auto flagHistory=currentDocument().historyPosition();press(layerEyes_[controlRow]);if(timeline::resolvedMask(currentDocument().timeline().state(),owner,frames[4].id)->visible||!timeline::directMask(currentDocument().timeline().state(),owner,frames[4].id)->mask.visible||layerEyes_[controlRow]->icon!="eyeOff"||currentDocument().historyPosition()!=flagHistory+1)throw std::runtime_error("Linked mask visibility edited local slot instead of resolved root: root="+std::to_string(timeline::resolvedMask(currentDocument().timeline().state(),owner,frames[4].id)->visible)+" alias="+std::to_string(timeline::directMask(currentDocument().timeline().state(),owner,frames[4].id)->mask.visible)+" history="+std::to_string(currentDocument().historyPosition()-flagHistory));currentDocument().undo();refresh();
   if(!group){selectMaskSlot(owner,frames[4].id,0,nullptr,true);press(layerLocks_[controlRow]);if(!currentDocument().activeMaskId().empty()||currentDocument().maskIsolated()||!timeline::resolvedMask(currentDocument().timeline().state(),owner,frames[2].id)->locked)throw std::runtime_error("Mask lock did not exit canonical editing target");currentDocument().undo();refresh();if(!currentDocument().maskIsolated()||currentDocument().activeMaskId()!=isolatedId)throw std::runtime_error("Mask lock undo failed to restore isolated edit");currentDocument().redo();refresh();press(layerLocks_[controlRow]);press(layerAutoLinks_[controlRow]);if(!timeline::resolvedMask(currentDocument().timeline().state(),owner,frames[2].id)->autoLinkAnimationCels||timeline::directMask(currentDocument().timeline().state(),owner,frames[4].id)->mask.autoLinkAnimationCels||layerAutoLinks_[controlRow]->icon!="animation-auto-link-on")throw std::runtime_error("Mask auto-link toggle did not resolve root");}
   currentDocument().exitAttachedMask();currentDocument().selectFrame(frames[0].id);refresh();if(layerEyes_[controlRow]->isEnabled()||layerLocks_[controlRow]->isEnabled()||layerAutoLinks_[controlRow]->isEnabled())throw std::runtime_error("Empty mask frame exposed unavailable controls");
   // Actual name presses must select rows without entering an empty/filled mask.
   auto rowPress=[&](int index,ui::KeyModifiers mods=ui::kKeyNoneModifier){ui::MouseMessage m(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,mods,layerRows_[index-currentView().layers]->bounds().center());layerRows_[index-currentView().layers]->pointerPress(m);};
   TimelineRows panel(currentDocument().timeline(),currentDocument().collapsedGroupIds(),true);const int maskRow=panel.index(TimelineRows::maskRowId(owner)),ownerRow=panel.index(owner);
   const auto rowHistory=currentDocument().historyPosition(),frameCount=currentDocument().timeline().state().frames.size();rowPress(maskRow);
-  if(currentDocument().timelineSelection().maskRows!=std::vector<std::string>{owner}||!currentView().maskSlots.empty()||!currentDocument().activeMaskId().empty()||currentDocument().maskIsolated()||hasCapture()||currentDocument().historyPosition()!=rowHistory||!layerRows_[maskRow-currentView().layers]->timelineSelected)throw std::runtime_error("Mask row press entered cell editing or failed to select full row");
+  if(currentDocument().timelineSelection().maskRows!=std::vector<std::string>{owner}||!currentView().maskSlots.empty()||!currentDocument().activeMaskId().empty()||currentDocument().maskIsolated()||hasCapture()||currentDocument().historyPosition()!=rowHistory||!layerRows_[maskRow-currentView().layers]->timelineSelected)throw std::runtime_error("Mask row press must select whole row and current mask paint target");
   rowPress(ownerRow,ui::kKeyCtrlModifier);if(currentDocument().timelineSelection().maskRows.size()!=1||(group?currentDocument().selectedGroupIds().size():currentDocument().timelineSelection().layers.size())!=1)throw std::runtime_error("Normal row Ctrl did not preserve mask row selection");
   rowPress(maskRow,ui::kKeyCtrlModifier);if(!currentDocument().timelineSelection().maskRows.empty()||(group?currentDocument().selectedGroupIds().size():currentDocument().timelineSelection().layers.size())!=1)throw std::runtime_error("Mask row Ctrl did not preserve normal rows");
   rowPress(maskRow,ui::kKeyShiftModifier);if(currentDocument().timelineSelection().maskRows.size()!=1||(group?currentDocument().selectedGroupIds().size():currentDocument().timelineSelection().layers.size())!=1)throw std::runtime_error("Normal-to-mask row Shift range failed");

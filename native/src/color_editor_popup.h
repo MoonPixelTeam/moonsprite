@@ -98,7 +98,8 @@ class ColorEditorPopup final : public PixelDialog {
   };
   ColorValueMode mode_=ColorValueMode::Hsv;
   ColorValues values_{};std::uint32_t previous_=0,current_=0;
-  bool updating_=false,resident_=false,sampling_=false,editingEnabled_=true;
+  bool updating_=false,resident_=false,sampling_=false,editingEnabled_=true,allowResident_=false;
+  gfx::Rect triggerBounds_;
   gfx::Point titlePress_;bool titleHeld_=false;
   std::array<PixelButton*,7> tabs_{};
   inline static std::vector<color_editor::Mode> sharedModes_=color_editor::defaults();
@@ -116,6 +117,8 @@ class ColorEditorPopup final : public PixelDialog {
   std::array<PixelEntry*,5> entries_{};
   PixelEntry* hex_=nullptr;PixelButton *previousButton_=nullptr,*currentButton_=nullptr,*close_=nullptr,*sample_=nullptr;
   std::vector<PixelButton*> paletteButtons_;
+  std::vector<PixelButton*> quickPresets_;
+  int presetHeight()const{return quickPresets_.empty()?0:17;}
   std::filesystem::path storage_;std::u32string role_;
   std::function<void(std::uint32_t)> changed_,committed_;
   std::uint32_t committedColor_=0;
@@ -186,6 +189,7 @@ class ColorEditorPopup final : public PixelDialog {
     for(int i=0;i<5;++i){const bool show=i<int(fields.size());entries_[i]->setVisible(show);sliders_[i]->setVisible(show);if(show){entries_[i]->numericMinimum=fields[i].minimum;entries_[i]->numericMaximum=fields[i].maximum;sliders_[i]->minimum=fields[i].minimum;sliders_[i]->maximum=fields[i].maximum;sliders_[i]->percentage=fields[i].percentage;sliders_[i]->value=int(std::floor(values_[i]+.5));if(!entries_[i]->hasFocus())entries_[i]->setText(std::to_string(int(std::floor(values_[i]+.5))));sliders_[i]->invalidate();}}
     for(int i=0;i<7;++i){tabs_[i]->setVisible(color_editor::enabled(sharedModes_,i));tabs_[i]->active=mode_==modes_[i];tabs_[i]->invalidate();}
     for(auto b:paletteButtons_){b->active=b->swatch==current_;b->invalidate();}
+    for(auto b:quickPresets_){b->active=b->swatch==current_;b->invalidate();}
     if(!hex_->hasFocus())hex_->setText(colorValueHex(current_));
     previousButton_->swatch=previous_;currentButton_->swatch=committedColor_;updating_=false;refreshLanguage();if(!bounds().isEmpty())setBounds(bounds());layout();refreshCopyFeedback();
   }
@@ -202,9 +206,9 @@ class ColorEditorPopup final : public PixelDialog {
       if(enabled)manager->addMessageFilter(type,this);else manager->removeMessageFilter(type,this);
     }
   }
-  void setSampling(bool sampling){samplingFilters(sampling&&bool(canvasSamplingInput));sampling_=sampling;if(sampling){resident_=true;setClickBehavior(ClickBehavior::DoNothingOnClick);}sample_->active=sampling;sample_->invalidate();if(samplingChanged_)samplingChanged_(sampling);}
+  void setSampling(bool sampling){samplingFilters(sampling&&bool(canvasSamplingInput));sampling_=sampling;setClickBehavior(sampling||resident_?ClickBehavior::DoNothingOnClick:ClickBehavior::CloseOnClickInOtherWindow);sample_->active=sampling;sample_->invalidate();if(samplingChanged_)samplingChanged_(sampling);}
   void layout(){
-    const auto origin=bounds().origin();const auto r=uiLogical(gfx::Rect(bounds().size()));const int x=6,y=DialogLayout::bodyTop,w=r.w-12;
+    const auto origin=bounds().origin();const auto r=uiLogical(gfx::Rect(bounds().size()));const int x=6,y=DialogLayout::bodyTop+presetHeight(),w=r.w-12;
     auto place=[origin](ui::Widget* child,gfx::Rect rect){child->setBounds(uiDisplayRect(rect,origin));};
     close_->icon="close";layoutHeaderButton(close_);
     const int gap=2,hexWidth=hex_->widthForValue(U"#FFFFFFFF");
@@ -212,6 +216,7 @@ class ColorEditorPopup final : public PixelDialog {
     const auto visible=availableModes();const int count=int(visible.size());
     int base=1-count;for(int i:visible)base+=font_.measure(tabs_[i]->caption)+8;
     const int extra=modeWidth-base;
+    for(int i=0;i<int(quickPresets_.size());++i)place(quickPresets_[i],{x+i*16,DialogLayout::bodyTop,13,13});
     int at=x;for(int n=0;n<count;++n){auto tab=tabs_[visible[n]];const int width=font_.measure(tab->caption)+8+extra*(n+1)/count-extra*n/count;place(tab,{at,y,width,textControlHeight});at+=width-1;}
     at=x+modeWidth+gap;hex_->setFixedContentWidth(hexWidth);place(hex_,{at,y,hexWidth,textControlHeight});
     at+=hexWidth+gap;place(previousButton_,{at,y,20,textControlHeight});place(currentButton_,{at+20,y,20,textControlHeight});
@@ -284,9 +289,19 @@ public:
   int preferredHeight()const{
     const int rows=std::max(1,int(colorValueFields(mode_).size()));
     const int rowHeight=mode_==ColorValueMode::Palette?16:textControlHeight;
-    return DialogLayout::bodyTop+textControlHeight+2+rows*rowHeight+(rows-1)*2+6;
+    return presetHeight()+DialogLayout::bodyTop+textControlHeight+2+rows*rowHeight+(rows-1)*2+6;
   }
-  void open(gfx::Rect trigger,gfx::Rect viewport,std::uint32_t color,std::u32string role,const std::vector<std::uint32_t>& palette,std::function<void(std::uint32_t)> changed,std::function<void(bool)> samplingChanged,std::function<void(std::uint32_t)> committed={}){
+  void setQuickPresets(const std::vector<std::uint32_t>& colors){
+    for(auto b:quickPresets_){removeChild(b);delete b;}quickPresets_.clear();
+    for(auto color:colors){auto b=button(U"",[this,color]{apply(color);commitColor();});b->colorRole=true;b->swatch=color;b->setProperty(std::make_shared<ui::Property>("moonsprite.color-swatch-only"));quickPresets_.push_back(b);}
+  }
+  void open(gfx::Rect trigger,gfx::Rect viewport,std::uint32_t color,std::u32string role,const std::vector<std::uint32_t>& palette,std::function<void(std::uint32_t)> changed,std::function<void(bool)> samplingChanged,std::function<void(std::uint32_t)> committed={},bool allowResident=false){
+    if(isVisible()){
+      const bool toggle=triggerBounds_==trigger;
+      closeWindow(nullptr);
+      if(toggle)return;
+    }
+    triggerBounds_=trigger;allowResident_=allowResident;
     finishSampling();
     setEditingEnabled(true);committedColor_=color;committed_=std::move(committed);previous_=current_=color;role_=std::move(role);changed_=std::move(changed);samplingChanged_=std::move(samplingChanged);sample_->setEnabled(bool(samplingChanged_));resident_=sampling_=false;setClickBehavior(ClickBehavior::CloseOnClickInOtherWindow);
     paletteScroll_=0;if(paletteProvider_)updatePalette(paletteProvider_());else replacePalette(palette);
@@ -315,7 +330,7 @@ public:
     const auto visible=availableModes();int tabs=1-int(visible.size());for(int i:visible)tabs+=font_.measure(tabs_[i]->caption)+8;
     return {std::max(12+tabs+hex_->widthForValue(U"#FFFFFFFF")+40+22+6,font_.measure(title())+38)*uiScale,preferredHeight()*uiScale};
   }
-  void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();{UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,title());const auto fields=colorValueFields(mode_);for(int i=0;i<int(fields.size());++i)font_.draw(g,unicodeText(fields[i].label),r.x+6,r.y+DialogLayout::bodyTop+DialogLayout::rowStep+i*DialogLayout::rowStep+5,skin_["text"]);if(mode_==ColorValueMode::Palette&&paletteButtons_.empty())font_.draw(g,message(U"colorEditor.paletteEmpty",U"当前项目的颜色板为空"),r.x+6,r.y+49,skin_["muted"]);}paintPaletteSelection(g,bounds().origin());copyToast_.paint(g,bounds().origin());}
+  void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();{UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,title());const auto fields=colorValueFields(mode_);for(int i=0;i<int(fields.size());++i)font_.draw(g,unicodeText(fields[i].label),r.x+6,r.y+presetHeight()+DialogLayout::bodyTop+DialogLayout::rowStep+i*DialogLayout::rowStep+5,skin_["text"]);if(mode_==ColorValueMode::Palette&&paletteButtons_.empty())font_.draw(g,message(U"colorEditor.paletteEmpty",U"当前项目的颜色板为空"),r.x+6,r.y+49,skin_["muted"]);}paintPaletteSelection(g,bounds().origin());copyToast_.paint(g,bounds().origin());}
   bool onProcessMessage(ui::Message* msg)override{
     if(msg->type()==ui::kMouseDownMessage&&msg->fromFilter()&&isVisible()&&mode_==ColorValueMode::Palette){
       const auto mouse=static_cast<ui::MouseMessage*>(msg);const auto recipient=msg->recipient();
@@ -323,7 +338,13 @@ public:
         for(auto b:paletteButtons_)if(b->active&&b->bounds().contains(mouse->position()))return b->onProcessMessage(msg);
       }
     }
-    if(msg->type()==ui::kMouseDownMessage&&msg->fromFilter()&&!sampling_)return false;
+    if(msg->type()==ui::kMouseDownMessage&&msg->fromFilter()&&!sampling_&&isVisible()){
+      const auto mouse=static_cast<ui::MouseMessage*>(msg);
+      const auto point=mouse->display()?mouse->positionForDisplay(display()):mouse->position();
+      if(mouse->left()&&!bounds().contains(point)&&triggerBounds_.contains(point)){closeWindow(nullptr);return true;}
+      if(!bounds().contains(point)&&!resident_)closeWindow(nullptr);
+      return false;
+    }
     if(msg->type()==ui::kMouseMoveMessage&&!msg->fromFilter()){
       const bool hover=isVisible()&&mode_==ColorValueMode::Palette&&paletteViewport_.contains(static_cast<ui::MouseMessage*>(msg)->position())&&paletteContourContains(skin_,paletteContour_,static_cast<ui::MouseMessage*>(msg)->position());
       if(hover!=paletteHover_){paletteHover_=hover;invalidate();}
@@ -335,7 +356,7 @@ public:
     if(msg->fromFilter()&&msg->type()==ui::kMouseWheelMessage)return false;
     if(sampling_&&canvasSamplingInput&&canvasSamplingInput(msg))return true;
     if(msg->type()==ui::kMouseDownMessage&&!msg->fromFilter()){auto m=static_cast<ui::MouseMessage*>(msg);if(m->left()&&m->position().y<bounds().y+20*uiScale){titlePress_=m->position();titleHeld_=true;}}
-    if(titleHeld_&&msg->type()==ui::kMouseMoveMessage&&hasCapture()){auto p=static_cast<ui::MouseMessage*>(msg)->position()-titlePress_;if(std::hypot(double(p.x),double(p.y))>=3*uiScale){resident_=true;setClickBehavior(ClickBehavior::DoNothingOnClick);}}
+    if(allowResident_&&titleHeld_&&msg->type()==ui::kMouseMoveMessage&&hasCapture()){auto p=static_cast<ui::MouseMessage*>(msg)->position()-titlePress_;if(std::hypot(double(p.x),double(p.y))>=3*uiScale){resident_=true;setClickBehavior(ClickBehavior::DoNothingOnClick);}}
     if(msg->type()==ui::kMouseUpMessage)titleHeld_=false;
     if(msg->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(msg)->scancode()==ui::kKeyEsc){if(sampling_){setSampling(false);return true;}commitHex();closeWindow(nullptr);return true;}
     return PixelPopupWindow::onProcessMessage(msg);

@@ -7,6 +7,7 @@
 #include "tablet_input_pad.h"
 #include "editor_key_display.h"
 #include "editor.h"
+#include "floating_column_surface.h"
 #include "brush_preference_write.h"
 #include "replacement_history_label.h"
 #include "layer_property_preview.h"
@@ -92,8 +93,8 @@ struct ReplaceFormState final:ui::Property {
  ReplaceFormState():ui::Property("moonsprite.replace-form"){}
 };
 std::shared_ptr<ReplaceFormState> replaceForm(ui::Widget& owner){auto state=std::dynamic_pointer_cast<ReplaceFormState>(owner.getProperty("moonsprite.replace-form"));if(!state){state=std::make_shared<ReplaceFormState>();owner.setProperty(state);}return state;}
-constexpr int replaceColorsTitle=DialogLayout::bodyTop,replaceColorLabels=replaceColorsTitle+UiSpacing::labelHeight+DialogLayout::gap,replaceColorFields=replaceColorLabels+UiSpacing::labelHeight+DialogLayout::gap;
-constexpr int replaceRangeTitle=replaceColorFields+textControlHeight+DialogLayout::group,replaceRangeField=replaceRangeTitle+UiSpacing::labelHeight+DialogLayout::gap,replaceCountY=replaceRangeField+textControlHeight+DialogLayout::gap,replacePreviewY=replaceCountY+UiSpacing::labelHeight+DialogLayout::group,replaceRememberY=replacePreviewY+textControlHeight+DialogLayout::gap;
+constexpr int replaceColorLabels=DialogLayout::bodyTop,replaceColorFields=replaceColorLabels+UiSpacing::labelHeight+DialogLayout::gap;
+constexpr int replaceRangeField=replaceColorFields+textControlHeight+DialogLayout::group,replaceCountY=replaceRangeField+textControlHeight+DialogLayout::gap,replacePreviewY=replaceCountY+UiSpacing::labelHeight+DialogLayout::group,replaceRememberY=replacePreviewY;
 // ImageResizeDialog keeps rounded percentages independently after scale detection.
 struct ImageResizeFormState final:ui::Property {
  double percent[2]{100,100};int minimumLocale=-2,minimumWidth=360;std::array<ScriptNumberLabel*,4> labels{};ui::TooltipManager tips;
@@ -101,18 +102,22 @@ struct ImageResizeFormState final:ui::Property {
 };
 std::shared_ptr<ImageResizeFormState> resizeForm(ui::Widget& owner){auto state=std::dynamic_pointer_cast<ImageResizeFormState>(owner.getProperty("moonsprite.image-resize-form"));if(!state){state=std::make_shared<ImageResizeFormState>();owner.setProperty(state);}return state;}
 std::u32string resizeText(const ui::Widget& owner,const char* key){return preferenceMessage(const_cast<ui::Widget&>(owner),unicodeText(key));}
-std::u32string resizeScaleTitle(const ui::Widget& owner){return resizeText(owner,"imageResize.scale")+U" ("+resizeText(owner,"imageResize.relative")+U")";}
+std::u32string resizeScaleTitle(const ui::Widget& owner){return resizeText(owner,"imageResize.scale");}
 std::u32string resizeFound(const ui::Widget& owner,int scale,int width,int height){auto text=resizeText(owner,"imageResize.detectedScale");for(const auto& part:std::array<std::pair<std::u32string,int>,3>{{{U"{scale}",scale},{U"{width}",width},{U"{height}",height}}}){const auto at=text.find(part.first);if(at!=std::u32string::npos)text.replace(at,part.first.size(),unicodeText(std::to_string(part.second)));}return text;}
-int resizeMinimumWidth(const ui::Widget& owner,const PixelFont& font){auto state=resizeForm(const_cast<ui::Widget&>(owner));const auto language=preferencesLanguage(const_cast<ui::Widget&>(owner));const int locale=language?language->locale:-1;if(state->minimumLocale==locale)return state->minimumWidth;int width=360;width=std::max(width,font.measure(resizeText(owner,"imageResize.current")+U": 16384 × 16384 px")+2*DialogLayout::inset);for(const auto* key:{"imageResize.title","imageResize.current","imageResize.pixelSize","imageResize.interpolation","imageResize.nearest","imageResize.smooth","imageResize.detectScale","imageResize.detectingScale"})width=std::max(width,font.measure(resizeText(owner,key))+2*DialogLayout::inset+34);width=std::max(width,font.measure(resizeScaleTitle(owner))+2*DialogLayout::inset);for(const auto* key:{"imageResize.detectScaleHint","imageResize.scaleNotDetected","imageResize.scaleDetectionError"})width=std::max(width,(font.measure(resizeText(owner,key))+1)/2+2*DialogLayout::inset+12);width=std::max(width,(font.measure(resizeFound(owner,16384,16384,16384))+1)/2+2*DialogLayout::inset+12);state->minimumLocale=locale;state->minimumWidth=width;return width;}
-constexpr int resizePixelTitle=DialogLayout::bodyTop+UiSpacing::labelHeight+DialogLayout::group;
-constexpr int resizePixelLabel=resizePixelTitle+textControlHeight+DialogLayout::gap;
+int resizeMinimumWidth(const ui::Widget& owner,const PixelFont& font){
+ const int field=2*(font.measure(U"99999px")+12)+2*DialogLayout::inset+DialogLayout::gap;
+ const int footer=2*DialogLayout::inset+DialogLayout::gap+std::max(66,font.measure(resizeText(owner,"common.cancel"))+16)+std::max(66,font.measure(resizeText(owner,"common.done"))+16);
+ return std::max({footer,field,font.measure(resizeText(owner,"imageResize.title"))+38,font.measure(resizeText(owner,"imageResize.detectScale"))+30,font.measure(resizeText(owner,"imageResize.interpolation"))+12});
+}
+constexpr int resizePixelTitle=DialogLayout::bodyTop;
+constexpr int resizePixelLabel=resizePixelTitle+UiSpacing::labelHeight+DialogLayout::group;
 constexpr int resizePixelField=resizePixelLabel+UiSpacing::labelHeight+DialogLayout::gap;
 constexpr int resizePercentTitle=resizePixelField+textControlHeight+DialogLayout::group;
-constexpr int resizePercentLabel=resizePercentTitle+UiSpacing::labelHeight+DialogLayout::gap;
+constexpr int resizePercentLabel=resizePercentTitle+UiSpacing::labelHeight+DialogLayout::group;
 constexpr int resizePercentField=resizePercentLabel+UiSpacing::labelHeight+DialogLayout::gap;
 constexpr int resizeDetectY=resizePercentField+textControlHeight+DialogLayout::group;
 constexpr int resizeStatusY=resizeDetectY+textControlHeight+DialogLayout::gap;
-constexpr int resizeMethodLabel=resizeStatusY+2*(UiSpacing::labelHeight+DialogLayout::gap)+DialogLayout::group;
+constexpr int resizeMethodLabel=resizeStatusY+DialogLayout::group;
 constexpr int resizeMethodY=resizeMethodLabel+UiSpacing::labelHeight+DialogLayout::gap;
 
 // Single-file formats reuse the same snapshot/task/cancel boundary as batch
@@ -242,10 +247,10 @@ void Editor::openCanvasResize(int verify){
  auto clear=[&]{canvasResizePreview_.reset();canvasResizeIdentity_=canvasResizeRevision_=0;invalidateRect(canvasViewport());};
  auto valid=[&]{return currentDocument().identity()==identity&&currentDocument().revision()==revision;};
  auto rect=[&](const CanvasResizeDraftValue& v)->std::optional<gfx::Rect>{if(!valid())return {};const double z=canvasScale();auto coordinate=[](double n){return int(std::clamp(std::floor(n+.5),-10000000.,10000000.));};const int x=coordinate(currentView().canvas.x-double(v.offsetX)*z),y=coordinate(currentView().canvas.y-double(v.offsetY)*z),right=coordinate(currentView().canvas.x+(double(v.width)-v.offsetX)*z),bottom=coordinate(currentView().canvas.y+(double(v.height)-v.offsetY)*z);return gfx::Rect(x,y,std::max(1,right-x),std::max(1,bottom-y));};
- CanvasResizeDialog* activePopup=nullptr;
- CanvasResizeDialog popup(font_,skin_,toolIcons_,currentDocument().width(),currentDocument().height(),[&](std::optional<CanvasResizeDraftValue> v){if(!v||!valid()){clear();return;}canvasResizePreview_=std::array<int,4>{v->width,v->height,v->offsetX,v->offsetY};canvasResizeIdentity_=identity;canvasResizeRevision_=revision;invalidateRect(canvasViewport());if(verify&&(currentDocument().historySize()!=history||currentDocument().dirty()!=dirty))throw std::runtime_error("Canvas resize preview edited document");},[&](const CanvasResizeDraft& d){if(!valid())return false;const auto v=d.value;const bool applied=currentDocument().resizeCanvas(v.width,v.height,d.anchor,v.offsetX,v.offsetY,d.trimOutside,currentView().pivot);if(applied){clear();refresh();}return applied;},[&](gfx::Point p)->std::optional<gfx::Point>{if(!valid()||(!canvasViewport().contains(p)&&!(activePopup&&activePopup->hasCapture())))return {};const auto q=transformCanvasPoint(p);return gfx::Point(int(std::clamp(std::floor(q.x),-10000000.,10000000.)),int(std::clamp(std::floor(q.y),-10000000.,10000000.)));},rect);
- activePopup=&popup;popup.setLanguage(verify?0:runtimePreferences_.index("general.language.Select"));popup.setDisplay(display(),false);const auto view=canvasViewport();const int width=std::max(340*uiScale,popup.minimumDialogSize(0).w);popup.setBounds({std::max(bounds().x,view.x2()-width),std::max(bounds().y,view.y),width,CanvasResizeDialog::minimumHeight()*uiScale});
-  ui::Timer timer(50,&popup);if(verify){timer.Tick.connect([&]{timer.stop();if(verify==1)popup.smokeLanguages([&](int locale){if(locale==1||locale==4){manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();writeSmokeFrame(popup.display()->nativeSurface().get(),assets_.parent_path()/("canvas-resize-language-"+std::to_string(locale)+".bmp"));}});if(verify>=3){unsigned images=0;popup.smokeLarge(verify==4,[&]{manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();writeSmokeFrame(popup.display()->nativeSurface().get(),assets_.parent_path()/(images++?"canvas-resize-large-smoke.bmp":"canvas-resize-large-invalid-smoke.bmp"));});}else popup.smoke(verify==2,[&]{writeSmokeFrame(popup.display()->nativeSurface().get(),assets_.parent_path()/"canvas-resize-smoke.bmp");});});timer.start();}
+ CanvasResizeDialog* activePopup=nullptr;VirtualCanvasRect panBefore;
+ CanvasResizeDialog popup(font_,skin_,toolIcons_,currentDocument().width(),currentDocument().height(),[&](std::optional<CanvasResizeDraftValue> v){if(!v||!valid()){clear();return;}canvasResizePreview_=std::array<int,4>{v->width,v->height,v->offsetX,v->offsetY};canvasResizeIdentity_=identity;canvasResizeRevision_=revision;invalidateRect(canvasViewport());if(verify&&(currentDocument().historySize()!=history||currentDocument().dirty()!=dirty))throw std::runtime_error("Canvas resize preview edited document");},[&](const CanvasResizeDraft& d){if(!valid())return false;const auto v=d.value;const bool applied=currentDocument().resizeCanvas(v.width,v.height,d.anchor,v.offsetX,v.offsetY,d.trimOutside,currentView().pivot);if(applied){const double scale=canvasScale();currentView().canvas.x-=v.offsetX*scale;currentView().canvas.y-=v.offsetY*scale;currentView().canvas.w=v.width*scale;currentView().canvas.h=v.height*scale;clear();constrainCanvas();refresh();}return applied;},[&](gfx::Point p)->std::optional<gfx::Point>{if(!valid()||(!canvasViewport().contains(p)&&!(activePopup&&activePopup->hasCapture())))return {};const auto q=transformCanvasPoint(p);return gfx::Point(int(std::clamp(std::floor(q.x),-10000000.,10000000.)),int(std::clamp(std::floor(q.y),-10000000.,10000000.)));},rect);
+ activePopup=&popup;popup.setCanvasNavigation([&](const ui::MouseMessage& m){if(valid()&&runtimePreferences_.flag("editing.wheelZoomEnabled")&&m.wheelDelta().y)zoomCanvas(m.position(),m.wheelDelta().y<0?1:-1);},[&](gfx::Point p){return cursorAt(p);},[&](gfx::Point delta,int phase){if(!valid())return;if(phase==0){panBefore=currentView().canvas;return;}currentView().canvas=panBefore;if(phase!=3){panCanvasDisplay(delta.x,delta.y);constrainCanvas();}invalidateRect(canvasViewport());if(phase>=2)saveDocumentView();});popup.setLanguage(verify?0:runtimePreferences_.index("general.language.Select"));popup.setDisplay(display(),false);const auto view=canvasViewport();const int width=std::max(180*uiScale,popup.minimumDialogSize(0).w);popup.setBounds({std::max(bounds().x,view.x2()-width),std::max(bounds().y,view.y),width,popup.minimumDialogSize(width).h});
+  ui::Timer timer(50,&popup);if(verify){timer.Tick.connect([&]{timer.stop();if(verify==1){const auto previous=popup.bounds();popup.setBounds({canvasViewport().x2()+20,previous.y,previous.w,previous.h});const auto at=canvasViewport().center();const auto zoom=currentView().zoom;const auto draft=canvasResizePreview_;ui::MouseMessage wheel(ui::kMouseWheelMessage,os::PointerType::Mouse,ui::kButtonNone,ui::kKeyNoneModifier,at,gfx::Point(0,-1));wheel.setDisplay(display());if(!popup.onProcessMessage(&wheel)||currentView().zoom==zoom||canvasResizePreview_!=draft||currentDocument().historySize()!=history)throw std::runtime_error("Canvas resize modal wheel must zoom view without editing draft/history");setCanvasZoom(at,zoom);const auto panOrigin=currentView().canvas;auto panEvent=[&](ui::MessageType type,gfx::Point point,ui::MouseButton button){ui::MouseMessage event(type,os::PointerType::Mouse,button,ui::kKeyNoneModifier,point);event.setDisplay(display());return popup.onProcessMessage(&event);};if(!panEvent(ui::kMouseDownMessage,at,ui::kButtonMiddle)||!popup.hasCapture())throw std::runtime_error("Canvas resize middle pan press/capture missing");panEvent(ui::kMouseMoveMessage,at+gfx::Point(24,18),ui::kButtonMiddle);if(currentView().canvas==panOrigin||std::string(popup.geometryCursor(at))!="grabbing")throw std::runtime_error("Canvas resize middle pan did not move view");panEvent(ui::kMouseUpMessage,at+gfx::Point(24,18),ui::kButtonMiddle);if(popup.hasCapture()||canvasResizePreview_!=draft||currentDocument().historySize()!=history)throw std::runtime_error("Canvas resize pan edited draft/history or leaked capture");currentView().canvas=panOrigin;invalidateRect(canvasViewport());const auto edge=canvasDocumentToDisplay({0.,currentDocument().height()/2.});if(canvasViewport().contains(edge)&&std::string(popup.geometryCursor(edge))=="default")throw std::runtime_error("Canvas resize preview edge cursor missing");popup.setBounds(previous);}if(verify==1)popup.smokeLanguages([&](int locale){if(locale==1||locale==4){manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();writeSmokeFrame(popup.display()->nativeSurface().get(),assets_.parent_path()/("canvas-resize-language-"+std::to_string(locale)+".bmp"));}});if(verify>=3){unsigned images=0;popup.smokeLarge(verify==4,[&]{manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();writeSmokeFrame(popup.display()->nativeSurface().get(),assets_.parent_path()/(images++?"canvas-resize-large-smoke.bmp":"canvas-resize-large-invalid-smoke.bmp"));});}else popup.smoke(verify==2,[&]{writeSmokeFrame(popup.display()->nativeSurface().get(),assets_.parent_path()/"canvas-resize-smoke.bmp");});});timer.start();}
  try{popup.openWindowInForeground();}catch(...){clear();throw;}clear();requestFocus();
 }
 
@@ -284,7 +289,7 @@ void Editor::createReplaceControls(){for(const auto suffix:{"","-disabled"}){con
 
     auto state=replaceForm(*this);
     for(int i=0;i<2;++i){state->colors[i]=button(U"",[this,i]{auto state=replaceForm(*this);finishReplaceSampling();if(state->editors[i]&&state->editors[i]->isVisible()){state->editors[i]->finishSampling();state->editors[i]->closeWindow(nullptr);return;}if(!state->editors[i]){state->editors[i]=std::make_unique<ColorEditorPopup>(font_,skin_,toolIcons_,palettePreferencePath().parent_path()/(i?"replace-color-target-size.txt":"replace-color-source-size.txt"));state->dismissal[i]=std::make_unique<ReplacementColorDismiss>(*state->editors[i],*state->colors[i]);}if(state->editors[i]->isVisible())state->editors[i]->closeWindow(nullptr);std::vector<Pixel> palette;for(const auto& e:currentDocument().palette().entries)palette.push_back(e.color);state->editors[i]->setDisplay(display(),false);state->editors[i]->open(state->colors[i]->bounds(),bounds(),i?replaceDestination_:replaceSource_,i?U"替换为":U"初始颜色",palette,[this,i](Pixel color){if(pending_==Pending::ReplaceColor)changeReplaceColor(i,color);},[this,i](bool sampling){auto state=replaceForm(*this);setColorEditorSampling(sampling,state->editors[i].get());if(!sampling&&pending_==Pending::ReplaceColor)previewReplace();});state->editors[i]->canvasSamplingInput=[this](ui::Message* message){if(auto mouse=dynamic_cast<ui::MouseMessage*>(message);mouse&&!eyedropperGesture_.active()&&dialogDisplayBounds().contains(mouse->positionForDisplay(display())))return false;return processColorEditorCanvasSampling(message);};});state->colors[i]->colorRole=true;state->colors[i]->setId("replace-color-value");state->colors[i]->setVisible(false);bindGlobalColorDrag(*state->colors[i],[this,i](Pixel color){if(pending_==Pending::ReplaceColor)changeReplaceColor(i,color);});state->tips.addTooltipFor(replaceSample_[i],i?u8"从画布吸取替换颜色":u8"从画布吸取初始颜色");}
-    state->direction=button(U"",[]{});state->direction->iconSkin=&toolIcons_;state->direction->icon="right";state->direction->bareIconWithCaption=true;state->direction->setId("replace-color-value");state->direction->setVisible(false);
+    state->direction=button(U"",[]{});state->direction->iconSkin=&toolIcons_;state->direction->icon="right";state->direction->bareIconWithCaption=false;state->direction->bareIconNoBackground=true;state->direction->setId("replace-color-value");state->direction->setVisible(false);
     auto dropdown=new PixelDropdown(font_,skin_);addChild(dropdown);replaceScopeButton_=dropdown;dropdown->optionGroups={{0,U"目标"}};dropdown->markSelectedOption=true;dropdown->changed=[this](int index){auto state=replaceForm(*this);if(index>=0&&index<int(state->scopes.size())){replaceScope_=state->scopes[index];previewReplace();}};
     replacePreviewButton_=switchButton(U"实时预览",false,[this](bool value){replacePreview_=value;previewReplace();});replaceRememberButton_=switchButton(U"记住上次选择的颜色",true,[this](bool value){replaceRemember_=value;if(!value){cancelReplacePreview();replaceSource_=currentDocument().palette().primary;replaceDestination_=currentDocument().palette().secondary;replaceInputs_[0]->setText(paletteHex(replaceSource_));replaceInputs_[1]->setText(paletteHex(replaceDestination_));}previewReplace();});for(auto b:{replacePreviewButton_,replaceRememberButton_}){b->iconSkin=&toolIcons_;b->icon="eye";}for(auto b:{replaceScopeButton_,replacePreviewButton_,replaceRememberButton_})b->setVisible(false);state->tips.addTooltipFor(replacePreviewButton_,u8"在画布上临时显示替换结果，取消后不保留更改。");
 
@@ -983,11 +988,13 @@ void Editor::layoutExportForm(const gfx::Rect& modal) {
     for(int i=1;i<3;++i)gifInputs_[i]->numericMaximum=std::max(1,int(currentDocument().timeline().state().frames.size()));
 
 
-    const int x=modal.x+6,w=modal.w-12,column=(w-2)/2,right=x+column+2;
+    const int x=modal.x+6,w=modal.w-12;int column=(w-2)/2,right=x+column+2;
 
     auto place=[&](ui::Widget* control,int left,int top,int width){control->setBounds(toDisplay({left,modal.y+top,width,textControlHeight}));};
 
     static_cast<PixelDropdown*>(exportFormatButton_)->setSelectedIndex(exportProjectFormat_?(exportProjectFormat_==10?10:exportProjectFormat_==8?11:exportProjectFormat_==7?8:9):(animated?framePngMode_&&frameJpeg_:staticJpeg_)?6:animated&&!framePngMode_?(gifWebp_?7:2):(animated?frameSvg_:staticSvg_)?5:(animated?frameIco_:staticIco_)?4:(animated?frameBmp_:staticBmp_)?3:(animated?framePngAutomatic_:exportOptions_.automatic)?1:0);
+
+    column=std::clamp(std::max(column,font_.measure(exportFormatButton_->caption)+24),1,w-74);right=x+column+2;
 
     auto defaultName=std::filesystem::path(withExportExtension(currentDocument().name(),std::filesystem::path(exportExtension()).u32string()));
 
@@ -999,7 +1006,7 @@ void Editor::layoutExportForm(const gfx::Rect& modal) {
 
     exportFilename_->setEnabled(!busy);exportLocation_->setEnabled(!busy);
 
-    place(exportFilename_,x,DialogLayout::field(),w-17);exportLocation_->setBounds(toDisplay({x+w-15,modal.y+DialogLayout::field()+2,15,15}));
+    place(exportFilename_,x,DialogLayout::field(),w-textControlHeight-2);exportLocation_->setBounds(toDisplay({x+w-textControlHeight,modal.y+DialogLayout::field(),textControlHeight,textControlHeight}));
 
     place(exportFormatButton_,x,DialogLayout::field(1),column);
 
@@ -1015,8 +1022,7 @@ void Editor::layoutExportForm(const gfx::Rect& modal) {
 
     exportSelectionButton_->setVisible(false);
 
-    exportPresets_.layout(toDisplay({x,modal.y+exportScaleY()+88,w,42}));
-    const int presetSaveWidth=std::max(58,font_.measure(exportPresets_.save->caption)+12);const int presetY=modal.y+exportScaleY()+110;exportPresets_.name->setBounds(toDisplay({x,presetY,std::max(1,w-presetSaveWidth-20),textControlHeight}));exportPresets_.save->setBounds(toDisplay({x+w-presetSaveWidth-18,presetY,presetSaveWidth,textControlHeight}));
+    exportPresets_.layout(toDisplay({x,modal.y+exportScaleY()+88,w,42}),font_);
 
     exportPresets_.save->setEnabled(exportPresetsReadable_&&!busy);exportPresets_.name->setEnabled(!busy);exportPresets_.choices->setEnabled(!busy);
 
@@ -1048,7 +1054,7 @@ void Editor::layoutExportForm(const gfx::Rect& modal) {
 
     }
 
-    const int scaleY=exportScaleY()+12,inputWidth=70;
+    const int scaleY=exportScaleY()+12,inputWidth=runtimePreferences_.exportScales.empty()?w:70;
 
     place(animated?gifInputs_[0]:exportScaleInput_,x,scaleY,inputWidth);
 
@@ -1056,19 +1062,19 @@ void Editor::layoutExportForm(const gfx::Rect& modal) {
 
     const int current=animated?gifOptions_.scalePercent:exportOptions_.scalePercent;
 
-    const int presetX=x+inputWidth+2,presetWidth=w-inputWidth-2;
+    const int presetX=x+inputWidth+2,presetWidth=std::max(0,w-inputWidth-2);
 
     std::vector<int> widths;int total=0;for(int value:runtimePreferences_.exportScales){std::ostringstream text;text<<(svg?value/100.:value);const auto label=unicodeText(text.str())+(svg?U"x":U"%");const int width=std::max(28,font_.measure(label)+12);widths.push_back(width);total+=width-1;}
 
-    const int page=presetWidth*uiScale;exportScaleScroll_=std::clamp(exportScaleScroll_,0,std::max(0,total*uiScale-page));exportScaleViewport_=toDisplay({presetX,modal.y+scaleY,presetWidth,textControlHeight});int at=presetX;
+    exportScaleScroll_=0;exportScaleViewport_=toDisplay({presetX,modal.y+scaleY,presetWidth,textControlHeight});int at=presetX;
 
-    for(std::size_t i=0;i<runtimePreferences_.exportScales.size();++i){auto b=exportScaleButtons_[i];const int value=runtimePreferences_.exportScales[i];std::ostringstream text;text<<(svg?value/100.:value);b->caption=unicodeText(text.str())+(svg?U"x":U"%");b->active=current==value;b->setEnabled(!busy);place(b,at,scaleY,widths[i]);b->setBounds(b->bounds().offset(-exportScaleScroll_,0));b->paletteViewport=[this]{return exportScaleViewport_;};b->setVisible(exportScaleViewport_.intersects(b->bounds()));at+=widths[i]-1;}
+    for(std::size_t i=0;i<runtimePreferences_.exportScales.size();++i){auto b=exportScaleButtons_[i];const int value=runtimePreferences_.exportScales[i];std::ostringstream text;text<<(svg?value/100.:value);b->caption=unicodeText(text.str())+(svg?U"x":U"%");b->active=current==value;b->setEnabled(!busy);const auto full=toDisplay({at,modal.y+scaleY,widths[i],textControlHeight}).offset(-exportScaleScroll_,0);const auto clipped=full.createIntersection(exportScaleViewport_);b->paletteMaterialRect=gfx::Rect(full).offset(-clipped.origin());b->setBounds(clipped);b->paletteViewport=[this]{return exportScaleViewport_;};b->setVisible(full.x2()<=exportScaleViewport_.x2()&&!clipped.isEmpty());at+=widths[i]-1;}
 
-    if(exportScaleBar_){exportScaleBar_->setDockBounds(PixelScrollBar::edgeBounds(toDisplay({presetX,modal.y+scaleY+textControlHeight,presetWidth,6}),false));exportScaleBar_->configure(total*uiScale,page,exportScaleScroll_);exportScaleBar_->setVisible(total*uiScale>page);exportScaleBar_->setEnabled(!busy);}
+    if(exportScaleBar_)exportScaleBar_->setVisible(false);
 
     if(!animated&&exportProjectFormat_==10){exportScaleInput_->setVisible(false);exportTrimButton_->setVisible(false);for(auto b:exportScaleButtons_)b->setVisible(false);if(exportScaleBar_)exportScaleBar_->setVisible(false);}
 
-    const int action=modalActionY(modal),cancelWidth=std::max(48,font_.measure(keep_->caption)+12),folderWidth=font_.measure(exportOpenFolderButton_->caption)+12,exportWidth=std::max(66,font_.measure(discard_->caption)+12);
+    const int action=modalActionY(modal),cancelWidth=std::max(48,font_.measure(keep_->caption)+12),folderWidth=font_.measure(exportOpenFolderButton_->caption)+12,exportWidth=std::max(48,font_.measure(discard_->caption)+12);
 
     keep_->setBounds(toDisplay({x,action,cancelWidth,textControlHeight}));
 
@@ -1157,10 +1163,31 @@ void Editor::showLayerOpacity(const std::vector<std::string>& targets) {
 
     configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
     static const char* blendKeys[]={"normal","darken","multiply","colorBurn","linearBurn","lighten","screen","colorDodge","linearDodge","overlay","softLight","hardLight","vividLight","linearLight","pinLight","hardMix","difference","exclusion","subtract","divide","hue","saturation","color","luminosity"};std::vector<std::u32string> blendNames;for(auto key:blendKeys)blendNames.push_back(preferenceMessage(*this,unicodeText(std::string("blend.")+key)));layerBlendMode_->setOptions(blendNames);layerNoColor_->caption=preferenceMessage(*this,U"layers.noDisplayColor");
-    auto preview=std::make_shared<LayerPropertyPreview>(this,[this]{refresh();});preview->valid=[this,identity=currentDocument().identity()]{return currentDocument().identity()==identity;};preview->targets=targets.empty()?std::max(std::size_t(1),currentDocument().timelineSelection().layers.size()):targets.size();setProperty(preview);
-    cancelStroke();currentDocument().beginLayerProperties(targets);DocumentLayer source=currentDocument().layer();if(!targets.empty()){if(const auto* g=currentDocument().findGroup(targets.front())){source.name=g->name;source.opacity=g->opacity;source.blendMode=g->blendMode;source.description=g->description;source.displayColor=g->displayColor;}else{auto at=std::find_if(currentDocument().timeline().state().layers.begin(),currentDocument().timeline().state().layers.end(),[&](const auto& l){return l.id==targets.front();});if(at==currentDocument().timeline().state().layers.end())return;source=*at;}}auto titleState=std::dynamic_pointer_cast<LayerPropertyTitleState>(getProperty("moonsprite.layer-property-title"));if(!titleState){titleState=std::make_shared<LayerPropertyTitleState>();setProperty(titleState);}titleState->identity=currentDocument().identity();titleState->selection=selectedPropertyTargets(currentDocument());titleState->group=!targets.empty()&&currentDocument().findGroup(targets.front());titleState->count=targets.empty()?std::max(std::size_t(1),currentDocument().timelineSelection().layers.size()):targets.size();setProperty(titleState);titleState->allGroups=!targets.empty()&&std::all_of(targets.begin(),targets.end(),[this](const auto& id){return currentDocument().findGroup(id)!=nullptr;});if(!titleState->cumulative){titleState->cumulative=new PixelCheckbox(font_,skin_,U"",false,[this](bool enabled){previewLayerProperty(*this,LayerPropertyField::Cumulative,[this,enabled]{currentDocument().previewGroupCumulativeBlend(enabled);});refresh();});addChild(titleState->cumulative);}titleState->cumulative->caption=preferenceMessage(*this,U"layers.cumulativeBlend");titleState->cumulative->setVisible(titleState->allGroups);if(titleState->allGroups)titleState->cumulative->setChecked(currentDocument().findGroup(targets.front())->cumulativeBlend);bool locked=false;if(titleState->count==1){if(titleState->group)locked=timeline::isGroupEffectivelyLocked(currentDocument().timeline().state(),*currentDocument().findGroup(targets.front()));else locked=timeline::isLayerEffectivelyLocked(currentDocument().timeline().state(),source);}layerOpacityRange_->setEnabled(!locked);layerBlendMode_->setEnabled(!locked);titleState->cumulative->setEnabled(!locked);pending_=Pending::LayerOpacity;paletteInput_->numeric=false;paletteInput_->suffix.clear();paletteInput_->setText(utf8Text(source.name));paletteInput_->setVisible(true);
+    auto preview=std::make_shared<LayerPropertyPreview>(this,[this,lastContent=currentDocument().contentRevision()]() mutable {
+      const bool contentChanged=lastContent!=currentDocument().contentRevision();lastContent=currentDocument().contentRevision();
+      // Live properties change pixels or row metadata, never panel structure.
+      // A general refresh also rebuilds unrelated inspectors and extension state.
+      if(contentChanged){
+        gfx::Region damage(canvasViewport());
+        // The settled opaque form does not change when its artwork preview
+        // changes. Keep that damage out of its controls and background.
+        if(modalSurface_&&modalSurface_->isVisible()&&!ui_motion::EmbeddedEntranceLayer::active(*this))damage-=gfx::Region(modalSurface_->bounds());
+        invalidateRegion(damage);if(previewPanel_&&previewPanel_->isVisible())previewPanel_->invalidate();
+      }
+      bool metadataChanged=false,gridChanged=false;
+      const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);
+      for(std::size_t i=0;i<layerRows_.size();++i)if(auto row=layerRows_[i];row->isVisible()){
+        const int index=currentView().layers+int(i);if(!rows.at(index))continue;
+        const auto* group=rows.group(index);const auto* layer=rows.layer(index);
+        const auto caption=rows.mask(index)?(group?U"图层组蒙版":U"图层蒙版"):(group?group->name:layer->name);
+        const auto color=group?group->displayColor:layer->displayColor;const auto ancestors=rows.ancestorColors(index);
+        if(row->caption!=caption||row->timelineDisplayColor!=color||row->timelineAncestorColors!=ancestors){gridChanged|=row->timelineDisplayColor!=color||row->timelineAncestorColors!=ancestors;row->caption=caption;row->timelineDisplayColor=color;row->timelineAncestorColors=ancestors;row->invalidate();metadataChanged=true;}
+      }
+      if(metadataChanged){timelinePaintCacheValid_=false;if(gridChanged)invalidateTimelineGrid();const auto dialog=dialogDisplayBounds();invalidateRect({dialog.x,dialog.y,dialog.w,FloatingColumnChrome::headerHeight*uiScale});}
+    });preview->valid=[this,identity=currentDocument().identity()]{return currentDocument().identity()==identity;};preview->targets=targets.empty()?std::max(std::size_t(1),currentDocument().timelineSelection().layers.size()):targets.size();setProperty(preview);
+    cancelStroke();currentDocument().beginLayerProperties(targets);DocumentLayer source=currentDocument().layer();if(!targets.empty()){if(const auto* g=currentDocument().findGroup(targets.front())){source.name=g->name;source.opacity=g->opacity;source.blendMode=g->blendMode;source.description=g->description;source.displayColor=g->displayColor;}else{auto at=std::find_if(currentDocument().timeline().state().layers.begin(),currentDocument().timeline().state().layers.end(),[&](const auto& l){return l.id==targets.front();});if(at==currentDocument().timeline().state().layers.end())return;source=*at;}}auto titleState=std::dynamic_pointer_cast<LayerPropertyTitleState>(getProperty("moonsprite.layer-property-title"));if(!titleState){titleState=std::make_shared<LayerPropertyTitleState>();setProperty(titleState);}titleState->identity=currentDocument().identity();titleState->selection=selectedPropertyTargets(currentDocument());titleState->group=!targets.empty()&&currentDocument().findGroup(targets.front());titleState->count=targets.empty()?std::max(std::size_t(1),currentDocument().timelineSelection().layers.size()):targets.size();setProperty(titleState);titleState->allGroups=!targets.empty()&&std::all_of(targets.begin(),targets.end(),[this](const auto& id){return currentDocument().findGroup(id)!=nullptr;});if(!titleState->cumulative){titleState->cumulative=new PixelCheckbox(font_,skin_,U"",false,[this](bool enabled){previewLayerProperty(*this,LayerPropertyField::Cumulative,[this,enabled]{currentDocument().previewGroupCumulativeBlend(enabled);});invalidateRect(dialogDisplayBounds());});addChild(titleState->cumulative);}titleState->cumulative->caption=preferenceMessage(*this,U"layers.cumulativeBlend");titleState->cumulative->setVisible(titleState->allGroups);if(titleState->allGroups)titleState->cumulative->setChecked(currentDocument().findGroup(targets.front())->cumulativeBlend);bool locked=false;if(titleState->count==1){if(titleState->group)locked=timeline::isGroupEffectivelyLocked(currentDocument().timeline().state(),*currentDocument().findGroup(targets.front()));else locked=timeline::isLayerEffectivelyLocked(currentDocument().timeline().state(),source);}layerOpacityRange_->setEnabled(!locked);layerBlendMode_->setEnabled(!locked);titleState->cumulative->setEnabled(!locked);pending_=Pending::LayerOpacity;paletteInput_->numeric=false;paletteInput_->suffix.clear();paletteInput_->setText(utf8Text(source.name));paletteInput_->setVisible(true);
 
-    layerOpacityRange_->value=int(std::lround(source.opacity*100));layerOpacityRange_->setVisible(true);layerBlendMode_->setSelectedIndex(int(*parseLayerBlendMode(source.blendMode)));layerBlendMode_->setVisible(true);layerDescription_->setValue(source.description);layerDisplayColor_->swatch=source.displayColor.value_or(0xffff7929u);layerNoColor_->active=!source.displayColor.has_value();
+    layerOpacityRange_->value=int(std::lround(source.opacity*100));layerOpacityRange_->setVisible(true);layerBlendMode_->setSelectedIndex(int(*parseLayerBlendMode(source.blendMode)));layerBlendMode_->setVisible(true);layerDescription_->setValue(source.description);layerDisplayColor_->swatch=source.displayColor.value_or(0u);layerNoColor_->active=!source.displayColor.has_value();
 
     keep_->caption=preferenceMessage(*this,U"common.close");keep_->setVisible(true);dialogClose_->setVisible(true);menuBar_->setEnabled(false);
 
@@ -1366,8 +1393,8 @@ void Editor::syncPreferenceColors(){
  }
 }
 void Editor::layoutLayerPresetColors(const gfx::Rect& modal){
- while(layerPresetColors_.size()<runtimePreferences_.layerDisplayColors.size()){const auto index=layerPresetColors_.size();auto field=button(U"",[this,index]{if(pending_!=Pending::LayerOpacity||index>=runtimePreferences_.layerDisplayColors.size())return;const auto color=runtimePreferences_.layerDisplayColors[index];previewLayerProperty(*this,LayerPropertyField::Color,[this,color]{currentDocument().previewLayerDisplayColor(color);});layerDisplayColor_->swatch=color;layerNoColor_->active=false;refresh();});field->colorRole=true;field->setVisible(false);layerPresetColors_.push_back(field);}
- for(std::size_t index=0;index<layerPresetColors_.size();++index){auto field=layerPresetColors_[index];const bool visible=pending_==Pending::LayerOpacity&&index<runtimePreferences_.layerDisplayColors.size();field->setVisible(visible);field->setEnabled(visible);if(visible){field->swatch=runtimePreferences_.layerDisplayColors[index];field->active=!layerNoColor_->active&&layerDisplayColor_->swatch==field->swatch;field->setBounds(toDisplay({modal.x+6+int(index)*19,modal.y+175+groupPropertyExtra(*this,font_,modal.w),20,textControlHeight}));}}
+ while(layerPresetColors_.size()<runtimePreferences_.layerDisplayColors.size()){const auto index=layerPresetColors_.size();auto field=button(U"",[this,index]{if(pending_!=Pending::LayerOpacity||index>=runtimePreferences_.layerDisplayColors.size())return;const auto color=runtimePreferences_.layerDisplayColors[index];previewLayerProperty(*this,LayerPropertyField::Color,[this,color]{currentDocument().previewLayerDisplayColor(color);});layerDisplayColor_->swatch=color;layerNoColor_->active=false;invalidateRect(dialogDisplayBounds());});field->colorRole=true;field->setProperty(std::make_shared<ui::Property>("moonsprite.color-swatch-only"));field->paletteDisplayName.clear();field->setVisible(false);layerPresetColors_.push_back(field);}
+ for(std::size_t index=0;index<layerPresetColors_.size();++index){auto field=layerPresetColors_[index];const bool visible=false;field->setVisible(visible);field->setEnabled(visible);if(visible){field->swatch=runtimePreferences_.layerDisplayColors[index];field->active=!layerNoColor_->active&&layerDisplayColor_->swatch==field->swatch;field->setBounds(toDisplay({modal.x+6+(int(index)+1)*(textControlHeight+2),modal.y+153+groupPropertyExtra(*this,font_,modal.w),textControlHeight,textControlHeight}));}}
 }
 
 void Editor::resetPreferencePresetDrafts(){
@@ -1952,10 +1979,10 @@ void Editor::layoutPreferences(gfx::Rect modal){
       if(auto handle=std::dynamic_pointer_cast<QuickPreferenceHandle>(field->getProperty("moonsprite.quick-preference-handle"))){auto h=handle->handle;h->setBounds({rect.x,rect.y+(textControlHeight-15)*uiScale/2,15*uiScale,15*uiScale});h->setVisible(show&&content.intersects(h->bounds()));h->setEnabled(show);h->paletteViewport=[content]{return content;};rect.x+=17*uiScale;rect.w-=17*uiScale;}
       if(auto pad=dynamic_cast<TabletInputPad*>(field)){rect={content.x+2*uiScale,y,content.w-6*uiScale,pad->contentHeight()*uiScale};pad->viewport=[content]{return content;};if(!show)pad->reset();}
       if(auto color=std::dynamic_pointer_cast<PreferenceColorEditor>(field->getProperty("moonsprite.preference-color-editor"))){
-        auto trigger=color->trigger;trigger->setBounds({rect.x,rect.y,20*uiScale,rect.h});trigger->paletteViewport=[content]{return content;};
+        auto trigger=color->trigger;trigger->setBounds(rect);trigger->paletteViewport=[content]{return content;};
         trigger->setVisible(show&&content.intersects(trigger->bounds()));trigger->setEnabled(show&&preferenceRowEnabled(item));searchVisual(*trigger,searchUnmatched);
         if(auto entry=dynamic_cast<PixelEntry*>(field)){Pixel value;if(pickerParseRgbaHex(unicodeText(entry->text()),value))trigger->swatch=value;}
-        if(!show)color->close();rect.x+=22*uiScale;rect.w=std::max(1,rect.w-22*uiScale);
+        if(!show)color->close();field->setVisible(false);continue;
       }
       field->setBounds(rect);field->setEnabled(show && preferenceRowEnabled(item));
 
@@ -1993,7 +2020,7 @@ bool Editor::processPreferencesWheel(ui::MouseMessage& mouse){
 
     const auto body=preferenceBodyBounds(modal);
 
-    const auto nav=toDisplay(gfx::Rect(modal.x+6,modal.y+DialogLayout::bodyTop,84,body.h-1));
+    const auto nav=toDisplay(gfx::Rect(modal.x+6,modal.y+DialogLayout::bodyTop,preferenceNavWidth(*this,font_),body.h-1));
     if(auto search=preferenceSearch(this);search&&search->field->bounds().contains(mouse.position()))return false;
 
     const auto content=toDisplay(body);
@@ -2089,7 +2116,7 @@ void Editor::ask(Pending action) {
 
     spaceHeld_=false;updateNavigationCursor();
 
-    pending_=action;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));layoutModal();layoutPalette();
+    pending_=action;modalGeometry_.erase(action);configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));layoutModal();layoutPalette();
 
     layoutDocumentTab();
 
@@ -2292,21 +2319,33 @@ int Editor::paletteSaveDialogWidth()const{auto& owner=const_cast<Editor&>(*this)
 
 int Editor::modalPreferredWidth() const {
     if(pending_==Pending::Saving)return SaveFeedbackText(const_cast<Editor&>(*this),font_,false).width;
-    if(pending_==Pending::New||pending_==Pending::Open||pending_==Pending::Close||pending_==Pending::CloseDocument){auto& owner=const_cast<Editor&>(*this);int width=12+2*uiGap;for(auto key:{U"common.cancel",U"app.discard",U"common.save"})width+=std::max(66,font_.measure(preferenceMessage(owner,key))+16);return std::max({300,width,font_.measure(preferenceMessage(owner,U"workspace.unsaved.title"))+36});}
+    if(pending_==Pending::New||pending_==Pending::Open||pending_==Pending::Close||pending_==Pending::CloseDocument){auto& owner=const_cast<Editor&>(*this);int width=12+2*uiGap;for(auto key:{U"common.cancel",U"app.discard",U"common.save"})width+=std::max(66,font_.measure(preferenceMessage(owner,key))+16);return std::max({220,width,std::min(260,font_.measure(preferenceMessage(owner,U"workspace.unsaved.detail"))+12),font_.measure(preferenceMessage(owner,U"workspace.unsaved.title"))+36});}
 
     if(pending_==Pending::BrushFolderName)return std::max(300,font_.measure(preferenceMessage(const_cast<Editor&>(*this),fillFolderRename_?U"brush.renameFolder":U"brush.createFolder"))+36);
 
-    if(pending_==Pending::LayerOpacity){int width=280;for(auto key:{"layers.name","layers.blendMode","layers.opacity","layers.displayColor","layers.description"})width=std::max(width,font_.measure(preferenceMessage(const_cast<Editor&>(*this),unicodeText(key)))+16);width=std::max(width,font_.measure(layerNoColor_->caption)+120);return width;}
+    if(pending_==Pending::LayerOpacity){int width=180;for(auto key:{"layers.name","layers.blendMode","layers.opacity","layers.displayColor"})width=std::max(width,font_.measure(preferenceMessage(const_cast<Editor&>(*this),unicodeText(key)))+16);width=std::max(width,font_.measure(layerNoColor_->caption)+40);return width;}
     if(pending_==Pending::SpriteSheet){auto& owner=const_cast<Editor&>(*this);int width=340,segment=0;for(auto key:{"spriteSheet.layout.horizontal","spriteSheet.layout.vertical","spriteSheet.layout.rows","spriteSheet.layout.columns"})segment=std::max(segment,font_.measure(exportText(owner,key))+16);width=std::max(width,segment*4+12);width=std::max(width,2*(std::max(font_.measure(exportText(owner,"spriteSheet.mergeDuplicates")),font_.measure(exportText(owner,"spriteSheet.ignoreEmpty")))+30)+14);width=std::max(width,std::max(font_.measure(exportText(owner,"spriteSheet.layers.selected")),font_.measure(exportText(owner,"spriteSheet.frames.selected")))+std::max(font_.measure(exportText(owner,"spriteSheet.layers.split")),font_.measure(exportText(owner,"spriteSheet.frames.splitLoops")))+70);width=std::max(width,font_.measure(exportText(owner,"spriteSheet.output.openAfterExport"))+42);width=std::max(width,font_.measure(exportText(owner,"spriteSheet.preview"))+std::max(font_.measure(exportText(owner,"spriteSheet.action.export")),font_.measure(exportText(owner,"spriteSheet.action.create")))+font_.measure(exportText(owner,"common.cancel"))+88);return width;}
     if(pending_==Pending::SheetImport)return sheetImportSide(const_cast<Editor&>(*this),font_)+300;
     if(pending_==Pending::PaletteName)return std::max(320,font_.measure(extractionText(const_cast<Editor&>(*this),"palette.name"))+36);
     if(pending_==Pending::PaletteExtract)return extractionWidth(const_cast<Editor&>(*this),font_);
     if(pending_==Pending::PaletteLibrary){auto& owner=const_cast<Editor&>(*this);int width=16;for(auto key:{"palette.openUserFolder","palette.import","palette.refresh"})width+=std::max(65,font_.measure(extractionText(owner,key))+32)+2;return std::max(320,width);}
-    if(pending_==Pending::ImageResize)return std::max(380,resizeMinimumWidth(*this,font_));
-    if(pending_==Pending::ReplaceColor)return 430;
+    if(pending_==Pending::ImageResize)return resizeMinimumWidth(*this,font_);
+    if(pending_==Pending::ReplaceColor)return 288;
     if(pending_==Pending::PaletteSave)return paletteSaveDialogWidth();
 
-    if(pending_==Pending::StaticExport||pending_==Pending::GifExport){auto& owner=const_cast<Editor&>(*this);int width=std::max(360,font_.measure(exportText(owner,"common.cancel"))+font_.measure(exportText(owner,"app.menu.file.export"))+font_.measure(exportText(owner,"app.export.exportAndOpenFolder"))+64);for(const auto key:{"app.export.pngRgba","app.export.pngAuto","app.export.gif","app.export.svg","app.export.jpegWhite","app.export.webp","app.export.psd","app.export.aseprite","saveAs.format.moonsprite","app.export.ase"})width=std::max(width,2*(font_.measure(exportText(owner,key))+24)+14);return width;}
+    if(pending_==Pending::StaticExport||pending_==Pending::GifExport){
+      auto& owner=const_cast<Editor&>(*this);auto text=[&](const char* key){return exportText(owner,key);};
+      const bool animated=pending_==Pending::GifExport;
+      const char* format=exportProjectFormat_?(exportProjectFormat_==10?"saveAs.format.moonsprite":exportProjectFormat_==7?"app.export.psd":exportProjectFormat_==8?"app.export.ase":"app.export.aseprite"):
+        (animated?frameJpeg_:staticJpeg_)?"app.export.jpegWhite":animated&&!framePngMode_?(gifWebp_?"app.export.webp":"app.export.gif"):
+        (animated?frameSvg_:staticSvg_)?"app.export.svg":(animated?frameIco_:staticIco_)?nullptr:(animated?frameBmp_:staticBmp_)?nullptr:
+        (animated?framePngAutomatic_:exportOptions_.automatic)?"app.export.pngAuto":"app.export.pngRgba";
+      const int formatWidth=format?font_.measure(text(format))+24:86;
+      const int footer=std::max(48,font_.measure(text("common.cancel"))+12)+std::max(48,font_.measure(text("app.menu.file.export"))+12)+font_.measure(text("app.export.exportAndOpenFolder"))+12+16;
+      return std::max({220,footer,formatWidth+86});
+    }
+
+
 
     if(pending_==Pending::ColorAdjustment&&adjustmentSpec_.kind==ColorAdjustmentKind::GradientMap)return 320;
 
@@ -2334,7 +2373,7 @@ std::vector<std::u32string> Editor::modalErrorLines(int width) const {
 
     std::vector<std::u32string> lines;std::u32string line;int advance=0;
 
-    auto content=openError_;if(pending_==Pending::New||pending_==Pending::Open||pending_==Pending::Close||pending_==Pending::CloseDocument){auto& owner=const_cast<Editor&>(*this);content=confirmationName(preferenceMessage(owner,U"workspace.unsaved.message"),currentDocument().name())+U"\n\n"+preferenceMessage(owner,U"workspace.unsaved.detail");}
+    auto content=openError_;if(pending_==Pending::New||pending_==Pending::Open||pending_==Pending::Close||pending_==Pending::CloseDocument){auto& owner=const_cast<Editor&>(*this);content=confirmationName(preferenceMessage(owner,U"workspace.unsaved.message"),currentDocument().name())+U"\n"+preferenceMessage(owner,U"workspace.unsaved.detail");}
     for(char32_t c:content) {
 
       if(c==U'\r')continue;
@@ -2357,9 +2396,10 @@ std::vector<std::u32string> Editor::modalErrorLines(int width) const {
 
 int Editor::modalErrorVisibleLines(gfx::Rect modal) const {return std::max(1,(modal.h-59)/12);}
 
-int Editor::compactModalPreferredHeight() const {if(pending_==Pending::PaletteLibrary)return 340;if(pending_==Pending::StaticExport||pending_==Pending::GifExport)return exportScaleY()+174;if(pending_==Pending::ColorAdjustment&&adjustmentSpec_.kind==ColorAdjustmentKind::GradientMap)return 382;if(pending_==Pending::AntiAlias)return antiAlias_.controller.automatic?175:271;if(pending_==Pending::Convolution)return 250;if(pending_==Pending::Preferences)return 260;return pending_==Pending::LayerOpacity?290:pending_==Pending::SheetImport?205:pending_==Pending::GifExport?170:pending_==Pending::SpriteSheet?205:pending_==Pending::StaticExport?142:pending_==Pending::ReplaceColor?153:pending_==Pending::BrushFolderName?75:pending_==Pending::ImageResize?164:pending_==Pending::ColorAdjustment?(adjustmentSpec_.kind==ColorAdjustmentKind::Curves?297:adjustmentSpec_.kind==ColorAdjustmentKind::ColorBalance?253:adjustmentSpec_.kind==ColorAdjustmentKind::HueSaturation?227:163):pending_==Pending::PaletteSave?152:pending_==Pending::PaletteExtract?136:pending_==Pending::LoopSection?212:pending_==Pending::OpenError?99:pending_==Pending::PaletteName || pending_==Pending::ColorRole || pending_==Pending::LayerOpacity || pending_==Pending::FrameDuration || pending_==Pending::OnionValue?75:67;}
+int Editor::compactModalPreferredHeight() const {if(pending_==Pending::PaletteLibrary)return 340;if(pending_==Pending::StaticExport||pending_==Pending::GifExport)return exportScaleY()+174;if(pending_==Pending::ColorAdjustment&&adjustmentSpec_.kind==ColorAdjustmentKind::GradientMap)return 382;if(pending_==Pending::AntiAlias)return antiAlias_.controller.automatic?175:271;if(pending_==Pending::Convolution)return 250;if(pending_==Pending::Preferences)return 260;return pending_==Pending::LayerOpacity?204:pending_==Pending::SheetImport?205:pending_==Pending::GifExport?170:pending_==Pending::SpriteSheet?205:pending_==Pending::StaticExport?142:pending_==Pending::ReplaceColor?131:pending_==Pending::BrushFolderName?75:pending_==Pending::ImageResize?164:pending_==Pending::ColorAdjustment?(adjustmentSpec_.kind==ColorAdjustmentKind::Curves?297:adjustmentSpec_.kind==ColorAdjustmentKind::ColorBalance?253:adjustmentSpec_.kind==ColorAdjustmentKind::HueSaturation?227:163):pending_==Pending::PaletteSave?152:pending_==Pending::PaletteExtract?136:pending_==Pending::LoopSection?212:pending_==Pending::OpenError?99:pending_==Pending::PaletteName || pending_==Pending::ColorRole || pending_==Pending::LayerOpacity || pending_==Pending::FrameDuration || pending_==Pending::OnionValue?75:67;}
 
 int Editor::modalPreferredHeight() const {
+    if(pending_==Pending::New||pending_==Pending::Open||pending_==Pending::Close||pending_==Pending::CloseDocument)return DialogLayout::bodyTop+int(modalErrorLines(modalPreferredWidth()-12).size())*12+DialogLayout::group+textControlHeight+DialogLayout::inset;
     if(pending_==Pending::BrushFolderName){const auto hint=preferenceMessage(const_cast<Editor&>(*this),fillFolderRename_?U"brush.folderRenameHint":U"brush.folderNameHint");const int lines=int(preferenceLines(font_,hint,modalPreferredWidth()-12).size())+(status_.empty()?0:int(preferenceLines(font_,status_,modalPreferredWidth()-12).size())+1);return DialogLayout::fit(DialogLayout::field()+textControlHeight+4+lines*12);}
     if(pending_==Pending::SpriteSheet)return DialogLayout::fit(195);
 
@@ -2367,7 +2407,7 @@ int Editor::modalPreferredHeight() const {
     if(pending_==Pending::StaticExport||pending_==Pending::GifExport){int bottom=exportScaleY()+130+(exportPresetFeedback_.empty()?0:16);if(framePngBusy())bottom=std::max(bottom,exportScaleY()+156);return DialogLayout::fit(bottom);}
     if(pending_==Pending::ColorAdjustment&&adjustmentSpec_.kind==ColorAdjustmentKind::Curves)return DialogLayout::fit(261);
 if(pending_==Pending::ColorAdjustment && adjustmentSpec_.kind!=ColorAdjustmentKind::Curves && adjustmentSpec_.kind!=ColorAdjustmentKind::GradientMap){const bool hsl=adjustmentSpec_.kind==ColorAdjustmentKind::HueSaturation,balance=adjustmentSpec_.kind==ColorAdjustmentKind::ColorBalance;const int top=DialogLayout::bodyTop+(balance?26:0),count=(hsl||balance)?3:2;return DialogLayout::fit(top+count*DialogLayout::fieldStep+((hsl||balance)?22:0)+textControlHeight);}
-    if(pending_==Pending::LayerOpacity)return DialogLayout::fit(213+52+groupPropertyExtra(*this,font_,modalPreferredWidth()));
+    if(pending_==Pending::LayerOpacity)return DialogLayout::fit(173+groupPropertyExtra(*this,font_,modalPreferredWidth()));
     if(pending_==Pending::LoopSection)return DialogLayout::fit(LoopFormLayout::summary+loopMetrics(*this,font_,int(currentDocument().timeline().state().frames.size())).summaryRows*(UiSpacing::labelHeight+DialogLayout::gap));
     if(pending_==Pending::ReplaceColor)return DialogLayout::fit(replaceRememberY+textControlHeight);
     if(pending_==Pending::PaletteSave){auto& owner=const_cast<Editor&>(*this);const int available=display()?display()->bounds().w/uiScale-24:paletteSaveDialogWidth(),width=std::min(paletteSaveDialogWidth(),std::max(240,available));int x=0,y=145,rowHeight=20;std::vector<std::pair<std::u32string,int>> actions{{extractionText(owner,"palette.savePng"),16},{extractionText(owner,"palette.saveAsNew"),32}};for(const auto& p:storedPalettes_)if(p.id==activeStoredPalette_&&!p.builtIn)actions.push_back({extractionFormat(extractionText(owner,"palette.saveToCurrent"),unicodeText(p.name)),32});actions.push_back({extractionText(owner,"common.close"),16});for(const auto& action:actions){const int w=std::min(width-12,font_.measure(action.first)+action.second);if(x&&x+w>width-12){x=0;y+=rowHeight+4;rowHeight=20;}rowHeight=std::max(rowHeight,action.second==32?int(preferenceLines(font_,action.first,w-28).size())*11+8:20);x+=w+2;}return y+rowHeight+6;}
@@ -2379,10 +2419,11 @@ if(pending_==Pending::ColorAdjustment && adjustmentSpec_.kind!=ColorAdjustmentKi
 
 gfx::Size Editor::modalMinimumSize() const {
     const bool confirmation=pending_==Pending::New||pending_==Pending::Open||pending_==Pending::Close||pending_==Pending::CloseDocument;
-    int width=confirmation?modalPreferredWidth():std::min(240,modalPreferredWidth()),height=confirmation?99:modalPreferredHeight();
-    if(pending_==Pending::LayerOpacity||pending_==Pending::Saving)width=modalPreferredWidth();
+    int width=confirmation?modalPreferredWidth():std::min(240,modalPreferredWidth()),height=modalPreferredHeight();
+    if(pending_==Pending::Saving)width=modalPreferredWidth();
+    if(pending_==Pending::LayerOpacity)width=std::max(140,modalPreferredWidth()-20);
     if(pending_==Pending::SpriteSheet)width=modalPreferredWidth();
-    if(pending_==Pending::ReplaceColor)width=390;
+    if(pending_==Pending::ReplaceColor)width=std::max(232,2*font_.measure(U"记住上次选择的颜色")+68);
     if(pending_==Pending::ImageResize)width=resizeMinimumWidth(*this,font_);
     if(pending_==Pending::StaticExport||pending_==Pending::GifExport)width=modalPreferredWidth();
     else if(pending_==Pending::Preferences){width=310;height=190;}
@@ -2405,7 +2446,7 @@ gfx::Rect Editor::modalBounds(gfx::Rect rc) const {
     const int width=std::min(std::max(modalPreferredWidth(),modalMinimumSize().w),std::max(240,rc.w-2*uiGap));
 
     const bool confirmation=pending_==Pending::New||pending_==Pending::Open||pending_==Pending::Close||pending_==Pending::CloseDocument;
-    const int preferredHeight=(pending_==Pending::OpenError||confirmation)?
+    const int preferredHeight=(pending_==Pending::OpenError)?
 
       std::max(h,std::min(59+int(modalErrorLines(width-20).size())*12,std::max(h,rc.h*3/4))):pending_==Pending::Preferences?280:h;
 
@@ -2499,7 +2540,11 @@ void Editor::flushSizeGeometry() {
 
       if(modal==oldModal)return;
 
-      modalGeometry_[pending_]=modal;++sizeLayoutUpdates_;layoutModal();raiseDockWidgets();
+      modalGeometry_[pending_]=modal;++sizeLayoutUpdates_;
+      // Rebuild absolute content origins and clip callbacks together with the frame.
+      // Moving only widgets leaves preference painting and viewport hits behind.
+      layoutModal();
+      raiseDockWidgets();
 
       invalidateRect(toDisplay(oldModal));invalidateRect(toDisplay(modal));return;
 
@@ -2595,7 +2640,7 @@ void Editor::layoutModal() {const auto rc=uiLogical(clientBounds());
 
     const auto scrollContent=confirmation?confirmationName(preferenceMessage(*this,U"workspace.unsaved.message"),currentDocument().name())+preferenceMessage(*this,U"workspace.unsaved.detail"):openError_;if(modalErrorContent_!=scrollContent){modalErrorContent_=scrollContent;modalErrorScroll_=errorScrollPixels_=0;}
 
-    const int errorPage=modalErrorVisibleLines(modal)*12*uiScale,errorTotal=int(modalErrorLines(modal.w-20).size())*12*uiScale;
+    const int errorPage=modalErrorVisibleLines(modal)*12*uiScale,errorTotal=int(modalErrorLines(modal.w-(confirmation?12:20)).size())*12*uiScale;
 
     errorScrollPixels_=std::clamp(errorScrollPixels_,0,std::max(0,errorTotal-errorPage));modalErrorScroll_=errorScrollPixels_/(12*uiScale);
 
@@ -2626,20 +2671,28 @@ void Editor::layoutModal() {const auto rc=uiLogical(clientBounds());
 
     if(layerOpacityRange_)layerOpacityRange_->setBounds(toDisplay(gfx::Rect(modal.x+6,modal.y+DialogLayout::field(),modal.w-12,textControlHeight)));
 
-    if(layerDescription_){const int extra=groupPropertyExtra(*this,font_,modal.w);bool visible=pending_==Pending::LayerOpacity;layerDescription_->setVisible(visible);layerDisplayColor_->setVisible(visible);layerNoColor_->setVisible(visible);const int noColorWidth=std::max(48,font_.measure(layerNoColor_->caption)+16);layerDisplayColor_->setBounds(toDisplay({modal.x+6,modal.y+153+extra,modal.w-14-noColorWidth,textControlHeight}));layerNoColor_->setBounds(toDisplay({modal.x2()-6-noColorWidth,modal.y+153+extra,noColorWidth,textControlHeight}));layerDescription_->setBounds(toDisplay({modal.x+6,modal.y+213+extra,modal.w-12,52}));}
+    if(layerDescription_){const int extra=groupPropertyExtra(*this,font_,modal.w);const bool visible=pending_==Pending::LayerOpacity;layerDescription_->setVisible(false);layerDisplayColor_->setVisible(visible);layerNoColor_->setVisible(visible);const int side=textControlHeight;layerNoColor_->setBounds(toDisplay({modal.x+6,modal.y+153+extra,side,side}));layerNoColor_->caption.clear();layerNoColor_->colorRole=true;layerNoColor_->setProperty(std::make_shared<ui::Property>("moonsprite.color-swatch-only"));layerNoColor_->swatch=0;layerNoColor_->paletteDisplayName.clear();layerDisplayColor_->setBounds(toDisplay({modal.x+6,modal.y+153+extra,modal.w-12,side}));layerNoColor_->setVisible(false);layerDisplayColor_->caption.clear();layerDisplayColor_->removeProperty("moonsprite.color-role-caption");layerDisplayColor_->removeProperty("moonsprite.color-swatch-only");layerDisplayColor_->paletteDisplayName.clear();layerDisplayColor_->iconSkin=&toolIcons_;layerDisplayColor_->icon="properties";}
 
     if(auto scope=std::dynamic_pointer_cast<LayerPropertyTitleState>(getProperty("moonsprite.layer-property-title"));scope&&scope->cumulative){scope->cumulative->setVisible(pending_==Pending::LayerOpacity&&scope->allGroups);if(scope->cumulative->isVisible())scope->cumulative->setBounds(toDisplay({modal.x+6,modal.y+141,modal.w-12,textControlHeight}));}
     layoutLayerPresetColors(modal);
-    if(layerBlendMode_){layerBlendMode_->setVisible(pending_==Pending::LayerOpacity);layerBlendMode_->setBounds(toDisplay(gfx::Rect(modal.x+6,modal.y+115,modal.w-12,textControlHeight)));}
+    if(layerBlendMode_){layerBlendMode_->setVisible(pending_==Pending::LayerOpacity);layerBlendMode_->setProperty(std::make_shared<ui::Property>("moonsprite.dialog-control-background"));layerBlendMode_->setTransparent(false);layerBlendMode_->setBounds(toDisplay(gfx::Rect(modal.x+6,modal.y+115,modal.w-12,textControlHeight)));}
 
-    if(pending_==Pending::LayerOpacity)layerOpacityRange_->setBounds(toDisplay(gfx::Rect(modal.x+6,modal.y+77,modal.w-12,textControlHeight)));
+    if(pending_==Pending::LayerOpacity){
+      layerOpacityRange_->setProperty(std::make_shared<ui::Property>("moonsprite.dialog-control-background"));
+      layerOpacityRange_->setTransparent(false);
+      layerOpacityRange_->setBounds(toDisplay(gfx::Rect(modal.x+6,modal.y+77,modal.w-12,textControlHeight)));
+    }
 
     if(loopDirection_){const bool show=pending_==Pending::LoopSection;const int half=(modal.w-18)/2,labelWidth=show?loopMetrics(*this,font_,int(currentDocument().timeline().state().frames.size())).label:44;loopInputs_[0]->setBounds(toDisplay({modal.x+6+labelWidth,modal.y+DialogLayout::bodyTop,modal.w-12-labelWidth,textControlHeight}));for(int i=1;i<4;++i){auto number=static_cast<LoopNumberEntry*>(loopInputs_[i]);auto scrub=number->scrubLabel();scrub->setVisible(show&&(i!=3||loopFinite_));if(i<3){const int x=modal.x+6+(i-1)*(half+6);scrub->setBounds(toDisplay({x,modal.y+LoopFormLayout::rangeLabel,half,10}));number->setBounds(toDisplay({x,modal.y+LoopFormLayout::rangeField,half,textControlHeight}));}else{number->setBounds(toDisplay({modal.x+half+12,modal.y+LoopFormLayout::repeat,half,textControlHeight}));scrub->setBounds(toDisplay({modal.x+6,modal.y+LoopFormLayout::repeat,0,0}));}}loopDirection_->setBounds(toDisplay({modal.x+6+labelWidth,modal.y+LoopFormLayout::direction,modal.w-12-labelWidth,textControlHeight}));loopRepeat_->setBounds(toDisplay({modal.x+6,modal.y+LoopFormLayout::repeat,half,textControlHeight}));if(show){const int doneWidth=std::max(57,font_.measure(discard_->caption)+16),cancelWidth=std::max(55,font_.measure(keep_->caption)+16);discard_->setBounds(toDisplay({modal.x2()-6-doneWidth,actionY,doneWidth,textControlHeight}));keep_->setBounds(toDisplay({modal.x2()-6-doneWidth-2-cancelWidth,actionY,cancelWidth,textControlHeight}));}}
 
 
-    if(paletteInput_) paletteInput_->setBounds(toDisplay(gfx::Rect(modal.x+6,modal.y+DialogLayout::field(),modal.w-12,textControlHeight)));
+    if(paletteInput_){
+      paletteInput_->setTransparent(pending_!=Pending::LayerOpacity);
+      if(pending_==Pending::LayerOpacity)paletteInput_->setProperty(std::make_shared<ui::Property>("moonsprite.dialog-control-background"));
+      paletteInput_->setBounds(toDisplay(gfx::Rect(modal.x+6,modal.y+DialogLayout::field(),modal.w-12,textControlHeight)));
+    }
 
-    if(replaceScopeButton_){const bool show=pending_==Pending::ReplaceColor;if(show)updateReplaceUi();auto state=replaceForm(*this);const int inset=DialogLayout::inset,gap=DialogLayout::gap,arrow=UiSpacing::iconSize,half=(modal.w-2*inset-arrow-2*DialogLayout::group)/2;for(int i=0;i<2;++i){const int x=modal.x+inset+i*(half+arrow+2*DialogLayout::group);replaceInputs_[i]->setVisible(false);state->colors[i]->setVisible(show);state->colors[i]->setBounds(toDisplay({x,modal.y+replaceColorFields,half-UiSpacing::iconSize-gap,textControlHeight}));replaceSample_[i]->setVisible(show);replaceSample_[i]->setBounds(toDisplay({x+half-UiSpacing::iconSize,modal.y+replaceColorFields+(textControlHeight-UiSpacing::iconSize)/2,UiSpacing::iconSize,UiSpacing::iconSize}));}state->direction->setVisible(show);state->direction->setBounds(toDisplay({modal.x+inset+half+DialogLayout::group,modal.y+replaceColorFields+(textControlHeight-arrow)/2,arrow,arrow}));replaceScopeButton_->setVisible(show);replaceScopeButton_->setBounds(toDisplay({modal.x+inset+22,modal.y+replaceRangeField,modal.w-2*inset-22,textControlHeight}));replacePreviewButton_->setVisible(show);replaceRememberButton_->setVisible(show);replacePreviewButton_->setBounds(toDisplay({modal.x+inset,modal.y+replacePreviewY,modal.w-2*inset,textControlHeight}));replaceRememberButton_->setBounds(toDisplay({modal.x+inset,modal.y+replaceRememberY,modal.w-2*inset,textControlHeight}));if(show){discard_->setBounds(toDisplay({modal.x2()-inset-66,actionY,66,textControlHeight}));keep_->setBounds(toDisplay({modal.x2()-inset-134,actionY,66,textControlHeight}));}}
+    if(replaceScopeButton_){const bool show=pending_==Pending::ReplaceColor;if(show)updateReplaceUi();auto state=replaceForm(*this);const int inset=DialogLayout::inset,gap=DialogLayout::gap,arrow=UiSpacing::iconSize,half=(modal.w-2*inset-arrow-2*DialogLayout::group)/2;for(int i=0;i<2;++i){const int x=modal.x+inset+i*(half+arrow+2*DialogLayout::group);replaceInputs_[i]->setVisible(false);state->colors[i]->setVisible(show);state->colors[i]->setBounds(toDisplay({x,modal.y+replaceColorFields,half-textControlHeight-gap,textControlHeight}));replaceSample_[i]->setVisible(show);replaceSample_[i]->setBounds(toDisplay({x+half-textControlHeight,modal.y+replaceColorFields,textControlHeight,textControlHeight}));}state->direction->setVisible(show);state->direction->setBounds(toDisplay({modal.x+inset+half+DialogLayout::group,modal.y+replaceColorFields+(textControlHeight-arrow)/2,arrow,arrow}));replaceScopeButton_->setVisible(show);replaceScopeButton_->setBounds(toDisplay({modal.x+inset+22,modal.y+replaceRangeField,modal.w-2*inset-22,textControlHeight}));replacePreviewButton_->setVisible(show);replaceRememberButton_->setVisible(show);const int toggleGap=DialogLayout::gap,toggleWidth=(modal.w-2*inset-toggleGap)/2;replacePreviewButton_->setBounds(toDisplay({modal.x+inset,modal.y+replacePreviewY,toggleWidth,textControlHeight}));replaceRememberButton_->setBounds(toDisplay({modal.x+inset+toggleWidth+toggleGap,modal.y+replaceRememberY,toggleWidth,textControlHeight}));if(show){const int cancelWidth=font_.measure(keep_->caption)+12,replaceWidth=font_.measure(discard_->caption)+(discard_->icon.empty()?12:29);discard_->setBounds(toDisplay({modal.x2()-inset-replaceWidth,actionY,replaceWidth,textControlHeight}));keep_->setBounds(toDisplay({modal.x2()-inset-replaceWidth-gap-cancelWidth,actionY,cancelWidth,textControlHeight}));}}
 
 
     layoutSheetImport(modal);
@@ -2736,7 +2789,7 @@ bool restoreTopMenuEntries(ui::Menu* menu){
  if(state->more->parent())state->more->parent()->removeChild(state->more);delete state->more;state->more=nullptr;}menu->removeProperty("moonsprite.top-menu-overflow");return true;
 }
 void Editor::layoutTopMenu(gfx::Rect bar) {
-    if(workspaceMenuButton_){const int size=UiSpacing::iconSize*uiScale;const gfx::Rect target{bar.x2()-size,bar.y+(bar.h-size)/2,size,size};if(workspaceMenuButton_->bounds()!=target)workspaceMenuButton_->setBounds(target);workspaceMenuButton_->setVisible(!advancedActive());workspaceMenuButton_->setEnabled(pending_==Pending::None&&!currentDocument().active()&&!workspacePresetDialogOpen_);bar.w-=(UiSpacing::iconSize+UiSpacing::related)*uiScale;}
+    if(workspaceMenuButton_){workspaceMenuButton_->columnHeaderAction=true;const int size=UiSpacing::iconSize*uiScale;const gfx::Rect target{bar.x2()-size,bar.y+((bar.h/uiScale-UiSpacing::iconSize)/2)*uiScale,size,size};if(workspaceMenuButton_->bounds()!=target)workspaceMenuButton_->setBounds(target);workspaceMenuButton_->setVisible(!advancedActive());workspaceMenuButton_->setEnabled(pending_==Pending::None&&!currentDocument().active()&&!workspacePresetDialogOpen_);bar.w-=(UiSpacing::iconSize+UiSpacing::related)*uiScale;}
 
     if(!menuBar_)return;auto menu=menuBar_->getMenu();
 
@@ -2900,13 +2953,11 @@ void Editor::paintPanelBackdrops(ui::Graphics& g,bool includeFloating) {
     }
 
     }
-    if(columnShown(8)&&documentOpen_&&(includeFloating||!columnFloating(8))){
-      Phase phase(4);const auto outer=columnFrame(8),content=columnChrome(8).content;
-      if(touches(outer,content)){g.saveClip();clipColumn(g,8,true);if(columnFloating(8))FloatingColumnChrome::paint(skin_,g,outer);else panel(outer,"panel_outer","panel");panel(content,"panel_content","background");g.restoreClip();}
-    }
-    if(columnShown(13)&&documentOpen_&&(includeFloating||!columnFloating(13))){
-      Phase phase(5);const auto outer=columnFrame(13),content=columnChrome(13).content;
-      if(touches(outer,content)){g.saveClip();clipColumn(g,13,true);if(columnFloating(13))FloatingColumnChrome::paint(skin_,g,outer);else panel(outer,"panel_outer","panel");panel(content,"panel_content","background");g.restoreClip();}
+    // Every inspector shares the same column chrome. Keeping a hand-written
+    // subset here omitted reference/tablet/tileset/brush-library backgrounds.
+    for(int id=8;id<panels::columnCount;++id)if(columnShown(id)&&documentOpen_&&(includeFloating||!columnFloating(id))){
+      Phase phase(id==13?5:4);const auto outer=columnFrame(id),content=columnChrome(id).content;
+      if(touches(outer,content)){g.saveClip();clipColumn(g,id,true);if(columnFloating(id))FloatingColumnChrome::paint(skin_,g,outer);else panel(outer,"panel_outer","panel");panel(content,"panel_content","background");g.restoreClip();}
     }
     if(columnShown(2) && documentOpen_ && (includeFloating || !columnFloating(2))){
 
@@ -2937,9 +2988,7 @@ void Editor::paintStatusText(ui::Graphics& g) {
 
     auto label=[&](const std::u32string& s,int x,int y,bool muted=false){font_.draw(g,s,x,y,skin_[muted?"muted":"text"]);};
 
-    auto percent=std::to_string(currentView().zoom*100);
-
-    while(percent.back()=='0') percent.pop_back();if(percent.back()=='.') percent.pop_back();
+    auto percent=std::to_string(int(std::floor(currentView().zoom*100+.5)));
 
     const std::u32string zoomText=std::u32string(percent.begin(),percent.end())+U"%  滚轮缩放 / F 适应";
 
@@ -2988,7 +3037,7 @@ void Editor::paintDialog(ui::Graphics& g) {
 
       if(pending_==Pending::Saving){paintSaving(modal,false);return;}
 
-      if(pending_==Pending::ReplaceColor){const int x=modal.x+DialogLayout::inset,half=(modal.w-2*DialogLayout::inset-UiSpacing::iconSize-2*DialogLayout::group)/2;label(U"替换颜色",x,modal.y+(FloatingColumnChrome::headerHeight-PixelFont::cell)/2);label(U"颜色",x,modal.y+replaceColorsTitle);label(U"初始颜色",x,modal.y+replaceColorLabels);label(U"替换为",x+half+UiSpacing::iconSize+2*DialogLayout::group,modal.y+replaceColorLabels);label(U"作用范围",x,modal.y+replaceRangeTitle);label(U"目标",x,modal.y+replaceRangeField+(textControlHeight-UiSpacing::labelHeight)/2);label(replaceForm(*this)->targetStatus,x,modal.y+replaceCountY);return;}
+      if(pending_==Pending::ReplaceColor){const int x=modal.x+DialogLayout::inset,half=(modal.w-2*DialogLayout::inset-UiSpacing::iconSize-2*DialogLayout::group)/2;label(U"替换颜色",x,modal.y+(FloatingColumnChrome::headerHeight-PixelFont::cell)/2);label(U"初始颜色",x,modal.y+replaceColorLabels);label(U"替换为",x+half+UiSpacing::iconSize+2*DialogLayout::group,modal.y+replaceColorLabels);label(U"目标",x,modal.y+replaceRangeField+(textControlHeight-UiSpacing::labelHeight)/2);label(replaceForm(*this)->targetStatus,x,modal.y+replaceCountY);return;}
 
 
       if(pending_==Pending::Preferences){
@@ -3051,7 +3100,7 @@ void Editor::paintDialog(ui::Graphics& g) {
 
         label(exportText(*this,"app.export.settings"),modal.x+6,modal.y+(FloatingColumnChrome::headerHeight-PixelFont::cell)/2);
 
-        label(exportText(*this,"app.export.fileName"),modal.x+6,modal.y+DialogLayout::label());label(exportText(*this,"app.export.format"),modal.x+6,modal.y+DialogLayout::label(1));label(exportText(*this,"app.export.target"),modal.x+6+(modal.w-18)/2+6,modal.y+DialogLayout::label(1));
+        label(exportText(*this,"app.export.fileName"),modal.x+6,modal.y+DialogLayout::label());label(exportText(*this,"app.export.format"),modal.x+6,modal.y+DialogLayout::label(1));label(exportText(*this,"app.export.target"),uiLogical(exportLayerButton_->bounds()).x,modal.y+DialogLayout::label(1));
 
         if(staticExportFrameRange())label(exportText(*this,"app.export.gifRange"),modal.x+6,modal.y+DialogLayout::label(2));
 
@@ -3063,7 +3112,7 @@ void Editor::paintDialog(ui::Graphics& g) {
 
       }
 
-      if(pending_==Pending::ImageResize){label(resizeText(*this,"imageResize.title"),modal.x+DialogLayout::inset,modal.y+(FloatingColumnChrome::headerHeight-PixelFont::cell)/2);const int x=modal.x+DialogLayout::inset,half=(modal.w-2*DialogLayout::inset-DialogLayout::gap)/2;label(resizeText(*this,"imageResize.current")+U": "+unicodeText(std::to_string(currentDocument().width()))+U" × "+unicodeText(std::to_string(currentDocument().height()))+U" px",x,modal.y+DialogLayout::bodyTop);label(resizeText(*this,"imageResize.pixelSize"),x,modal.y+resizePixelTitle+2);label(resizeText(*this,"common.width"),x,modal.y+resizePixelLabel);label(resizeText(*this,"common.height"),x+half+DialogLayout::gap,modal.y+resizePixelLabel);label(resizeScaleTitle(*this),x,modal.y+resizePercentTitle);label(resizeText(*this,"common.width"),x,modal.y+resizePercentLabel);label(resizeText(*this,"common.height"),x+half+DialogLayout::gap,modal.y+resizePercentLabel);g.saveClip();g.clipRect({x,modal.y+resizeStatusY,modal.w-2*DialogLayout::inset,2*(UiSpacing::labelHeight+DialogLayout::gap)});int lineY=modal.y+resizeStatusY;for(const auto& line:preferenceLines(font_,resizeDetectionStatus_,modal.w-2*DialogLayout::inset)){label(line,x,lineY);lineY+=UiSpacing::labelHeight+DialogLayout::gap;}g.restoreClip();label(resizeText(*this,"imageResize.interpolation"),x,modal.y+resizeMethodLabel);return;}
+      if(pending_==Pending::ImageResize){label(resizeText(*this,"imageResize.title"),modal.x+DialogLayout::inset,modal.y+(FloatingColumnChrome::headerHeight-PixelFont::cell)/2);const int x=modal.x+DialogLayout::inset,half=(modal.w-2*DialogLayout::inset-DialogLayout::gap)/2;label(resizeText(*this,"imageResize.pixelSize"),x,modal.y+resizePixelTitle);label(resizeText(*this,"common.width"),x,modal.y+resizePixelLabel);label(resizeText(*this,"common.height"),x+half+DialogLayout::gap,modal.y+resizePixelLabel);label(resizeScaleTitle(*this),x,modal.y+resizePercentTitle);label(resizeText(*this,"common.width"),x,modal.y+resizePercentLabel);label(resizeText(*this,"common.height"),x+half+DialogLayout::gap,modal.y+resizePercentLabel);g.saveClip();g.clipRect({x,modal.y+resizeStatusY,modal.w-2*DialogLayout::inset,2*(UiSpacing::labelHeight+DialogLayout::gap)});int lineY=modal.y+resizeStatusY;for(const auto& line:preferenceLines(font_,resizeDetecting_?resizeText(*this,"imageResize.detectingScale"):std::u32string{},modal.w-2*DialogLayout::inset)){label(line,x,lineY);lineY+=UiSpacing::labelHeight+DialogLayout::gap;}g.restoreClip();label(resizeText(*this,"imageResize.interpolation"),x,modal.y+resizeMethodLabel);return;}
 
       if(pending_==Pending::AntiAlias){label(U"自动抗锯齿",modal.x+6,modal.y+(FloatingColumnChrome::headerHeight-PixelFont::cell)/2);if(antiAlias_.controller.automatic&&antiAlias_.controller.options.colorSource==0)label(U"不透明度",modal.x+6,modal.y+76);if(antiAlias_.controller.busy())label(U"处理中…",modal.x+6,modal.y+(antiAlias_.controller.automatic?125:221));return;}
 
@@ -3088,7 +3137,7 @@ void Editor::paintDialog(ui::Graphics& g) {
 
       if(pending_==Pending::FrameDuration){label(U"帧时长",modal.x+6,modal.y+(FloatingColumnChrome::headerHeight-PixelFont::cell)/2);label(U"1–60000 ms，修改预览，关闭保存",modal.x+6,modal.y+DialogLayout::bodyTop);return;}
 
-      if(pending_==Pending::LayerOpacity){auto title=layerPropertyTitle(*this,unicodeText(paletteInput_->text()));while(!title.empty()&&font_.measure(title)>modal.w-38)title.pop_back();label(title,modal.x+6,modal.y+(FloatingColumnChrome::headerHeight-PixelFont::cell)/2);label(preferenceMessage(*this,U"layers.name"),modal.x+6,modal.y+DialogLayout::bodyTop);label(preferenceMessage(*this,U"layers.opacity"),modal.x+6,modal.y+65);label(preferenceMessage(*this,U"layers.blendMode"),modal.x+6,modal.y+103);const int extra=groupPropertyExtra(*this,font_,modal.w);if(extra){int y=modal.y+163;for(auto& line:preferenceLines(font_,preferenceMessage(*this,U"layers.cumulativeBlendDescription"),modal.w-12)){label(line,modal.x+6,y);y+=11;}}label(preferenceMessage(*this,U"layers.displayColor"),modal.x+6,modal.y+141+extra);label(preferenceMessage(*this,U"layers.description"),modal.x+6,modal.y+201+extra);return;}
+      if(pending_==Pending::LayerOpacity){auto title=layerPropertyTitle(*this,unicodeText(paletteInput_->text()));while(!title.empty()&&font_.measure(title)>modal.w-38)title.pop_back();label(title,modal.x+6,modal.y+(FloatingColumnChrome::headerHeight-PixelFont::cell)/2);label(preferenceMessage(*this,U"layers.name"),modal.x+6,modal.y+DialogLayout::bodyTop);label(preferenceMessage(*this,U"layers.opacity"),modal.x+6,modal.y+65);label(preferenceMessage(*this,U"layers.blendMode"),modal.x+6,modal.y+103);const int extra=groupPropertyExtra(*this,font_,modal.w);if(extra){int y=modal.y+163;for(auto& line:preferenceLines(font_,preferenceMessage(*this,U"layers.cumulativeBlendDescription"),modal.w-12)){label(line,modal.x+6,y);y+=11;}}label(preferenceMessage(*this,U"layers.displayColor"),modal.x+6,modal.y+141+extra);return;}
 
       if(pending_==Pending::BrushFolderName){label(preferenceMessage(*this,fillFolderRename_?U"brush.renameFolder":U"brush.createFolder"),modal.x+6,modal.y+(FloatingColumnChrome::headerHeight-PixelFont::cell)/2);label(preferenceMessage(*this,U"brush.folderName"),modal.x+6,modal.y+DialogLayout::bodyTop);int y=modal.y+DialogLayout::field()+textControlHeight+4;for(auto& line:preferenceLines(font_,preferenceMessage(*this,fillFolderRename_?U"brush.folderRenameHint":U"brush.folderNameHint"),modal.w-12)){label(line,modal.x+6,y);y+=12;}if(!status_.empty()){y+=12;for(auto& line:preferenceLines(font_,status_,modal.w-12)){label(line,modal.x+6,y);y+=12;}}return;}
 
@@ -3108,17 +3157,18 @@ void Editor::paintDialog(ui::Graphics& g) {
 
 
 
-        const auto lines=modalErrorLines(modal.w-20);const int visible=modalErrorVisibleLines(modal);
+        const bool confirmation=pending_!=Pending::OpenError;const int textTop=confirmation?DialogLayout::bodyTop:32;
+        const auto lines=modalErrorLines(modal.w-(confirmation?12:20));const int visible=modalErrorVisibleLines(modal);
 
         const int first=errorScrollPixels_/(12*uiScale),remainder=errorScrollPixels_%(12*uiScale);
 
-        g.saveClip();g.clipRect(gfx::Rect(modal.x+6,modal.y+32,modal.w-20,visible*12));
+        g.saveClip();g.clipRect(gfx::Rect(modal.x+6,modal.y+textTop,modal.w-(confirmation?12:20),visible*12));
 
         // Graphics is already at UI scale here; preserve sub-row scrolling.
 
         g.save();g.concat(gfx::Matrix::MakeAll(1,0,0,0,1,-double(remainder)/uiScale,0,0,1));
 
-        for(int i=0;i<=visible && first+i<int(lines.size());++i)label(lines[first+i],modal.x+6,modal.y+32+i*12);
+        for(int i=0;i<=visible && first+i<int(lines.size());++i)label(lines[first+i],modal.x+6,modal.y+textTop+i*12);
 
         g.restore();g.restoreClip();
 

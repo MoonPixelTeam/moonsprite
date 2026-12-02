@@ -63,6 +63,7 @@ void NativeColorPicker::flush() {
   pending_=false;if(changed) changed(roles_[role_].color,role_==1);
 }
 void NativeColorPicker::finishInteraction() {
+  if(!zone_&&!pending_&&!hasCapture())return;
   const bool active=zone_!=0;
   flush();zone_=0;moonGesture_.reset();if(hasCapture()) releaseMouse();
   if(active && interactionCommit) interactionCommit();invalidate();

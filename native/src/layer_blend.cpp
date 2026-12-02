@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -29,9 +30,9 @@ double lum(const V& v){return .3*v[0]+.59*v[1]+.11*v[2];}
 double sat(const V& v){return *std::max_element(v.begin(),v.end())-*std::min_element(v.begin(),v.end());}
 V clip(V v){auto l=lum(v),lo=*std::min_element(v.begin(),v.end()),hi=*std::max_element(v.begin(),v.end());if(lo<0)for(auto&c:v)c=l+(c-l)*l/(l-lo);if(hi>1)for(auto&c:v)c=l+(c-l)*(1-l)/(hi-l);return v;}
 V setLum(V v,double l){const auto before=lum(v);for(auto&c:v)c=c+l-before;return clip(v);}
-V setSat(const V& v,double s){V out{};std::array<int,3> order={0,1,2};std::stable_sort(order.begin(),order.end(),[&](int a,int b){return v[a]<v[b];});int lo=order[0],mid=order[1],hi=order[2];if(v[hi]>v[lo]){out[mid]=(v[mid]-v[lo])*s/(v[hi]-v[lo]);out[hi]=s;}out[lo]=0;return out;}
+V setSat(const V& v,double s){V out{};std::array<int,3> order={0,1,2};static const bool reference=std::getenv("MOONSPRITE_BLEND_SCALAR_REFERENCE")!=nullptr;if(reference)std::stable_sort(order.begin(),order.end(),[&](int a,int b){return v[a]<v[b];});else{auto swapIf=[&](int a,int b){if(v[order[b]]<v[order[a]])std::swap(order[a],order[b]);};swapIf(0,1);swapIf(1,2);swapIf(0,1);}int lo=order[0],mid=order[1],hi=order[2];if(v[hi]>v[lo]){out[mid]=(v[mid]-v[lo])*s/(v[hi]-v[lo]);out[hi]=s;}out[lo]=0;return out;}
 V nonsep(const V&b,const V&t,M m){switch(m){case M::Hue:return setLum(setSat(t,sat(b)),lum(b));case M::Saturation:return setLum(setSat(b,sat(t)),lum(b));case M::Color:return setLum(t,lum(b));default:return setLum(b,lum(t));}}
-std::uint32_t blend(std::uint32_t bottom,std::uint32_t top,double opacity,M mode,const double* table){unsigned ba=bottom>>24,ta=top>>24;double a=ta/255.*opacity,b=ba/255.,total=a+b*(1-a);if(total<=0)return 0;V bv={double(bottom&255),double((bottom>>8)&255),double((bottom>>16)&255)},tv={double(top&255),double((top>>8)&255),double((top>>16)&255)},mixed=tv;if(mode!=M::Normal&&ba){if(nonseparable(mode)){V bn=bv,tn=tv;for(int i=0;i<3;++i){bn[i]/=255;tn[i]/=255;}mixed=nonsep(bn,tn,mode);for(auto&c:mixed)c*=255;}else for(int i=0;i<3;++i)mixed[i]=table[unsigned(bv[i])*256+unsigned(tv[i])];}std::uint32_t result=byte(total*255)<<24;for(int i=0;i<3;++i)result|=byte((mixed[i]*a+bv[i]*b*(1-a))/total)<<(i*8);return result;}
+std::uint32_t blend(std::uint32_t bottom,std::uint32_t top,double opacity,M mode,const double* table){unsigned ba=bottom>>24,ta=top>>24;static const bool reference=std::getenv("MOONSPRITE_BLEND_SCALAR_REFERENCE")!=nullptr;if(!reference){if(!ta||opacity==0)return ba?bottom:0;if(mode==M::Normal&&ta==255&&opacity==1)return top;}double a=ta/255.*opacity,b=ba/255.,total=a+b*(1-a);if(total<=0)return 0;V bv={double(bottom&255),double((bottom>>8)&255),double((bottom>>16)&255)},tv={double(top&255),double((top>>8)&255),double((top>>16)&255)},mixed=tv;if(mode!=M::Normal&&ba){if(nonseparable(mode)){V bn=bv,tn=tv;for(int i=0;i<3;++i){bn[i]/=255;tn[i]/=255;}mixed=nonsep(bn,tn,mode);for(auto&c:mixed)c*=255;}else for(int i=0;i<3;++i)mixed[i]=table[unsigned(bv[i])*256+unsigned(tv[i])];}std::uint32_t result=byte(total*255)<<24;for(int i=0;i<3;++i)result|=byte((mixed[i]*a+bv[i]*b*(1-a))/total)<<(i*8);return result;}
 }
 std::optional<LayerBlendMode> parseLayerBlendMode(std::string_view name){auto it=std::find(names.begin(),names.end(),name);if(it==names.end())return {};return static_cast<M>(it-names.begin());}
 std::string_view layerBlendModeName(M m){return names[index(m)];}
