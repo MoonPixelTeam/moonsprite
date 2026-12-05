@@ -13,9 +13,6 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: native
     steps:
       - uses: actions/checkout@v4
         with:

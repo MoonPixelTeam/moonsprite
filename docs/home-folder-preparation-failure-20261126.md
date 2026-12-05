@@ -1,0 +1,9 @@
+# 文件夹读取准备失败
+
+依据 `legacy/src/renderer/src/components/HomeWorkspace.tsx::loadSection`：同步平台调用与await读取统一处于try/catch/finally，失败显示详细错误且结束loading。原生图库loadGallery已有try/catch，但loadHomeFolder先准备路径/复制pins，再将folderLoading置true并request；同步路径转换或请求捕获准备异常直接逃到按钮/栏目回调，没有失败结果供homeFolderTick接收。
+
+现保持既有一个ScanQueue和generation算法，在准备与request外增加异常接纳。仅当request成功取得任务后才发布generation/Loading；失败取消旧代次、保持Loading=false，并把错误放入原有folderError。真实磁盘读取仍由已有worker捕获，不新增重试线程、sleep、第二加载器或用户路径替代规则。原有失败区域和home.retry入口可继续通过原路径重试。
+
+当前已有正式home-section诊断新增同步非法UTF8目录触发路径准备失败，断言不Loading且有error；恢复自有目录后显式读取可成功。用户仍要求停止桌面，因此本轮仅编译该诊断，未运行窗口，不宣称运行/鼠标/布局验收。
+
+来源覆盖1233文件及来源快照通过；唯一正式Release构建退出0；SHA-256：`0e385908eebfd433a01a6675f99e5a4b84d0ef65f9f6624d7f8fc9d68680587b`；日志 `build/home-folder-preparation-build.log`。本轮没有为这个同步错误修正重复运行目录扫描/栏目模型的既有绿色检查。未启动桌面或访问用户目录；整体迁移保持INCOMPLETE。
