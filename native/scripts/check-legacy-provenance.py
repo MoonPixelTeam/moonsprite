@@ -26,7 +26,14 @@ for entry in data['files']:
     if entry['classification'].startswith('legacy-') and not entry['sources']: errors.append(f"Missing legacy source: {entry['file']}")
 for path, digest in data['sourceSnapshots'].items():
     source = root / path
-    if not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+    content = source.read_bytes() if source.is_file() else None
+    # Repository text is stored with LF but existing Windows workspaces may
+    # still contain CRLF. Dependency and legacy evidence retain byte checks.
+    if content is not None and path.startswith('native/') and not path.startswith('native/.cache/'):
+        matches = hashlib.sha256(content).hexdigest() == digest or hashlib.sha256(content.replace(b'\r\n', b'\n')).hexdigest() == digest
+    else:
+        matches = content is not None and hashlib.sha256(content).hexdigest() == digest
+    if not matches:
         errors.append(f'Legacy evidence changed; re-audit required: {path}')
 if errors: raise SystemExit('\n'.join(errors))
 partial = [e['file'] for e in data['files'] if e['classification'] == 'legacy-partial']
