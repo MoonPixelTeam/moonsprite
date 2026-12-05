@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { resolve, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -8,7 +8,7 @@ const lines = text => text.trim() ? text.trim().split(/\r?\n/) : []
 export const projectGit = (args, root = projectRoot, options = {}) => execFileSync('git', ['-c', 'core.quotepath=false', ...args], { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, ...options }).trim()
 export const gitRoot = (root = projectRoot) => projectGit(['rev-parse', '--show-toplevel'], root)
 export const projectPrefix = (root = projectRoot) => {
-  const prefix = relative(gitRoot(root), resolve(root)).replaceAll('\\', '/')
+  const prefix = relative(realpathSync.native(gitRoot(root)), realpathSync.native(root)).replaceAll('\\', '/')
   return prefix ? `${prefix}/` : ''
 }
 
