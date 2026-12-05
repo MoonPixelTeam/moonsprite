@@ -1,6 +1,7 @@
 #include "editor.h"
 #include "selection_pattern_brush.h"
 #include "atomic_file.h"
+#include "preview_panel.h"
 #include <winrt/Windows.Data.Json.h>
 
 namespace moon::editor {
@@ -40,11 +41,13 @@ void Editor::flushColorRoles(){
  }catch(...){status_=U"共享颜色偏好保存失败";}
 }
 void Editor::setSharedColor(Pixel color,bool secondary){
+ const auto revision=currentDocument().revision();
  (secondary?sharedSecondary_:sharedPrimary_)=color;colorRolesReady_=true;
- if(documentOpen_)currentDocument().setPaletteRole(color,secondary,paletteLocked_);
+ if(documentOpen_){currentDocument().setPaletteRole(color,secondary,paletteLocked_);if(!secondary)ink_=lastPaletteInk_=currentDocument().palette().primary;}
  for(auto& slot:projects_)if(slot->value&&slot->value!=activeDocument_)slot->value->setPaletteRole(color,secondary,paletteLocked_);
  remapSelectionPatternBrush(currentTools().pencilImageBrush,currentDocument().palette().primary,currentDocument().palette().secondary);for(auto& slot:projects_)if(slot->value&&slot->value!=activeDocument_&&(slot->tools.temporaryBrushCapture||slot->tools.temporaryBrushActive))remapSelectionPatternBrush(slot->tools.pencilImageBrush,slot->value->palette().primary,slot->value->palette().secondary);
  colorRolesDirty_=true;colorRolesTimer_.stop();colorRolesTimer_.start();
+ if(currentDocument().revision()!=revision){invalidateRect(canvasViewport());if(previewPanel_&&previewPanel_->isVisible())previewPanel_->invalidate();}
 }
 void Editor::rememberSelectedColor(bool secondary){
  if(!documentOpen_)return;
@@ -54,7 +57,7 @@ void Editor::rememberSelectedColor(bool secondary){
 void Editor::swapSharedColors(){
  std::swap(sharedPrimary_,sharedSecondary_);
  auto apply=[&](Document& value){value.swapPaletteRoles(sharedPrimary_,sharedSecondary_);};
- if(documentOpen_)apply(currentDocument());for(auto& slot:projects_)if(slot->value&&slot->value!=activeDocument_)apply(*slot->value);
+ if(documentOpen_){apply(currentDocument());ink_=lastPaletteInk_=currentDocument().palette().primary;}for(auto& slot:projects_)if(slot->value&&slot->value!=activeDocument_)apply(*slot->value);
  remapSelectionPatternBrush(currentTools().pencilImageBrush,currentDocument().palette().primary,currentDocument().palette().secondary);for(auto& slot:projects_)if(slot->value&&slot->value!=activeDocument_&&(slot->tools.temporaryBrushCapture||slot->tools.temporaryBrushActive))remapSelectionPatternBrush(slot->tools.pencilImageBrush,slot->value->palette().primary,slot->value->palette().secondary);
  colorRolesDirty_=true;colorRolesTimer_.stop();colorRolesTimer_.start();
 }

@@ -28,11 +28,11 @@ public:
  std::function<void()> focusCard;std::function<void(int)> scroll;
  BackgroundPresetCard(const PixelFont& font,const Skin& skin,std::u32string title,timeline::Surface tile,std::function<void()> action)
  :PixelButton(font,skin,std::move(title),std::move(action)),tile_(std::move(tile)){}
- void frame(gfx::Rect border){border_=border;setBounds(skin_.selectionMaterialBounds(border));}
+ void frame(gfx::Rect border){const auto material=skin_.selectionMaterialBounds(border);border_=gfx::Rect(border).offset(-material.origin());setBounds(material);}
  void select(bool value){if(selected_!=value){selected_=value;invalidate();}}
- gfx::Rect frame()const{return border_;}
- bool borderHit(gfx::Point display)const{return skin_.selectionContains(skin_.selectionMaterialBounds(border_),display);}
- bool activationContains(gfx::Point point)const{return (!paletteViewport||paletteViewport().contains(point))&&(border_.contains(point)||(selected_&&borderHit(point)));}
+ gfx::Rect frame()const{return gfx::Rect(border_).offset(bounds().origin());}
+ bool borderHit(gfx::Point display)const{return skin_.selectionContains(skin_.selectionMaterialBounds(frame()),display);}
+ bool activationContains(gfx::Point point)const{return (!paletteViewport||paletteViewport().contains(point))&&(frame().contains(point)||(selected_&&borderHit(point)));}
  bool onProcessMessage(ui::Message* message)override{
   if(message->type()==ui::kFocusEnterMessage&&focusCard)focusCard();
   if(message->type()==ui::kMouseWheelMessage&&scroll){scroll(static_cast<ui::MouseMessage*>(message)->wheelDelta().y);return true;}
@@ -48,19 +48,20 @@ public:
  }
  void onPaint(ui::PaintEvent& event)override{
   auto& g=*event.graphics();PhysicalViewportClip clip(g,paletteViewport?std::optional<gfx::Rect>(paletteViewport().offset(-bounds().origin())):std::nullopt);
-  {UiPaintScale scaling(g);const auto r=uiLogical(gfx::Rect(border_).offset(-bounds().origin()));skin_.draw(g,isSelected()?"button.pressed":contentPointerInside()?"button.hover":"button.normal",r);
+  g.fillRect(skin_["background"],clientBounds());
+  {UiPaintScale scaling(g);const auto r=uiLogical(border_);skin_.draw(g,isSelected()?"button.pressed":contentPointerInside()?"button.hover":"button.normal",r);
    const int size=std::max(1,r.w-14);if(previewSize_!=size){previewSize_=size;preview_=os::instance()->makeRgbaSurface(size,size);const auto pixels=backgroundPresetPreview(tile_,size,size);uploadRgbaRegion(*preview_,pixels.data(),size,size,size);}
    skin_.draw(g,"panel_content",{r.x+6,r.y+6,size+2,size+2});const gfx::Rect image(r.x+7,r.y+7,size,size);g.fillRect(skin_["background"],image);ui::Paint paint;paint.blendMode(os::BlendMode::SrcOver);g.drawSurface(preview_.get(),{0,0,size,size},image,os::Sampling(os::Sampling::Filter::Nearest),&paint);
    auto title=caption;if(font_.measure(title)>r.w-6){while(!title.empty()&&font_.measure(title+U"…")>r.w-6)title.pop_back();title+=U"…";}font_.draw(g,title,r.x+(r.w-font_.measure(title))/2,r.y+size+10,skin_["text"]);
   }
-  if(selected_)drawBackgroundPresetSelection(g,skin_,border_,bounds().origin(),borderHover_);
+  if(selected_)drawBackgroundPresetSelection(g,skin_,frame(),bounds().origin(),borderHover_);
  }
 };
 class BackgroundPresetGrid final:public ui::Widget {
  const PixelFont& font_;const Skin& skin_;std::vector<BackgroundPresetCard*> cards_;PixelScrollBar* bar_;ui::TooltipManager tips_;int scroll_=0,total_=0,columns_=1,selected_=0,rowHeight_=0;std::vector<std::string> ids_;std::u32string state_;std::vector<std::u32string> stateLines_;
  gfx::Rect viewport()const{return {bounds().x,bounds().y,std::max(1,bounds().w-8*uiScale),bounds().h};}
  void layout(){
-  const auto view=viewport();const int width=std::max(82,view.w/uiScale-6);columns_=std::max(1,(width+6)/88);const int cell=(width-(columns_-1)*6)/columns_,height=cell+18;
+  const auto view=viewport();const int width=std::max(56,view.w/uiScale-6);columns_=std::max(1,(width+6)/62);const int cell=std::min(64,(width-(columns_-1)*6)/columns_),height=cell+18;
   rowHeight_=height;const int rows=(int(cards_.size())+columns_-1)/columns_;stateLines_=state_.empty()?std::vector<std::u32string>{}:preferenceLines(font_,state_,width-6);total_=(6+rows*height+int(stateLines_.size())*12)*uiScale;scroll_=std::clamp(scroll_,0,std::max(0,total_-view.h));
   for(int i=0;i<int(cards_.size());++i){const auto border=uiDisplayRect({3+(i%columns_)*(cell+6),3+(i/columns_)*height,cell,cell+12},view.origin()).offset(0,-scroll_);cards_[i]->frame(border);cards_[i]->setVisible(true);}
   bar_->setBounds({bounds().x2()-7*uiScale,bounds().y,7*uiScale,bounds().h});bar_->configure(total_,view.h,scroll_);bar_->setVisible(total_>view.h);

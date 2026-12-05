@@ -2,7 +2,7 @@
 #include "native_widgets.h"
 namespace moon::editor {
 class LoopNumberLabel;
-struct LoopFormLayout {static constexpr int rangeTitle=54,rangeBar=68,rangeLabel=81,rangeField=93,playTitle=123,direction=139,repeat=163,summary=191,height=250;};
+struct LoopFormLayout {static constexpr int rangeTitle=53,rangeBar=139,rangeLabel=53,rangeField=65,playTitle=91,direction=91,repeat=113,summary=145,height=187;};
 class LoopNumberEntry final:public PixelEntry {
  LoopNumberLabel* label_=nullptr;
  void onVisible(bool)override;

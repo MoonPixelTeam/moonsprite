@@ -11,11 +11,18 @@
 #include "ui/paint.h"
 #include "ui/message.h"
 #include "ui/resize_event.h"
+#include "ui/layer.h"
+#include "ui/display.h"
 #include <ctime>
 namespace moon {
 // Roles follow actual HomeWorkspace card actions: pin/remove/delete/discard/reorder.
 void bindRecentCardAction(PixelButton&,int role,const std::string& identity);
 void verifyRecentCardAction(PixelButton&,const Skin&);
+// Compact large-card geometry shared by the card painter and grid layout.
+struct RecentCardLayout {
+ static constexpr int inset=6,gap=6,gridGap=2,previewHeight=80,textHeight=22;
+ static constexpr int height=2*inset+previewHeight+gap+textHeight;
+};
 class RecentOpenButton final:public PixelButton {
  friend class RecentProjectsPane;
  recent::PreviewQueue::Value preview_;os::SurfaceRef image_;
@@ -36,7 +43,7 @@ class RecentOpenButton final:public PixelButton {
  }
 
 
-public:recent::Project project;bool concealed=false,gallery=false,folder=false,recovery=false;project::RecoveryRecord recoveryRecord;int retentionDays=7;std::string error;int density=1;std::function<void()> middle;
+public:recent::Project project;bool concealed=false,gallery=false,folder=false,recovery=false;project::RecoveryRecord recoveryRecord;int retentionDays=7;std::string error;int density=1,actionInset=0;std::function<void()> middle;
  RecentOpenButton(const PixelFont& f,const Skin& s,std::function<void()> open):PixelButton(f,s,U"",std::move(open)){}
  void setPreview(recent::PreviewQueue::Value value){if(value==preview_)return;preview_=std::move(value);image_.reset();if(preview_&&preview_->error.empty()&&!preview_->pixels.empty()){image_=os::instance()->makeRgbaSurface(preview_->previewWidth,preview_->previewHeight);if(image_){os::SurfaceLock lock(image_.get());for(int y=0;y<preview_->previewHeight;++y)for(int x=0;x<preview_->previewWidth;++x){auto p=preview_->pixels[std::size_t(y)*preview_->previewWidth+x];image_->putPixel(gfx::rgba(p&255,(p>>8)&255,(p>>16)&255,p>>24),x,y);}}}invalidate();}
  bool hasPreview()const{return bool(image_);}
@@ -51,13 +58,14 @@ public:recent::Project project;bool concealed=false,gallery=false,folder=false,r
  bool onProcessMessage(ui::Message* msg)override{if(msg->type()==ui::kMouseUpMessage){auto m=static_cast<ui::MouseMessage*>(msg);if(m->button()==ui::kButtonMiddle&&bounds().contains(m->position())&&(!paletteViewport||paletteViewport().contains(m->position()))){if(middle)middle();return true;}}return PixelButton::onProcessMessage(msg);}
  void onPaint(ui::PaintEvent& ev)override{
  PixelButton::onPaint(ev);auto& g=*ev.graphics();PhysicalViewportClip clip(g,paletteViewport?std::optional<gfx::Rect>(paletteViewport().offset(-bounds().origin())):std::nullopt);UiPaintScale scale(g);auto r=uiLogical(clientBounds());g.saveClip();g.clipRect({r.x+1,r.y+1,std::max(0,r.w-2),std::max(0,r.h-2)});
+ if(density!=2)r.w=std::max(1,r.w-actionInset);
  const auto name=cardName();const auto path=recovery?formatMessage("home.lastSaved",U"{time}",displayTime()):concealed?U"********":unicodeText(project.path);
- if(density==0){font_.draw(g,fitText(0,name,(r.w-12)*42/100),r.x+6,r.y+(r.h-10)/2,skin_["text"]);font_.draw(g,fitText(1,path,(r.w-12)*58/100-6),r.x+6+(r.w-12)*42/100,r.y+(r.h-10)/2,skin_["muted"]);g.restoreClip();return;}
- gfx::Rect box=density==2?gfx::Rect(r.x+6,r.y+6,std::max(1,r.w-12),120):gfx::Rect(r.x+6,r.y+(r.h-62)/2,84,62);
+ if(density==0){const int nameWidth=std::max(0,(r.w-12-UiSpacing::group)*42/100),pathX=r.x+6+nameWidth+UiSpacing::group,pathWidth=std::max(0,r.x2()-6-pathX),y=r.y+(r.h-10)/2;g.saveClip();g.clipRect({r.x+6,r.y,nameWidth,r.h});font_.draw(g,fitText(0,name,nameWidth),r.x+6,y,skin_["text"]);g.restoreClip();g.saveClip();g.clipRect({pathX,r.y,pathWidth,r.h});font_.draw(g,fitText(1,path,pathWidth),pathX,y,skin_["muted"]);g.restoreClip();g.restoreClip();return;}
+ gfx::Rect box=density==2?gfx::Rect(r.x+RecentCardLayout::inset,r.y+RecentCardLayout::inset,std::max(1,r.w-2*RecentCardLayout::inset),std::min(RecentCardLayout::previewHeight,std::max(1,r.w-2*RecentCardLayout::inset)*2/3)):gfx::Rect(r.x+RecentCardLayout::inset,r.y+(r.h-std::min(48,r.h-2*RecentCardLayout::inset))/2,64,std::min(48,r.h-2*RecentCardLayout::inset));
  for(int y=box.y;y<box.y2();y+=4)for(int x=box.x;x<box.x2();x+=4)g.fillRect((((x-box.x)/4+(y-box.y)/4)&1)?skin_["checkerA"]:skin_["checkerB"],{x,y,std::min(4,box.x2()-x),std::min(4,box.y2()-y)});
  if(!concealed&&image_){const double zoom=std::max(double(box.w)/image_->width(),double(box.h)/image_->height());const int w=std::max(1,int(std::lround(image_->width()*zoom))),h=std::max(1,int(std::lround(image_->height()*zoom)));g.saveClip();g.clipRect(box);ui::Paint paint;paint.blendMode(os::BlendMode::SrcOver);g.drawSurface(image_.get(),{0,0,image_->width(),image_->height()},{box.x+(box.w-w)/2,box.y+(box.h-h)/2,w,h},os::Sampling(),&paint);g.restoreClip();}else if(!concealed&&recovery&&(!preview_||preview_->error.empty()))drawProgressGlyph(*this,g,skin_,{box.x+(box.w-22)/2,box.y+(box.h-22)/2,22,22},[this]{return recovery&&!concealed&&!image_&&(!preview_||preview_->error.empty());});else if(iconSkin)iconSkin->draw(g,concealed?"eyeOff":"image",{box.x+(box.w-15)/2,box.y+(box.h-15)/2,15,15},true);
  const auto detail=cardDetail();
- const int x=density==2?r.x+6:box.x2()+6,y=density==2?box.y2()+2:r.y+(r.h-(recovery?46:34))/2,w=r.x2()-x-6;font_.draw(g,fitText(0,name,w),x,y,skin_["text"]);font_.draw(g,fitText(2,detail,w),x,y+12,skin_["muted"]);font_.draw(g,fitText(1,path,w),x,y+24,skin_["muted"]);if(recovery){const auto days=recovery::remainingDays(recovery::displayTimestamp(recoveryRecord.updatedAt),retentionDays,double(recent::now()));font_.draw(g,fitText(3,formatMessage("home.recoveryDaysRemaining",U"{days}",unicodeText(std::to_string(static_cast<long long>(std::min(days,9e15))))),w),x,y+36,skin_["muted"]);}g.restoreClip();
+ const int x=density==2?r.x+RecentCardLayout::inset:box.x2()+RecentCardLayout::gap,y=density==2?box.y2()+RecentCardLayout::gap:r.y+(r.h-(recovery?46:34))/2,w=r.x2()-x-RecentCardLayout::inset;font_.draw(g,fitText(0,name,w),x,y,skin_["text"]);font_.draw(g,fitText(2,detail,w),x,y+12,skin_["muted"]);if(density!=2)font_.draw(g,fitText(1,path,w),x,y+24,skin_["muted"]);if(recovery){const auto days=recovery::remainingDays(recovery::displayTimestamp(recoveryRecord.updatedAt),retentionDays,double(recent::now()));font_.draw(g,fitText(3,formatMessage("home.recoveryDaysRemaining",U"{days}",unicodeText(std::to_string(static_cast<long long>(std::min(days,9e15))))),w),x,y+36,skin_["muted"]);}g.restoreClip();
  }
 
 };
@@ -65,26 +73,80 @@ class RecentReorderButton final:public PixelButton {
  bool dragging_=false;
 public:std::function<void(gfx::Point)> begin,move;std::function<void(gfx::Point,bool)> end;
  RecentReorderButton(const PixelFont& f,const Skin& s):PixelButton(f,s,U"",[]{}){}
- bool onProcessMessage(ui::Message* msg)override{if(auto mouse=dynamic_cast<ui::MouseMessage*>(msg)){if(msg->type()==ui::kMouseDownMessage&&mouse->left()&&bounds().contains(mouse->position())&&(!paletteViewport||paletteViewport().contains(mouse->position()))){dragging_=true;captureMouse();if(begin)begin(mouse->position());return true;}if(msg->type()==ui::kMouseMoveMessage&&dragging_&&hasCapture()){if(move)move(mouse->position());return true;}if(msg->type()==ui::kMouseUpMessage&&dragging_){dragging_=false;if(hasCapture())releaseMouse();if(end)end(mouse->position(),false);return true;}}if(msg->type()==ui::kFocusLeaveMessage&&dragging_){dragging_=false;if(hasCapture())releaseMouse();if(end)end(bounds().center(),true);}return PixelButton::onProcessMessage(msg);}
+ bool onProcessMessage(ui::Message* msg)override{if(auto mouse=dynamic_cast<ui::MouseMessage*>(msg)){if(msg->type()==ui::kMouseDownMessage&&isEnabled()&&mouse->left()&&bounds().contains(mouse->position())&&(!paletteViewport||paletteViewport().contains(mouse->position()))){dragging_=true;captureMouse();if(begin)begin(mouse->position());return true;}if(msg->type()==ui::kMouseMoveMessage&&dragging_&&hasCapture()){if(move)move(mouse->position());return true;}if(msg->type()==ui::kMouseUpMessage&&dragging_){dragging_=false;if(hasCapture())releaseMouse();if(end)end(mouse->position(),false);return true;}}if(msg->type()==ui::kFocusLeaveMessage&&dragging_){dragging_=false;if(hasCapture())releaseMouse();if(end)end(bounds().center(),true);}return PixelButton::onProcessMessage(msg);}
 };
 class RecentProjectsPane final:public ui::Widget {
- const PixelFont& font_;const Skin& skin_;const Skin& icons_;PixelScrollBar* bar_;int scroll_=0,density_=1;bool hidden_=false,active_=false,gallery_=false,folder_=false;std::string dragging_;bool removePending_=false;std::vector<recent::Project> values_;std::map<std::string,std::string> errors_;
+ const PixelFont& font_;const Skin& skin_;const Skin& icons_;PixelScrollBar* bar_;int scroll_=0,density_=1;bool hidden_=false,active_=false,gallery_=false,folder_=false;std::string dragging_;bool removePending_=false;ui::Display* dragDisplay_=nullptr;ui::UILayerRef dragLayer_;gfx::Point dragOffset_;std::vector<recent::Project> values_;std::map<std::string,std::string> errors_;
  recent::PreviewQueue queue_;std::map<std::string,recent::PreviewQueue::Value> previews_;std::filesystem::path cacheDirectory_;ui::Timer previewTimer_{32,this};
  ui::TooltipManager tips_;
  bool recovery_=false;int retentionDays_=7;std::map<std::string,project::RecoveryRecord> recoveryRecords_;
- int rowHeight()const{return recovery_?90:density_==0?34:density_==1?78:180;}int rowStep()const{return rowHeight()+(density_==2?6:2);}int columns()const{return density_==2?4:1;}
+ int rowHeight()const{return recovery_?62:density_==0?24:density_==1?56:RecentCardLayout::height;}int rowStep()const{return rowHeight()+(density_==2?RecentCardLayout::gridGap:-1);}int columns()const{return density_==2?std::clamp(bounds().w/(128*uiScale),1,4):1;}
  void requestPreviews(bool force=false){if(!active_)return;std::vector<recent::Project> visible;for(auto i:rowIndices_)if(i<values_.size())visible.push_back(values_[i]);queue_.request(visible,cacheDirectory_,force);}
  void collect(){auto results=queue_.take();if(results.empty())return;for(auto& r:results)previews_[r.key]=std::move(r.value);layout();invalidate();}
  struct Row {RecentOpenButton* open;PixelButton *pin,*remove;RecentReorderButton* move;gfx::Rect card;};std::vector<Row> rows_;std::vector<std::size_t> rowIndices_;
- void layout(){auto r=bounds();const int cols=columns(),gap=(density_==2?6:2)*uiScale,pad=(density_==2?6:0)*uiScale,total=values_.empty()?0:2*pad+((int(values_.size())+cols-1)/cols)*rowStep()*uiScale-gap;scroll_=std::clamp(scroll_,0,std::max(0,total-r.h));const int width=std::max(1,r.w-7*uiScale),cardWidth=std::max(1,(width-2*pad-(cols-1)*gap)/cols),actions=(gallery_?32:49)*uiScale;
- const std::size_t first=std::size_t(std::max(0,(scroll_-pad)/(rowStep()*uiScale)))*cols,limit=std::min(values_.size(),first+std::size_t((std::max(0,r.h)/(rowStep()*uiScale)+3)*cols));
- rowIndices_.clear();for(auto i=first;i<limit;++i)rowIndices_.push_back(i);ensureRows(rowIndices_.size());
- std::set<std::string> keep;for(auto i:rowIndices_)keep.insert(recent::previewKey(values_[i]));for(auto i=previews_.begin();i!=previews_.end();)if(!keep.count(i->first))i=previews_.erase(i);else ++i;
- for(std::size_t slot=0;slot<rows_.size();++slot){auto& row=rows_[slot];row.remove->icon=gallery_||recovery_?"delete":"close";const bool exists=slot<rowIndices_.size();const auto i=exists?rowIndices_[slot]:values_.size();const bool show=active_&&exists;gfx::Rect b(r.x+pad+int(i%cols)*(cardWidth+gap),r.y+pad+int(i/cols)*rowStep()*uiScale-scroll_,cardWidth,rowHeight()*uiScale);row.card=b;auto put=[&](PixelButton* button,gfx::Rect box){button->paletteViewport=[this]{return bounds();};button->setBounds(box);button->setVisible(show&&r.intersects(box));button->setEnabled(isEnabled());};put(row.open,{b.x,b.y,density_==2?b.w:std::max(1,b.w-actions-2*uiScale),b.h});put(row.pin,{b.x2()-actions,b.y,15*uiScale,15*uiScale});put(row.remove,{b.x2()-(gallery_?15:32)*uiScale,b.y,15*uiScale,15*uiScale});put(row.move,{b.x2()-15*uiScale,b.y,15*uiScale,15*uiScale});row.move->setVisible(show&&!recovery_&&!gallery_&&density_!=2&&r.intersects(row.move->bounds()));
- if(exists){if(auto language=preferencesLanguage(*this))row.open->setProperty(language);const auto& actionIdentity=values_[i].path;bindRecentCardAction(*row.pin,0,actionIdentity);bindRecentCardAction(*row.remove,recovery_?3:gallery_?2:1,actionIdentity);bindRecentCardAction(*row.move,4,actionIdentity);row.open->project=values_[i];row.open->recovery=recovery_;row.open->retentionDays=retentionDays_;if(recovery_){auto it=recoveryRecords_.find(values_[i].path);row.open->recoveryRecord=it==recoveryRecords_.end()?project::RecoveryRecord{}:it->second;}row.open->gallery=gallery_;row.open->folder=folder_;row.open->density=density_;row.open->concealed=hidden_;const auto error=errors_.find(values_[i].path);row.open->error=error==errors_.end()?std::string{}:error->second;auto p=previews_.find(recent::previewKey(values_[i]));row.open->setPreview(p==previews_.end()?recent::PreviewQueue::Value{}:p->second);row.pin->active=values_[i].pinned;row.remove->setVisible(show&&(!folder_&&(recovery_||gallery_||density_!=2&&!row.open->error.empty()))&&r.intersects(row.remove->bounds()));if(recovery_||density_==2&&!gallery_)row.pin->setVisible(false);auto message=[this](const char* key){return preferenceMessage(*this,unicodeText(key));};const auto name=recovery_?unicodeText(row.open->recoveryRecord.name):unicodeText(recent::baseName(values_[i].path));auto named=[&](const char* key){auto value=message(key);const auto at=value.find(U"{name}");if(at!=std::u32string::npos)value.replace(at,6,name);return value;};tips_.addTooltipFor(row.open,recovery_?utf8Text(named("home.restoreProject")):hidden_?utf8Text(message("home.hiddenProjectDetail")):values_[i].path);tips_.addTooltipFor(row.pin,utf8Text(named(values_[i].pinned?"home.unpinProject":"home.pinProject")));tips_.addTooltipFor(row.remove,utf8Text(message(recovery_?"home.discardRecoveryHint":gallery_?"home.deleteProject":"home.removeRecentHint")));tips_.addTooltipFor(row.move,utf8Text(message("home.reorderHint")));}else row.open->setPreview({});
- }bar_->setBounds({r.x2()-7*uiScale,r.y,7*uiScale,r.h});bar_->configure(total,r.h,scroll_);bar_->wheelStep=rowStep()*uiScale;bar_->setVisible(active_&&total>r.h);requestPreviews();}
- void ensureRows(std::size_t count){while(rows_.size()<count){const auto slot=rows_.size();auto row=Row{};auto index=[this,slot]{return slot<rowIndices_.size()?rowIndices_[slot]:values_.size();};row.open=new RecentOpenButton(font_,skin_,[this,index]{auto i=index();if(i<values_.size()&&open)open(values_[i].path,false);});row.open->middle=[this,index]{auto i=index();if(!recovery_&&i<values_.size()&&open)open(values_[i].path,true);};row.open->context=[this,index]{auto i=index();if(!recovery_&&i<values_.size()&&folder)folder(values_[i].path);};row.pin=new PixelButton(font_,skin_,U"",[this,index]{auto i=index();if(i<values_.size()&&pin)pin(values_[i].path);});row.remove=new PixelButton(font_,skin_,U"",[this,index]{auto i=index();if(i<values_.size()&&remove)remove(values_[i].path);});row.move=new RecentReorderButton(font_,skin_);row.move->begin=[this,index](gfx::Point){auto i=index();if(!gallery_&&i<values_.size())dragging_=values_[i].path;};row.move->move=[this](gfx::Point p){dragMove(p);};row.move->end=[this](gfx::Point p,bool cancel){const auto path=dragging_;const bool outside=!cancel&&!bounds().contains(p);dragging_.clear();removePending_=false;if(outside){if(remove)remove(path);}else if(reordered){std::vector<std::string> order;for(const auto& v:values_)order.push_back(v.path);reordered(std::move(order));}};row.pin->icon="pin";row.remove->icon="close";row.move->icon="move";for(auto button:{static_cast<PixelButton*>(row.open),row.pin,row.remove,static_cast<PixelButton*>(row.move)}){button->iconSkin=&icons_;if(button!=row.open)button->skinStyle="icon_button";addChild(button);}rows_.push_back(row);}}
- void dragMove(gfx::Point point){removePending_=!bounds().contains(point);if(removePending_){invalidate();return;}auto source=std::find_if(values_.begin(),values_.end(),[&](const auto& v){return v.path==dragging_;});const int target=(point.y-bounds().y+scroll_)/(rowStep()*uiScale);if(source==values_.end()||target<0||target>=int(values_.size())||values_[target].pinned!=source->pinned)return;const auto targetPath=values_[target].path;if(targetPath==dragging_)return;auto item=*source;values_.erase(source);auto at=std::find_if(values_.begin(),values_.end(),[&](const auto& v){return v.path==targetPath;});if(at==values_.end())return;const int rowY=bounds().y+target*rowStep()*uiScale-scroll_;if(point.y>=rowY+rowHeight()*uiScale/2)++at;values_.insert(at,std::move(item));layout();invalidate();}
+ void layout(){
+  const auto r=bounds();const int cols=columns(),gap=(density_==2?RecentCardLayout::gridGap:-1)*uiScale,pad=0;
+  const int total=values_.empty()?0:2*pad+((int(values_.size())+cols-1)/cols)*rowStep()*uiScale-gap;
+  scroll_=std::clamp(scroll_,0,std::max(0,total-r.h));const int width=std::max(1,r.w-(total>r.h?6*uiScale:0)),cardWidth=std::max(1,(width-2*pad-(cols-1)*gap)/cols);
+  const std::size_t first=std::size_t(std::max(0,(scroll_-pad)/(rowStep()*uiScale)))*cols,limit=std::min(values_.size(),first+std::size_t((std::max(0,r.h)/(rowStep()*uiScale)+3)*cols));
+  rowIndices_.clear();for(auto i=first;i<limit;++i)rowIndices_.push_back(i);ensureRows(rowIndices_.size());
+  std::set<std::string> keep;for(auto i:rowIndices_)keep.insert(recent::previewKey(values_[i]));for(auto i=previews_.begin();i!=previews_.end();)if(!keep.count(i->first))i=previews_.erase(i);else ++i;
+  for(std::size_t slot=0;slot<rows_.size();++slot){
+   auto& row=rows_[slot];const bool exists=slot<rowIndices_.size();
+   if(!exists){row.open->setVisible(false);row.open->setPreview({});continue;}
+   const auto i=rowIndices_[slot];const gfx::Rect b(r.x+pad+int(i%cols)*(cardWidth+gap),r.y+pad+int(i/cols)*rowStep()*uiScale-scroll_,cardWidth,rowHeight()*uiScale);row.card=b;
+   row.open->paletteViewport=[this]{return bounds();};row.open->setBounds(b);row.open->setEnabled(isEnabled());row.open->setVisible(active_&&r.intersects(b));
+   if(auto language=preferencesLanguage(*this))row.open->setProperty(language);
+   const auto& item=values_[i];bindRecentCardAction(*row.pin,0,item.path);bindRecentCardAction(*row.remove,recovery_?3:2,item.path);bindRecentCardAction(*row.move,4,item.path);
+   row.open->setSelected(item.path==dragging_);row.open->project=item;row.open->recovery=recovery_;row.open->retentionDays=retentionDays_;
+   if(recovery_){auto it=recoveryRecords_.find(item.path);row.open->recoveryRecord=it==recoveryRecords_.end()?project::RecoveryRecord{}:it->second;}
+   row.open->gallery=gallery_;row.open->folder=folder_;row.open->density=density_;row.open->concealed=hidden_;
+   const auto error=errors_.find(item.path);row.open->error=error==errors_.end()?std::string{}:error->second;
+   auto preview=previews_.find(recent::previewKey(item));row.open->setPreview(preview==previews_.end()?recent::PreviewQueue::Value{}:preview->second);row.pin->active=item.pinned;row.remove->icon="delete";
+   // Recent rows always reserve the same pin/move lane, including failed files.
+   // Gallery deletion and recovery discard retain their separate legacy actions.
+   const bool pinShown=!recovery_&&density_!=2,removeShown=!folder_&&(recovery_||gallery_),moveShown=!recovery_&&!gallery_&&density_!=2;
+   const int actionCount=int(pinShown)+int(removeShown)+int(moveShown);row.open->actionInset=actionCount?3+actionCount*(UiSpacing::iconSize+UiSpacing::related):0;
+   int actionX=b.x2()-row.open->actionInset*uiScale;
+   for(auto entry:std::array<std::pair<PixelButton*,bool>,3>{{{row.pin,pinShown},{row.remove,removeShown},{row.move,moveShown}}}){
+    auto action=entry.first;action->paletteViewport=[this]{return bounds();};
+    if(entry.second){action->setBounds({actionX,b.y+(b.h-UiSpacing::iconSize*uiScale)/2,UiSpacing::iconSize*uiScale,UiSpacing::iconSize*uiScale});actionX+=(UiSpacing::iconSize+UiSpacing::related)*uiScale;}
+    action->setEnabled(isEnabled());action->setVisible(entry.second&&r.intersects(action->bounds()));
+   }
+   auto message=[this](const char* key){return preferenceMessage(*this,unicodeText(key));};const auto name=recovery_?unicodeText(row.open->recoveryRecord.name):unicodeText(recent::baseName(item.path));
+   auto named=[&](const char* key){auto value=message(key);const auto at=value.find(U"{name}");if(at!=std::u32string::npos)value.replace(at,6,name);return value;};
+   tips_.addTooltipFor(row.open,recovery_?utf8Text(named("home.restoreProject")):hidden_?utf8Text(message("home.hiddenProjectDetail")):item.path);
+   tips_.addTooltipFor(row.pin,utf8Text(named(item.pinned?"home.unpinProject":"home.pinProject")));tips_.addTooltipFor(row.remove,utf8Text(message(recovery_?"home.discardRecoveryHint":"home.deleteProject")));tips_.addTooltipFor(row.move,utf8Text(message("home.reorderHint")));
+  }
+  bar_->setBounds({r.x2()-7*uiScale,r.y,7*uiScale,r.h});bar_->configure(total,r.h,scroll_);bar_->wheelStep=rowStep()*uiScale;bar_->setVisible(active_&&total>r.h);requestPreviews();
+ }
+ void ensureRows(std::size_t count){while(rows_.size()<count){const auto slot=rows_.size();auto row=Row{};auto index=[this,slot]{return slot<rowIndices_.size()?rowIndices_[slot]:values_.size();};row.open=new RecentOpenButton(font_,skin_,[this,index]{auto i=index();if(i<values_.size()&&open)open(values_[i].path,false);});row.open->middle=[this,index]{auto i=index();if(!recovery_&&i<values_.size()&&open)open(values_[i].path,true);};row.open->context=[this,index]{auto i=index();if(!recovery_&&i<values_.size()&&folder)folder(values_[i].path);};row.pin=new PixelButton(font_,skin_,U"",[this,index]{auto i=index();if(i<values_.size()&&pin)pin(values_[i].path);});row.remove=new PixelButton(font_,skin_,U"",[this,index]{auto i=index();if(i<values_.size()&&remove)remove(values_[i].path);});row.move=new RecentReorderButton(font_,skin_);row.move->begin=[this,index,slot](gfx::Point point){auto i=index();if(!gallery_&&i<values_.size()){dragging_=values_[i].path;rows_[slot].open->setSelected(true);startDragVisual(rows_[slot],point);}};row.move->move=[this](gfx::Point p){moveDragVisual(p);dragMove(p);};row.move->end=[this](gfx::Point p,bool cancel){const auto path=dragging_;const bool outside=!cancel&&!bounds().contains(p);clearDragVisual();dragging_.clear();removePending_=false;for(auto& row:rows_)row.open->setSelected(false);invalidate();if(outside){if(remove)remove(path);}else if(reordered){std::vector<std::string> order;for(const auto& v:values_)order.push_back(v.path);reordered(std::move(order));}};row.pin->icon="pin";row.remove->icon="close";row.move->icon="move";for(auto button:{static_cast<PixelButton*>(row.open),row.pin,row.remove,static_cast<PixelButton*>(row.move)}){button->iconSkin=&icons_;if(button!=row.open){button->skinStyle="icon_button";row.open->addChild(button);}else addChild(button);}rows_.push_back(row);}}
+ void clearDragVisual(){if(dragDisplay_&&dragLayer_)dragDisplay_->removeLayer(dragLayer_);dragLayer_.reset();dragDisplay_=nullptr;}
+ void startDragVisual(Row& row,gfx::Point point){
+  clearDragVisual();if(!display())return;
+  const auto box=row.open->bounds();auto surface=os::instance()->makeRgbaSurface(box.w,box.h);surface->clear();
+  const auto viewport=row.open->paletteViewport;row.open->paletteViewport={};
+  {ui::Graphics graphics(surface);ui::PaintEvent event(row.open,&graphics);row.open->onPaint(event);}
+  row.open->paletteViewport=viewport;
+  for(auto action:{row.pin,row.remove,static_cast<PixelButton*>(row.move)})if(action->isVisible()){
+   const auto prior=action->paletteViewport;action->paletteViewport={};
+   {const auto offset=action->bounds().origin()-box.origin();ui::Graphics graphics(nullptr,surface,offset.x,offset.y);ui::PaintEvent event(action,&graphics);action->onPaint(event);}
+   action->paletteViewport=prior;
+  }
+  dragDisplay_=display();dragOffset_=point-box.origin();dragLayer_=ui::UILayer::Make();dragLayer_->setSurface(surface);dragLayer_->setPosition(box.origin());os::Paint paint;paint.blendMode(os::BlendMode::SrcOver);dragLayer_->setPaint(paint);dragDisplay_->addLayer(dragLayer_);
+ }
+ void moveDragVisual(gfx::Point point){if(!dragDisplay_||!dragLayer_)return;dragDisplay_->dirtyRect(dragLayer_->bounds());dragLayer_->setPosition(point-dragOffset_);dragDisplay_->dirtyRect(dragLayer_->bounds());}
+ void dragMove(gfx::Point point){
+  const bool outside=!bounds().contains(point);if(removePending_!=outside){removePending_=outside;invalidate();}if(outside)return;
+  auto source=std::find_if(values_.begin(),values_.end(),[&](const auto& v){return v.path==dragging_;});
+  auto hit=std::find_if(rows_.begin(),rows_.end(),[&](const Row& row){return row.open->isVisible()&&row.card.contains(point);});
+  if(source==values_.end()||hit==rows_.end())return;const auto slot=std::size_t(hit-rows_.begin());if(slot>=rowIndices_.size())return;
+  const auto target=rowIndices_[slot];if(target>=values_.size()||values_[target].pinned!=source->pinned)return;
+  const auto targetPath=values_[target].path;if(targetPath==dragging_)return;
+  const bool after=density_==2?point.x>=hit->card.center().x:point.y>=hit->card.center().y;
+  auto item=*source;values_.erase(source);auto at=std::find_if(values_.begin(),values_.end(),[&](const auto& v){return v.path==targetPath;});if(at==values_.end())return;if(after)++at;values_.insert(at,std::move(item));layout();invalidate();
+ }
+
 public:
  std::function<void(const std::string&,bool)> open;std::function<void(const std::string&)> pin,remove,folder;std::function<void(std::vector<std::string>)> reordered;std::function<void(int)> densityChanged;
  RecentProjectsPane(const PixelFont& f,const Skin& s,const Skin& icons):ui::Widget(ui::kGenericWidget),font_(f),skin_(s),icons_(icons){setTransparent(true);setFocusStop(true);bar_=new PixelScrollBar(s,true);addChild(bar_);bar_->changed=[this](int value){scroll_=value;layout();invalidate();};previewTimer_.Tick.connect([this]{collect();});}
@@ -101,14 +163,23 @@ public:
  void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());layout();}
  void setDensity(int value){value=recovery_?1:std::clamp(value,0,2);if(density_==value)return;density_=value;scroll_=0;layout();invalidate();}
  int density()const{return density_;}
- ~RecentProjectsPane(){previewTimer_.stop();}
+ ~RecentProjectsPane(){clearDragVisual();previewTimer_.stop();}
  void setCacheDirectory(std::filesystem::path directory){cacheDirectory_=std::move(directory);}
- void setActive(bool active){if(active_==active)return;active_=active;if(active_){requestPreviews();previewTimer_.start();}else{queue_.cancel();previewTimer_.stop();}layout();}
+ void setActive(bool active){if(active_==active)return;if(!active){clearDragVisual();dragging_.clear();}active_=active;if(active_){requestPreviews();previewTimer_.start();}else{queue_.cancel();previewTimer_.stop();}layout();}
  void reloadPreviews(){requestPreviews(true);}
  void smokeTextFit(){ensureRows(1);rows_[0].open->smokeTextFit();}
  void smokeLanguage(std::shared_ptr<PreferencesLanguage> language){RecentOpenButton card(font_,skin_,[]{});card.setProperty(language);card.project.path="C:/art/visible.moonsprite";card.concealed=true;if(card.cardName()!=preferenceMessage(card,U"home.hiddenProject")||card.cardDetail()!=preferenceMessage(card,U"home.hiddenProjectDetail"))throw std::runtime_error("Card concealed locale");card.concealed=false;card.error="fixture";if(card.cardDetail()!=preferenceMessage(card,U"home.previewReadFailed"))throw std::runtime_error("Card failed locale");card.error.clear();auto preview=std::make_shared<recent::Preview>();preview->width=32;preview->height=16;preview->colorMode="indexed";card.setPreview(preview);if(card.cardDetail()!=U"32 x 16 · "+preferenceMessage(card,U"colorMode.indexed"))throw std::runtime_error("Card color mode locale");card.recovery=true;card.recoveryRecord.name="Owned recovery";card.recoveryRecord.updatedAt="0";if(card.cardName().find(U"Owned recovery")==std::u32string::npos||card.displayTime()!=preferenceMessage(card,U"home.unknownTime"))throw std::runtime_error("Card recovery locale");}
 
- void smokeActionMotion(){if(rows_.empty())throw std::runtime_error("Recent action fixture has no rows");verifyRecentCardAction(*rows_[0].pin,skin_);verifyRecentCardAction(*rows_[0].remove,skin_);verifyRecentCardAction(*rows_[0].move,skin_);}
+ void smokeRowActions(){if(density_!=2&&!values_.empty()){const auto edge=rows_.front().card.x2();if(bar_->isVisible()){if(edge!=bar_->bounds().x+uiScale)throw std::runtime_error("Recent scrollbar and row lost shared pixel");}else if(edge!=bounds().x2())throw std::runtime_error("Hidden recent scrollbar retained empty lane");}for(const auto& row:rows_)if(row.open->isVisible()){if(row.open->bounds()!=row.card)throw std::runtime_error("Project background does not contain its action lane");for(auto action:{row.pin,row.remove,static_cast<PixelButton*>(row.move)})if(action->isVisible()){if(!row.open->bounds().contains(action->bounds()))throw std::runtime_error("Project action escaped its row");const auto visible=action->bounds()&bounds();if(!visible.isEmpty()&&pick(visible.center())!=action)throw std::runtime_error("Project row intercepts action hit");}}}
+ void smokeDrag(std::size_t i,gfx::Point destination,bool cancel=false,std::function<void()> held={}){auto action=rows_.at(smokeSlot(i)).move;if(!action->isVisible()||pick(action->bounds().center())!=action)throw std::runtime_error("Move action not reachable");auto send=[&](ui::MessageType type,gfx::Point point){ui::MouseMessage event(type,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,point);event.setDisplay(display());return action->onProcessMessage(&event);};if(!send(ui::kMouseDownMessage,action->bounds().center())||!action->hasCapture())throw std::runtime_error("Move action failed to capture");if(!dragLayer_||!dragDisplay_||!rows_.at(smokeSlot(i)).open->isSelected())throw std::runtime_error("Move lost pressed source or floating row");send(ui::kMouseMoveMessage,destination);if(!dragLayer_||dragLayer_->position()!=destination-dragOffset_)throw std::runtime_error("Floating row does not follow pointer");if(held)held();if(cancel){ui::Message event(ui::kFocusLeaveMessage);action->onProcessMessage(&event);}else send(ui::kMouseUpMessage,destination);if(action->hasCapture()||dragLayer_||dragDisplay_)throw std::runtime_error("Move action retained capture or floating row");}
+ void smokeStationaryRemove(){
+  const auto savedValues=values_;const auto savedRemove=remove;const bool savedRecovery=recovery_,savedGallery=gallery_,savedFolder=folder_;const int savedDensity=density_,savedScroll=scroll_;
+  recovery_=true;gallery_=folder_=false;density_=1;scroll_=0;values_={{"first",0,false},{"second",0,false},{"third",0,false}};int deleted=0;
+  remove=[&](const std::string& path){if(values_.empty()||values_.front().path!=path)throw std::runtime_error("Stationary delete targeted stale identity");values_.erase(values_.begin());++deleted;layout();};layout();
+  const auto point=rows_.front().remove->bounds().center();for(int i=0;i<2;++i){auto target=pick(point);if(target!=rows_.front().remove)throw std::runtime_error("Replacement delete lost physical hit");for(auto type:{ui::kMouseDownMessage,ui::kMouseUpMessage}){ui::MouseMessage event(type,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,point);event.setDisplay(display());target->sendMessage(&event);}}
+  values_=savedValues;remove=savedRemove;recovery_=savedRecovery;gallery_=savedGallery;folder_=savedFolder;density_=savedDensity;scroll_=savedScroll;layout();if(deleted!=2)throw std::runtime_error("Stationary replacement delete requires mouse movement");
+ }
+ void smokeActionMotion(){if(rows_.empty())throw std::runtime_error("Recent action fixture has no rows");for(auto action:{rows_[0].pin,rows_[0].remove,static_cast<PixelButton*>(rows_[0].move)})if(action->isVisible())verifyRecentCardAction(*action,skin_);}
  bool smokePreview(std::size_t i){collect();return rows_.at(smokeSlot(i)).open->hasPreview();}
  gfx::Rect smokeCard(std::size_t i)const{return rows_.at(smokeSlot(i)).card;}
 

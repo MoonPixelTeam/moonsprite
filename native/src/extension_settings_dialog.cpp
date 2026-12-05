@@ -22,10 +22,9 @@ namespace moon::editor { namespace {
 using namespace winrt::Windows::Data::Json;
 constexpr const char* settingsLocales[]{"zh-CN","en-US","ja-JP","ko-KR","fr-FR","de-DE","es-ES","pt-BR","ru-RU"};
 class SettingsText final:public PixelEntry {
- unsigned limit_;const PixelFont& font_;const Skin& skin_;std::u32string placeholder_;
+ unsigned limit_;
 public:
- SettingsText(const PixelFont& f,const Skin& s,unsigned limit,std::string placeholder):PixelEntry(f,s),limit_(limit),font_(f),skin_(s),placeholder_(unicodeText(placeholder)){setMaxTextLength(int(limit));}
- void onPaint(ui::PaintEvent& e)override{PixelEntry::onPaint(e);if(text().empty()&&!placeholder_.empty()){auto& g=*e.graphics();UiPaintScale scale(g);auto r=uiLogical(clientBounds());g.saveClip();g.clipRect({r.x+3,r.y+2,std::max(0,r.w-6),std::max(0,r.h-4)});font_.draw(g,placeholder_,r.x+3,r.y+(r.h-10)/2,skin_["muted"]);g.restoreClip();}}
+ SettingsText(const PixelFont& f,const Skin& s,unsigned limit,std::string placeholder):PixelEntry(f,s),limit_(limit){setMaxTextLength(int(limit));setPlaceholder(placeholder);}
  void onChange()override{auto value=unicodeText(text());std::size_t count=0,units=0;while(count<value.size()&&units+(value[count]>0xffff?2:1)<=limit_){units+=value[count]>0xffff?2:1;++count;}if(count<value.size()){value.resize(count);setText(utf8Text(value));setCaretPos(std::min(caretPos(),lastCaretPos()));}PixelEntry::onChange();}
 };
 class SettingsDialog final:public PixelDialog {

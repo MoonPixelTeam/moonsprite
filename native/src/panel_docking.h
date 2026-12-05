@@ -40,6 +40,20 @@ struct Model {
    g.floating=resizeFloatingPosition(g.floating,base,viewport);g.floatingArea=viewport;changed=true;
   }return changed;
  }
+ // Resize only the adjacent pair; preserve all other measured bottom widths.
+ void resizeBottomPair(const Model& before,const Geometry& geometry,int left,int right,int delta){
+  int main=-1,first=-1;
+  for(int i=0;i<int(before.groups.size());++i)if(before.groups[i].dock==Dock::Bottom){
+   int tab=-1;for(int id:before.groups[i].tabs)if(geometry.shown[id]){tab=id;break;}if(tab<0)continue;
+   if(first<0)first=i;if(std::find(before.groups[i].tabs.begin(),before.groups[i].tabs.end(),2)!=before.groups[i].tabs.end())main=i;
+   groups[i].width=geometry.panel[tab].w;groups[i].lockedExtent=0;groups[i].fixedExtent=0;
+  }
+  if(main<0)main=first;
+  auto width=[&](int i){for(int id:before.groups[i].tabs)if(geometry.shown[id])return geometry.panel[id].w;return 0;};
+  auto minimum=[&](int i){return std::find(before.groups[i].tabs.begin(),before.groups[i].tabs.end(),2)!=before.groups[i].tabs.end()?180:96;};
+  const int a=width(left),b=width(right);delta=std::clamp(delta,std::min(0,minimum(left)-a),std::max(0,b-minimum(right)));
+  if(left!=main)groups[left].width=a+delta;if(right!=main)groups[right].width=b-delta;
+ }
  bool custom=false;int leftWidth=120,rightWidth=140,bottomHeight=109;double bottomShare=0;
  std::vector<Group> groups{{{0},0,Dock::Left,2,140},{{1},1,Dock::Left,3,140},{{2},2,Dock::Bottom,1,300},{{3},3,Dock::Floating,1,180,{280,90,180,150}},{{4},4,Dock::Left,3,140},{{5},5,Dock::Left,3,140},{{6},6,Dock::Left,3,140},{{7},7,Dock::Left,3,140},{{8},8,Dock::Right,220,160,{280,90,180,210}},{{9},9,Dock::Floating,1,280,{400,80,280,280}},{{10},10,Dock::Floating,1,260,{64,96,260,560}},{{11},11,Dock::Floating,1,220,{440,100,220,280}},{{12},12,Dock::Right,240,220,{360,96,220,280}},{{13},13,Dock::Right,180,220,{400,96,220,280}}};
  int groupOf(int id)const{for(int i=0;i<int(groups.size());++i)if(std::find(groups[i].tabs.begin(),groups[i].tabs.end(),id)!=groups[i].tabs.end())return i;return -1;}

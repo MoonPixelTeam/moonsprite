@@ -81,7 +81,7 @@ void QuickCommandBar::layoutControls(){
  std::vector<Control*> expanded{controls_[0]};for(auto& c:bar_.commands)if(c.enabled)for(unsigned i=0;i<std::size(quick::metadata);++i)if(c.id==quick::metadata[i].id)expanded.push_back(controls_[i+1]);expanded.push_back(controls_[controls_.size()-2]);expanded.push_back(controls_.back());
  const double actionOpacity=ui_motion::scalar(*this,"quick-actions-opacity",bar_.expanded?1:0,ui_motion::Channel::Fast);
  auto visible=bar_.expanded||actionOpacity>0?expanded:std::vector<Control*>{controls_[0]};
- const int cell=15*uiScale,gap=2*uiScale,pad=2*uiScale;
+ const int cell=UiSpacing::iconSize*uiScale,gap=UiSpacing::related*uiScale,pad=UiSpacing::related*uiScale;
  auto groupBreak=[&](Control* a,Control* b){return a==controls_[0] || b==controls_[controls_.size()-2];};
  int desired=2*pad+cell;if(bar_.expanded)for(std::size_t i=1;i<expanded.size();++i)desired+=cell+(groupBreak(expanded[i-1],expanded[i])?gap:-uiScale);
  const int targetLength=std::max(0,std::min(desired,(vertical?viewport_.h:viewport_.w)-16*uiScale));auto motion=ui_motion::WidgetState::get(*this);motion->layout=[this]{layoutControls();};const int length=int(std::lround(ui_motion::scalar(*this,"quick-length",targetLength,ui_motion::Channel::Panel,ui_motion::Ease::Panel))),thickness=cell+pad*2;
@@ -93,9 +93,10 @@ void QuickCommandBar::layoutControls(){
 bool QuickCommandBar::ownsCapture()const{auto capture=ui::Manager::getDefault()->getCapture();return capture&&std::find(controls_.begin(),controls_.end(),capture)!=controls_.end();}
 const char* QuickCommandBar::cursorAt(gfx::Point p)const{return moving_?"move":!controls_.empty()&&controls_.back()->isVisible()&&controls_.back()->bounds().contains(p)?"move":"default";}
 void QuickCommandBar::paintComposite(ui::Graphics& g){
- bool hover=hasMouse();for(auto child:controls_)hover|=child->hasMouse()||child->hasFocus();
+ bool hover=hasMouse();for(auto child:controls_)hover|=child->hasMouse();
+ if(ui::Manager::getDefault()->getCapture()&&!ownsCapture())hover=false;
  if(moving_)ui_motion::WidgetState::get(*this)->values.insert_or_assign("quick-opacity",ui_motion::Value(255));
- const double alpha=ui_motion::scalar(*this,"quick-opacity",translucent_&&!hover&&!moving_?51:255,ui_motion::Channel::Normal)/255.;
+ const double alpha=(translucent_&&!hover&&!moving_?51:255)/255.;
  std::uint64_t signature=1469598103934665603ULL;auto hash=[&](std::uint64_t value){signature=(signature^value)*1099511628211ULL;};hash(uiScale);hash(ui_motion::revision);hash(bounds().w);hash(bounds().h);bool animated=false;
  auto pending=[&](ui::Widget& widget){if(auto state=std::dynamic_pointer_cast<ui_motion::WidgetState>(widget.getProperty("moonsprite.ui-motion")))return state->pending(ui_motion::Clock::now());return false;};animated=pending(*this);
  for(auto child:controls_){hash(child->shown);hash(child->visualState());hash(child->bounds().x-bounds().x);hash(child->bounds().y-bounds().y);animated|=pending(*child);}if(animated)hash(std::chrono::duration_cast<std::chrono::milliseconds>(ui_motion::Clock::now().time_since_epoch()).count()/16);
@@ -106,6 +107,14 @@ void QuickCommandBar::paintComposite(ui::Graphics& g){
 void QuickCommandBar::onPaint(ui::PaintEvent& event){auto paint=[&]{paintComposite(*event.graphics());};if(auto composite=std::dynamic_pointer_cast<quick::Composite>(getProperty(quick::Composite::key)))composite->paint(*this,event,paint);else paint();}
 
 void QuickCommandBar::smoke(){
+ if(_wgetenv(L"MOONSPRITE_QUICK_CAPTURE_CHECK")){
+  const auto prior=ui_motion::level;ui_motion::configure(ui_motion::Level::Off);
+  auto config=quick::defaultBars()[0];config.expanded=true;sync(config,viewport_,true,true);
+  controls_[0]->requestFocus();auto owner=parent();if(!owner)throw std::runtime_error("Quick capture check has no canvas owner");owner->captureMouse();
+  auto maxAlpha=[&]{auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();{ui::Graphics g(image);paintComposite(g);}int alpha=0;os::SurfaceLock lock(image.get());for(int y=0;y<image->height();++y)for(int x=0;x<image->width();++x)alpha=std::max(alpha,int(image->getPixel(x,y)>>24));return alpha;};
+  for(int i=0;i<3;++i)if(maxAlpha()!=51){owner->releaseMouse();ui_motion::configure(prior);throw std::runtime_error("Quick bar became opaque while canvas retained pointer capture");}
+  owner->releaseMouse();ui_motion::configure(prior);return;
+ }
  {const auto prior=ui_motion::level;struct Restore{ui_motion::Level value;~Restore(){ui_motion::configure(value);}}restore{prior};ui_motion::configure(ui_motion::Level::Full);ui::Widget fixture(ui::kGenericWidget);fixture.setBounds({0,0,3,3});auto image=os::instance()->makeRgbaSurface(3,3);const auto began=ui_motion::Clock::now();
   auto render=[&](const std::string& target,int milliseconds){image->clear();{ui::Graphics graphics(display(),image,0,0);ui_motion::stateMaterials(fixture,graphics,"test",target,ui_motion::Channel::Fast,[&](const auto& slot){graphics.fillRect(slot=="red"?gfx::rgba(255,0,0):slot=="blue"?gfx::rgba(0,0,255):gfx::rgba(0,255,0),{0,0,3,3});},began+std::chrono::milliseconds(milliseconds));}os::SurfaceLock lock(image.get());const auto pixel=image->getPixel(1,1);if(int(pixel>>24)<254)throw std::runtime_error("Rapid three-state motion lost material opacity");return pixel;};
   render("red",0);render("blue",0);const auto interrupted=render("blue",20);if((interrupted&255)==0||((interrupted>>16)&255)==0)throw std::runtime_error("Material transition did not interpolate");render("green",20);render("green",35);render("blue",35);render("blue",45);const auto end=render("blue",110);if((end&0xffffff)!=0xff0000)throw std::runtime_error("Material transition failed to settle");

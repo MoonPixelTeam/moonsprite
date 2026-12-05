@@ -8,15 +8,22 @@ namespace moon {
 // Numerical port of legacy/core/color-values.ts. Native pixels store red low.
 enum class ColorValueMode {Hsv,Rgb,Lab,Gray,Palette,Hsl,Cmyk};
 struct ColorValueField {const char* label;int minimum,maximum;bool percentage=false;};
-inline std::vector<ColorValueField> colorValueFields(ColorValueMode mode){
+inline const std::vector<ColorValueField>& colorValueFields(ColorValueMode mode){
+  static const std::vector<ColorValueField> rgb{{"R",0,255},{"G",0,255},{"B",0,255},{"A",0,255}};
+  static const std::vector<ColorValueField> hsv{{"H",0,360},{"S",0,100,true},{"V",0,100,true},{"A",0,255}};
+  static const std::vector<ColorValueField> hsl{{"H",0,360},{"S",0,100,true},{"L",0,100,true},{"A",0,255}};
+  static const std::vector<ColorValueField> lab{{"L",0,100,true},{"a",-128,127},{"b",-128,127},{"A",0,255}};
+  static const std::vector<ColorValueField> cmyk{{"C",0,100,true},{"M",0,100,true},{"Y",0,100,true},{"K",0,100,true},{"A",0,255}};
+  static const std::vector<ColorValueField> gray{{"Gray",0,255},{"A",0,255}};
+  static const std::vector<ColorValueField> empty;
   switch(mode){
-    case ColorValueMode::Rgb:return {{"R",0,255},{"G",0,255},{"B",0,255},{"A",0,255}};
-    case ColorValueMode::Hsv:return {{"H",0,360},{"S",0,100,true},{"V",0,100,true},{"A",0,255}};
-    case ColorValueMode::Hsl:return {{"H",0,360},{"S",0,100,true},{"L",0,100,true},{"A",0,255}};
-    case ColorValueMode::Lab:return {{"L",0,100,true},{"a",-128,127},{"b",-128,127},{"A",0,255}};
-    case ColorValueMode::Cmyk:return {{"C",0,100,true},{"M",0,100,true},{"Y",0,100,true},{"K",0,100,true},{"A",0,255}};
-    case ColorValueMode::Gray:return {{"Gray",0,255},{"A",0,255}};
-    default:return {};
+    case ColorValueMode::Rgb:return rgb;
+    case ColorValueMode::Hsv:return hsv;
+    case ColorValueMode::Hsl:return hsl;
+    case ColorValueMode::Lab:return lab;
+    case ColorValueMode::Cmyk:return cmyk;
+    case ColorValueMode::Gray:return gray;
+    default:return empty;
   }
 }
 using ColorValues=std::array<double,5>;
@@ -40,7 +47,7 @@ inline ColorValues colorToValues(std::uint32_t color,ColorValueMode mode){
 }
 inline std::uint32_t colorFromValues(ColorValueMode mode,const ColorValues& v,std::uint32_t fallback){
   if(mode==ColorValueMode::Palette)return fallback;
-  const auto fields=colorValueFields(mode);const double a=v[fields.size()-1];
+  const auto& fields=colorValueFields(mode);const double a=v[fields.size()-1];
   if(mode==ColorValueMode::Rgb)return colorValueRgba(v[0],v[1],v[2],a);
   if(mode==ColorValueMode::Gray)return colorValueRgba(v[0],v[0],v[0],a);
   if(mode==ColorValueMode::Hsv)return pickerHsvToRgb({v[0],pickerUnit(v[1]/100),pickerUnit(v[2]/100)},pickerByte(a));

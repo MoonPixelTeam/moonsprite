@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <random>
@@ -17,12 +20,117 @@ namespace moon::diagnostics {
 namespace {
 constexpr std::uint64_t maxLog=4*1024*1024,maxEvent=64*1024;constexpr std::size_t maxFiles=8;
 std::mutex globalMutex;std::weak_ptr<Recorder> currentGlobal;std::atomic<std::uint64_t> sessionSequence{0};
+constexpr DWORD terminateException=0xe04d5301;
+constexpr std::size_t fatalPathCapacity=32768;
+wchar_t fatalPath[fatalPathCapacity]{};
+volatile LONG recordingFatal=0;
+DWORD executableTimestamp=0;
+
+void writeFatalLine(HANDLE file,const char* line,int length) noexcept {
+ if(length<=0)return;
+ DWORD written;
+ WriteFile(file,line,static_cast<DWORD>(length),&written,nullptr);
+}
+
+void writeFatalAddress(HANDLE file,const char* label,DWORD64 address) noexcept {
+ MEMORY_BASIC_INFORMATION memory{};
+ wchar_t path[MAX_PATH]{};
+ char module[MAX_PATH]="unknown";
+ DWORD64 base=0;
+ if(VirtualQuery(reinterpret_cast<const void*>(address),&memory,sizeof(memory))&&memory.Type==MEM_IMAGE){
+  base=reinterpret_cast<DWORD64>(memory.AllocationBase);
+  const auto size=GetModuleFileNameW(static_cast<HMODULE>(memory.AllocationBase),path,MAX_PATH);
+  if(size&&size<MAX_PATH){
+   const wchar_t* name=path;
+   for(const wchar_t* p=path;*p;++p)if(*p==L'\\'||*p==L'/')name=p+1;
+   if(!WideCharToMultiByte(CP_UTF8,0,name,-1,module,MAX_PATH,nullptr,nullptr))
+    strcpy_s(module,"unknown");
+  }
+ }
+ char line[512];
+ if(base)writeFatalLine(file,line,_snprintf_s(line,_TRUNCATE,"%s %s+0x%llX\r\n",label,module,address-base));
+ else writeFatalLine(file,line,_snprintf_s(line,_TRUNCATE,"%s 0x%llX\r\n",label,address));
+}
+
+#if defined(_M_X64)
+bool unwindFatalFrame(CONTEXT* context,ULONG_PTR low,ULONG_PTR high) noexcept {
+ const auto previous=context->Rsp;
+ if(previous<low||previous>high-sizeof(DWORD64))return false;
+ // Even valid exception contexts can point at damaged stack data.
+ __try {
+  DWORD64 imageBase=0,establisher=0;
+  PVOID handlerData=nullptr;
+  if(auto* function=RtlLookupFunctionEntry(context->Rip,&imageBase,nullptr)){
+   RtlVirtualUnwind(UNW_FLAG_NHANDLER,imageBase,context->Rip,function,context,
+                    &handlerData,&establisher,nullptr);
+  }else{
+   context->Rip=*reinterpret_cast<const DWORD64*>(previous);
+   context->Rsp+=sizeof(DWORD64);
+  }
+ }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+ return context->Rip&&context->Rsp>=previous&&context->Rsp<=high;
+}
+#endif
+
+LONG WINAPI recordFatalException(EXCEPTION_POINTERS* fault) noexcept {
+ if(InterlockedCompareExchange(&recordingFatal,1,0)!=0)return EXCEPTION_CONTINUE_SEARCH;
+ const auto file=CreateFileW(fatalPath,GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+ if(file==INVALID_HANDLE_VALUE)return EXCEPTION_CONTINUE_SEARCH;
+ SYSTEMTIME utc{};
+ GetSystemTime(&utc);
+ const auto& exception=*fault->ExceptionRecord;
+ char line[240];
+ writeFatalLine(file,line,_snprintf_s(line,_TRUNCATE,
+   "MoonSprite fatal v1\r\nutc=%04u-%02u-%02uT%02u:%02u:%02u.%03uZ\r\npid=%lu tid=%lu image_timestamp=0x%08lX exception=0x%08lX\r\n",
+   unsigned(utc.wYear),unsigned(utc.wMonth),unsigned(utc.wDay),unsigned(utc.wHour),unsigned(utc.wMinute),
+   unsigned(utc.wSecond),unsigned(utc.wMilliseconds),GetCurrentProcessId(),GetCurrentThreadId(),
+   executableTimestamp,exception.ExceptionCode));
+ if((exception.ExceptionCode==EXCEPTION_ACCESS_VIOLATION||exception.ExceptionCode==EXCEPTION_IN_PAGE_ERROR)&&exception.NumberParameters>=2){
+  writeFatalLine(file,line,_snprintf_s(line,_TRUNCATE,"access=%llu address=0x%llX\r\n",
+    static_cast<unsigned long long>(exception.ExceptionInformation[0]),static_cast<unsigned long long>(exception.ExceptionInformation[1])));
+ }
+ writeFatalAddress(file,"fault",reinterpret_cast<DWORD64>(exception.ExceptionAddress));
+#if defined(_M_X64)
+ auto context=*fault->ContextRecord;
+ ULONG_PTR low=0,high=0;
+ GetCurrentThreadStackLimits(&low,&high);
+ for(int frame=0;frame<32&&context.Rip;++frame){
+  writeFatalAddress(file,"frame",context.Rip);
+  const auto pc=context.Rip,sp=context.Rsp;
+  if(!unwindFatalFrame(&context,low,high)||(context.Rip==pc&&context.Rsp==sp))break;
+ }
+#endif
+ FlushFileBuffers(file);
+ CloseHandle(file);
+ return EXCEPTION_CONTINUE_SEARCH;
+}
 std::string clipped(std::string s,std::size_t limit){if(s.size()<=limit)return s;while(limit&&limit<s.size()&&(static_cast<unsigned char>(s[limit])&0xc0)==0x80)--limit;s.resize(limit);return s+"...";}
 std::int64_t wallMs(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
 std::string timestamp(){auto ms=wallMs();std::time_t seconds=ms/1000;std::tm t{};gmtime_s(&t,&seconds);std::ostringstream out;out<<std::put_time(&t,"%Y-%m-%dT%H:%M:%S")<<'.'<<std::setw(3)<<std::setfill('0')<<ms%1000<<'Z';return out.str();}
 std::string scalar(const Scalar& value){return std::visit([](const auto& item)->std::string{using T=std::decay_t<decltype(item)>;if constexpr(std::is_same_v<T,std::nullptr_t>)return "null";else if constexpr(std::is_same_v<T,bool>)return item?"true":"false";else if constexpr(std::is_same_v<T,std::string>)return jsonString(item);else if constexpr(std::is_same_v<T,double>){if(!std::isfinite(item))return "null";std::ostringstream out;out<<std::setprecision(15)<<item;return out.str();}else return std::to_string(item);},value);}
 void detailField(std::string& event,const std::string& key,const Scalar& value){if(event.size()<2)return;const auto at=event.size()-2;const bool empty=at&&event[at-1]=='{';event.insert(at,std::string(empty?"":",")+jsonString(key)+":"+scalar(value));}
 bool important(const std::string& kind,const std::string& name,const Detail& detail){if(kind=="error"||kind=="operation-slow"||kind=="main-thread-stall"||kind=="long-task"||name=="lag.incident"||name=="lag.attribution")return true;auto it=detail.find("outcome");return kind=="operation-end"&&it!=detail.end()&&std::get_if<std::string>(&it->second)&&std::get<std::string>(it->second)=="error";}
+}
+void installFatalRecorder(const std::filesystem::path& directory){
+ std::error_code error;
+ std::filesystem::create_directories(directory,error);
+ if(error)return;
+ FILETIME started{},exited{},kernel{},user{};
+ if(!GetProcessTimes(GetCurrentProcess(),&started,&exited,&kernel,&user))GetSystemTimeAsFileTime(&started);
+ const auto stamp=(std::uint64_t(started.dwHighDateTime)<<32)|started.dwLowDateTime;
+ const auto path=directory/(L"native-fatal-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(stamp)+L".txt");
+ if(path.native().size()>=fatalPathCapacity)return;
+ wcscpy_s(fatalPath,path.c_str());
+ const auto* image=reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
+ const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+ executableTimestamp=reinterpret_cast<const IMAGE_NT_HEADERS*>(image+dos->e_lfanew)->FileHeader.TimeDateStamp;
+ ULONG stackReserve=32*1024;
+ SetThreadStackGuarantee(&stackReserve);
+ SetUnhandledExceptionFilter(recordFatalException);
+ std::set_terminate([]{
+  RaiseException(terminateException,EXCEPTION_NONCONTINUABLE,0,nullptr);
+  std::abort();
+ });
 }
 std::string jsonString(const std::string& input){std::string out="\"";const char* hex="0123456789abcdef";for(unsigned char c:input){if(c=='"'||c=='\\'){out+='\\';out+=char(c);}else if(c<32){out+="\\u00";out+=hex[c>>4];out+=hex[c&15];}else out+=char(c);}return out+'"';}
 bool ownLogName(const std::string& value){static const std::regex pattern("native-session-[0-9]+-[0-9]+-[0-9]+\\.jsonl");return std::regex_match(value,pattern);}

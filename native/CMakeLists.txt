@@ -6,6 +6,10 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 if(MSVC)
   add_compile_options(/utf-8)
 endif()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+execute_process(
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/prepare-legacy-reference.py"
+  COMMAND_ERROR_IS_FATAL ANY)
 option(MOONSPRITE_BUILD_APP "Build the Windows native prototype" ON)
 enable_testing()
 add_executable(document-pane-layout-tests tests/document_pane_layout_test.cpp)
@@ -960,6 +964,8 @@ if(MOONSPRITE_BUILD_APP)
     message(FATAL_ERROR "Upstream menu hover contract changed; review the native delay adaptation")
   endif()
   string(REPLACE "static const int kTimeoutToOpenSubmenu = 250;" "static const int kTimeoutToOpenSubmenu = 80;" MOON_MENU_CODE "${MOON_MENU_CODE}")
+  # Composite menu alpha against parent pixels in PixelMenu, avoiding layered-window corner artifacts.
+  string(REPLACE "MenuBoxWindow::MenuBoxWindow(MenuItem* menuitem) : Window(WithoutTitleBar, \"\"), m_menuitem(menuitem)\n{" "MenuBoxWindow::MenuBoxWindow(MenuItem* menuitem) : Window(WithoutTitleBar, \"\"), m_menuitem(menuitem)\n{\n  setTransparent(false);" MOON_MENU_CODE "${MOON_MENU_CODE}")
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/menu-hover.cpp" CONTENT "${MOON_MENU_CODE}" @ONLY)
   # Programmatic value changes clear input history, while identical live
   # refreshes preserve it as in the legacy browser. User transactions
@@ -1024,11 +1030,10 @@ if(MOONSPRITE_BUILD_APP)
   string(REPLACE "  if (!m_tipWindow) {\n    m_tipWindow = std::make_unique<TipWindow>(m_target.tipInfo.text);"
     "  if(m_target.widget && moon::tooltips::policy().redundant && moon::tooltips::policy().redundant(m_target.widget,m_target.tipInfo.text)){moon::tooltips::policy().cancel.at(this)();return;}\n  if (!m_tipWindow) {\n    m_tipWindow = std::make_unique<TipWindow>(m_target.tipInfo.text);"
     MOON_TOOLTIP_CODE "${MOON_TOOLTIP_CODE}")
-  string(REPLACE "void TipWindow::onPaint(PaintEvent& ev)\n{\n  theme()->paintTooltip" "void TipWindow::onPaint(PaintEvent& ev)\n{\n  ev.graphics()->fillRect(gfx::rgba(32,38,53,255),clientBounds());\n  theme()->paintTooltip" MOON_TOOLTIP_CODE "${MOON_TOOLTIP_CODE}")
   # Match the legacy title surface: bounded text, no arrow, below/above
   # anchor with5px gap and8px viewport margin, using physical native units.
   string(REPLACE "new TextBox(\"\", LEFT | TOP)" "new TextBox(\"\", LEFT | TOP | WORDWRAP)" MOON_TOOLTIP_CODE "${MOON_TOOLTIP_CODE}")
-  string(REPLACE "  makeFixed();\n  initTheme();" "  makeFixed();\n  initTheme();\n  setBorder(gfx::Border(6*guiscale(),2*guiscale(),6*guiscale(),2*guiscale()));\n  m_textBox->setBounds(gfx::Rect(0,0,280*guiscale(),10*guiscale()));" MOON_TOOLTIP_CODE "${MOON_TOOLTIP_CODE}")
+  string(REPLACE "  makeFixed();\n  initTheme();" "  makeFixed();\n  initTheme();\n  m_textBox->setTransparent(false);\n  setBorder(gfx::Border(4*guiscale(),3*guiscale(),4*guiscale(),4*guiscale()));\n  m_textBox->setBounds(gfx::Rect(0,0,280*guiscale(),10*guiscale()));" MOON_TOOLTIP_CODE "${MOON_TOOLTIP_CODE}")
   string(REPLACE "    if (!arrowAlign)\n      target.setOrigin(m_target.widget->mousePosInDisplay() + 12 * guiscale());" "    if (!arrowAlign)arrowAlign=TOP;" MOON_TOOLTIP_CODE "${MOON_TOOLTIP_CODE}")
   set(MOON_TOOLTIP_POINT_BEGIN "bool TipWindow::pointAt(int arrowAlign, const gfx::Rect& target, const ui::Display* display)\n{")
   string(FIND "${MOON_TOOLTIP_CODE}" "${MOON_TOOLTIP_POINT_BEGIN}" MOON_TOOLTIP_POINT_OFFSET)
@@ -1073,6 +1078,82 @@ if(MOONSPRITE_BUILD_APP)
   # Clip before transparent parent replay, which otherwise traverses every
   # sibling even when the native host already completely occludes this widget.
   string(REPLACE "bool Widget::paintEvent(Graphics* graphics, const bool isBg)\n{" "bool Widget::paintEvent(Graphics* graphics, const bool isBg)\n{\n  if (moon::ui_motion::parentPainted(*this)) return true;\n  moon::ui_motion::ScopedHostPaintClip hostPaintClip(*this, *graphics);\n  if (graphics->getClipBounds().isEmpty()) return true;" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  # MIT Widget::paint visits descendants in breadth-first order. Reject only
+  # this widget's paint outside the damage, after enqueuing its children: a
+  # decorative descendant may legitimately extend beyond its parent's bounds.
+  set(MOON_REPLAY_REGION "    // Intersect drawRegion with widget's drawable region.")
+  string(FIND "${MOON_MOTION_WIDGET_CODE}" "${MOON_REPLAY_REGION}" MOON_REPLAY_OFFSET)
+  if(MOON_REPLAY_OFFSET LESS 0)
+    message(FATAL_ERROR "Pinned Widget replay traversal changed; review damage culling")
+  endif()
+  string(REPLACE "${MOON_REPLAY_REGION}" "    static const bool fullReplay = std::getenv(\"MOONSPRITE_UI_REPLAY_REFERENCE\") != nullptr;\n    if (!fullReplay && widget->type() != kWindowWidget &&\n        (moon::ui_motion::parentPainted(*widget) || !widget->bounds().intersects(drawRegion.bounds())))\n      continue;\n\n${MOON_REPLAY_REGION}" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  # Intersect before subtracting hundreds of children, not after constructing
+  # the complete perforated parent region for a tiny button repaint. The scope
+  # affects only this getDrawableRegion call; invalidation/hit regions stay whole.
+  string(REPLACE "namespace ui {" "namespace ui {\nnamespace {\nthread_local const gfx::Region* moonReplayDamage = nullptr;\nstruct MoonReplayDamageScope {\n  const gfx::Region* previous;\n  explicit MoonReplayDamageScope(const gfx::Region* damage):previous(moonReplayDamage){moonReplayDamage=damage;}\n  ~MoonReplayDamageScope(){moonReplayDamage=previous;}\n};\n}" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  set(MOON_REPLAY_QUERY "    widget->getDrawableRegion(region, kCutTopWindows);")
+  set(MOON_REPLAY_MASK "  getRegion(region);\n\n  // Cut the top windows areas")
+  foreach(anchor IN ITEMS "${MOON_REPLAY_QUERY}" "${MOON_REPLAY_MASK}")
+    string(FIND "${MOON_MOTION_WIDGET_CODE}" "${anchor}" MOON_REPLAY_OFFSET)
+    if(MOON_REPLAY_OFFSET LESS 0)
+      message(FATAL_ERROR "Pinned Widget region query changed; review bounded replay")
+    endif()
+  endforeach()
+  string(REPLACE "${MOON_REPLAY_QUERY}" "    { MoonReplayDamageScope damage(fullReplay ? nullptr : &drawRegion);\n      widget->getDrawableRegion(region, kCutTopWindows); }" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  string(REPLACE "${MOON_REPLAY_MASK}" "  getRegion(region);\n  if (moonReplayDamage) region &= *moonReplayDamage;\n  if (region.isEmpty()) return;\n\n  // Cut the top windows areas" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  file(RELATIVE_PATH MOON_REPLAY_PROFILE_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated" "${CMAKE_CURRENT_SOURCE_DIR}/src/native_repaint_profile.h")
+  string(REPLACE "#include \"ui/widget.h\"" "#include \"ui/widget.h\"\n#include \"${MOON_REPLAY_PROFILE_HEADER}\"" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  string(REPLACE "void Widget::getDrawableRegion(gfx::Region& region, DrawableRegionFlags flags)\n{" "void Widget::getDrawableRegion(gfx::Region& region, DrawableRegionFlags flags)\n{\n  moon::NativeRepaintScope repaintScope(0);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  string(REPLACE "void Widget::paint(Graphics* graphics, const gfx::Region& drawRegion, const bool isBg)\n{" "void Widget::paint(Graphics* graphics, const gfx::Region& drawRegion, const bool isBg)\n{\n  moon::NativeRepaintScope repaintScope(1);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  string(REPLACE "bool Widget::paintEvent(Graphics* graphics, const bool isBg)\n{" "bool Widget::paintEvent(Graphics* graphics, const bool isBg)\n{\n  moon::NativeRepaintScope repaintScope(2);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  string(REPLACE "void Widget::onInvalidateRegion(const Region& region)\n{" "void Widget::onInvalidateRegion(const Region& region)\n{\n  moon::NativeRepaintScope repaintScope(3);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  string(REPLACE "GraphicsPtr Widget::getGraphics(const gfx::Rect& clip)\n{" "GraphicsPtr Widget::getGraphics(const gfx::Rect& clip)\n{\n  moon::NativeRepaintScope repaintScope(4);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  # A live geometry frame repaints once, after its child bounds have settled.
+  set(MOON_RESIZE_INVALIDATE [=[  // TODO Test moving this inside the if (m_bounds != rc) { ... }
+  // block, so the widget is invalidted only when the bounds are
+  // really changed.
+  invalidate();]=])
+  string(FIND "${MOON_MOTION_WIDGET_CODE}" "${MOON_RESIZE_INVALIDATE}" MOON_MOTION_ANCHOR)
+  if(MOON_MOTION_ANCHOR LESS 0)
+    message(FATAL_ERROR "Pinned UI bounds invalidation changed; review geometry damage scope")
+  endif()
+  string(REPLACE "${MOON_RESIZE_INVALIDATE}" "  if (!moon::ScopedGeometryDamage::covers(rc)) invalidate();" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  # Invalidating a widget only retains the drawable portion of its accumulated
+  # update region; calculating anything beyond that union cannot change it.
+  set(MOON_INVALIDATE_REGION "    getDrawableRegion(reg2, kCutTopWindows);\n    m_updateRegion.createIntersection(reg1, reg2);")
+  string(FIND "${MOON_MOTION_WIDGET_CODE}" "${MOON_INVALIDATE_REGION}" MOON_REPLAY_OFFSET)
+  if(MOON_REPLAY_OFFSET LESS 0)
+    message(FATAL_ERROR "Pinned Widget invalidation region changed")
+  endif()
+  string(REPLACE "${MOON_INVALIDATE_REGION}" "    static const bool fullReplay = std::getenv(\"MOONSPRITE_UI_REPLAY_REFERENCE\") != nullptr;\n    MoonReplayDamageScope damage(fullReplay ? nullptr : &reg1);\n${MOON_INVALIDATE_REGION}" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  # Draw requests already carry a bounded damage region. Restrict the final
+  # visibility walk before calculating child and window occlusion.
+  set(MOON_FLUSH_REGION [=[        widget->getDrawableRegion(drawable, kCutTopWindows);
+        widget->m_updateRegion &= drawable;]=])
+  string(FIND "${MOON_MOTION_WIDGET_CODE}" "${MOON_FLUSH_REGION}" MOON_MOTION_ANCHOR)
+  if(MOON_MOTION_ANCHOR LESS 0)
+    message(FATAL_ERROR "Pinned UI redraw region changed")
+  endif()
+  string(REPLACE "${MOON_FLUSH_REGION}" [=[        static const bool fullReplay = std::getenv("MOONSPRITE_UI_REPLAY_REFERENCE") != nullptr;
+        MoonReplayDamageScope damage(fullReplay ? nullptr : &widget->m_updateRegion);
+        widget->getDrawableRegion(drawable, kCutTopWindows);
+        widget->m_updateRegion &= drawable;]=] MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  # An opaque skin pixel needs no transparent-window background replay.
+  set(MOON_PARENT_REPLAY "      parentWidget->paint(graphics, rgn, true);")
+  string(FIND "${MOON_MOTION_WIDGET_CODE}" "${MOON_PARENT_REPLAY}" MOON_MOTION_ANCHOR)
+  if(MOON_MOTION_ANCHOR LESS 0)
+    message(FATAL_ERROR "Pinned UI parent replay changed")
+  endif()
+  string(REPLACE "${MOON_PARENT_REPLAY}" [=[      static const bool fullUnderlay = std::getenv("MOONSPRITE_DIALOG_UNDERLAY_REFERENCE") != nullptr;
+      if (!fullUnderlay && type() == kWindowWidget && !moon::ui_motion::paintsToGroup(*this)) {
+        if (auto mask = std::dynamic_pointer_cast<moon::WindowUnderlay>(getProperty(moon::WindowUnderlay::key)))
+          rgn = mask->damage(bounds(), rgn);
+      }
+      if (auto underlay = std::dynamic_pointer_cast<moon::ControlUnderlay>(getProperty(moon::ControlUnderlay::key));
+          underlay && underlay->paint(*graphics))
+        rgn = gfx::Region();
+      if (!rgn.isEmpty())
+        parentWidget->paint(graphics, rgn, true);]=] MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   # Existing drawable-region/transparent-parent replay must not treat a
   # transient group target as opaque pixels in the original back layer.
   set(MOON_MOTION_REPLAY "                       base::AddRef(graphics->getInternalSurface()),")
@@ -1087,7 +1168,12 @@ if(MOONSPRITE_BUILD_APP)
   endforeach()
   string(REPLACE "${MOON_MOTION_CLEAR}" "    moon::ui_motion::prepareGroupReplay(*this, *graphics);\n${MOON_MOTION_CLEAR}" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   string(REPLACE "${MOON_MOTION_REPLAY}" "                       moon::ui_motion::replayPaintSurface(*widget, base::AddRef(graphics->getInternalSurface()))," MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
-  string(REPLACE "${MOON_MOTION_CHILD}" "    for (auto child : children()) {\n      if (child->isVisible() && !moon::ui_motion::parentPainted(*child) && !moon::ui_motion::paintsToGroup(*child)) {\n        Region reg3;" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  string(REPLACE "${MOON_MOTION_CHILD}" "    for (auto child : children()) {\n      if (child->isVisible() && !moon::ui_motion::parentPainted(*child) && !child->hasProperty(moon::ControlUnderlay::key) && !moon::ui_motion::paintsToGroup(*child) &&\n          (!moonReplayDamage || child->type() == kWindowWidget || child->bounds().intersects(moonReplayDamage->bounds()))) {\n        Region reg3;" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  # The editor draws its common back layer once, before its child paint queue.
+  # Cutting hundreds of child holes fragments one resize into hundreds of
+  # repeated canvas/timeline/chrome paints. Retain that shared back layer and
+  # explicitly deliver the same damage to children below.
+  string(REPLACE "if (!(flags & kUseChildArea) && !children().empty()) {" "if (!(flags & kUseChildArea) && !children().empty() && !hasProperty(\"moonsprite.retain-child-underlay\")) {" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   string(REPLACE "${MOON_MOTION_WINDOW}" "        if (!(*it)->isVisible() || moon::ui_motion::paintsToGroup(*(*it)))\n          continue;" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   # Retaining group underlay means the parent update region now includes
   # child pixels. Preserve invalidation delivery to those separate UI targets.
@@ -1096,7 +1182,9 @@ if(MOONSPRITE_BUILD_APP)
   if(MOON_MOTION_ANCHOR LESS 0)
     message(FATAL_ERROR "Pinned UI child invalidation changed; review group targets")
   endif()
-  string(REPLACE "${MOON_MOTION_INVALIDATE}" "  for (auto child : m_children)\n    child->invalidateRegion(moon::ui_motion::paintsToGroup(*child) ? region : reg1);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  # Parent-painted controls forward their own changes to the host. Once the
+  # host is invalidating, visiting them again would recurse into that host.
+  string(REPLACE "${MOON_MOTION_INVALIDATE}" "  for (auto child : m_children)\n    if (!moon::ui_motion::parentPainted(*child))\n      child->invalidateRegion(hasProperty(\"moonsprite.retain-child-underlay\") || child->hasProperty(moon::ControlUnderlay::key) || moon::ui_motion::paintsToGroup(*child) ? region : reg1);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_widget.cpp" CONTENT "${MOON_MOTION_WIDGET_CODE}" @ONLY)
   file(READ "${DEPS}/aseprite/src/ui/window.cpp" MOON_MOTION_WINDOW_CODE)
   foreach(anchor IN ITEMS "    Manager::getDefault()->_openWindow(this, m_isAutoRemap);" "  m_closer = closer;" "Window::~Window()\n{")
@@ -1121,9 +1209,180 @@ if(MOONSPRITE_BUILD_APP)
   string(REPLACE "#include \"ui/view.h\"" "#include \"ui/view.h\"\n#include \"${MOON_MOTION_HEADER}\"" MOON_MOTION_VIEW_CODE "${MOON_MOTION_VIEW_CODE}")
   string(REPLACE "${MOON_MOTION_SCROLL}" "  if (display && !display->nativeWindow()->gpuAcceleration() && !moon::ui_motion::requiresLiveRepaint(display, cpos)) {" MOON_MOTION_VIEW_CODE "${MOON_MOTION_VIEW_CODE}")
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_view.cpp" CONTENT "${MOON_MOTION_VIEW_CODE}" @ONLY)
+  file(READ "${DEPS}/aseprite/src/ui/button.cpp" MOON_BUTTON_CODE)
+  set(MOON_BUTTON_FOCUS [=[          if (isSelected())
+            setSelected(false);]=])
+  string(FIND "${MOON_BUTTON_CODE}" "${MOON_BUTTON_FOCUS}" MOON_BUTTON_ANCHOR)
+  if(MOON_BUTTON_ANCHOR LESS 0)
+    message(FATAL_ERROR "Pinned UI button focus handling changed")
+  endif()
+  string(REPLACE "${MOON_BUTTON_FOCUS}" [=[          if (isSelected() && !hasCapture())
+            setSelected(false);]=] MOON_BUTTON_CODE "${MOON_BUTTON_CODE}")
+  file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_button.cpp" CONTENT "${MOON_BUTTON_CODE}" @ONLY)
+  file(READ "${DEPS}/aseprite/src/ui/manager.cpp" MOON_MANAGER_CODE)
+  # Native pointer events resolve against the display and capture at dispatch,
+  # after preceding events have had a chance to change the widget tree.
+  set(MOON_NATIVE_BUTTON_HANDLERS [=[
+namespace {
+class NativePointerMessage final : public MouseMessage {
+public:
+  using MouseMessage::MouseMessage;
+};
+}
+
+void Manager::handleMouseMove(Display* display,
+                              const gfx::Point& mousePos,
+                              const KeyModifiers modifiers,
+                              const PointerType pointerType,
+                              const float pressure)
+{
+  auto* message = new NativePointerMessage(kMouseMoveMessage, pointerType, m_mouseButton,
+                                            modifiers, mousePos, gfx::Point(), false, pressure);
+  message->setDisplay(display);
+  enqueueMessage(message);
+}
+
+void Manager::handleMouseDown(Display* display,
+                              const gfx::Point& mousePos,
+                              MouseButton mouseButton,
+                              KeyModifiers modifiers,
+                              PointerType pointerType,
+                              const float pressure)
+{
+  auto* message = new NativePointerMessage(kMouseDownMessage, pointerType, mouseButton,
+                                           modifiers, mousePos, gfx::Point(), false, pressure);
+  message->setDisplay(display);
+  enqueueMessage(message);
+}
+
+void Manager::handleMouseUp(Display* display,
+                            const gfx::Point& mousePos,
+                            MouseButton mouseButton,
+                            KeyModifiers modifiers,
+                            PointerType pointerType)
+{
+  auto* message = new NativePointerMessage(kMouseUpMessage, pointerType, mouseButton,
+                                           modifiers, mousePos);
+  message->setDisplay(display);
+  enqueueMessage(message);
+}
+
+void Manager::handleMouseDoubleClick(Display* display,
+                                     const gfx::Point& mousePos,
+                                     MouseButton mouseButton,
+                                     KeyModifiers modifiers,
+                                     PointerType pointerType,
+                                     const float pressure)
+{
+  auto* message = new NativePointerMessage(kDoubleClickMessage, pointerType, mouseButton,
+                                           modifiers, mousePos, gfx::Point(), false, pressure);
+  message->setDisplay(display);
+  enqueueMessage(message);
+}
+
+]=])
+  string(FIND "${MOON_MANAGER_CODE}" "void Manager::handleMouseMove(" MOON_BUTTON_START)
+  string(FIND "${MOON_MANAGER_CODE}" "void Manager::handleMouseWheel(" MOON_BUTTON_END)
+  if(MOON_BUTTON_START LESS 0 OR MOON_BUTTON_END LESS_EQUAL MOON_BUTTON_START)
+    message(FATAL_ERROR "Pinned UI manager button handlers changed")
+  endif()
+  math(EXPR MOON_BUTTON_LENGTH "${MOON_BUTTON_END}-${MOON_BUTTON_START}")
+  string(SUBSTRING "${MOON_MANAGER_CODE}" ${MOON_BUTTON_START} ${MOON_BUTTON_LENGTH} MOON_OLD_BUTTON_HANDLERS)
+  string(REPLACE "${MOON_OLD_BUTTON_HANDLERS}" "${MOON_NATIVE_BUTTON_HANDLERS}" MOON_MANAGER_CODE "${MOON_MANAGER_CODE}")
+  set(MOON_BEFORE_FILTERS "    bool done = false;
+
+    // Send this message to filters")
+  string(FIND "${MOON_MANAGER_CODE}" "${MOON_BEFORE_FILTERS}" MOON_MANAGER_ANCHOR)
+  if(MOON_MANAGER_ANCHOR LESS 0)
+    message(FATAL_ERROR "Pinned UI manager dispatch changed")
+  endif()
+  string(REPLACE "${MOON_BEFORE_FILTERS}" [=[
+    bool done = false;
+    bool geometryRelease = false;
+    if (auto* pointer = dynamic_cast<NativePointerMessage*>(msg)) {
+      // Input queued for a retired display has already been detached.
+      if (!pointer->display()) {
+        done = true;
+      }
+      else {
+        const bool geometryCapture = capture_widget &&
+          capture_widget->getProperty("moonsprite.geometry-capture");
+        geometryRelease = geometryCapture && pointer->type() == kMouseUpMessage;
+        if (!capture_widget || (pointer->type() == kMouseMoveMessage && !geometryCapture))
+          updateMouseWidgets(pointer->position(), pointer->display());
+        if (pointer->type() == kMouseDownMessage && !handleWindowZOrder()) {
+          done = true;
+        }
+        else {
+          if (auto* recipient = capture_widget ? capture_widget : mouse_widget)
+            pointer->setRecipient(recipient);
+          if (pointer->type() == kMouseDownMessage && !onEnqueueMouseDown(pointer))
+            done = true;
+        }
+      }
+    }
+
+    // Send this message to filters]=] MOON_MANAGER_CODE "${MOON_MANAGER_CODE}")
+  string(REPLACE "      if (!msg_filter.empty()) {" "      if (!done && !msg_filter.empty()) {" MOON_MANAGER_CODE "${MOON_MANAGER_CODE}")
+  string(REPLACE "    // Remove the message from the used_msg_queue" [=[
+    if (geometryRelease && !capture_widget && msg->display()) {
+      auto* pointer = static_cast<MouseMessage*>(msg);
+      updateMouseWidgets(pointer->position(), pointer->display());
+      generateSetCursorMessage(pointer->display(), pointer->position(),
+                               pointer->modifiers(), pointer->pointerType());
+    }
+
+    // Remove the message from the used_msg_queue]=] MOON_MANAGER_CODE "${MOON_MANAGER_CODE}")
+  # A captured geometry drag only needs the last point of a consecutive
+  # motion burst. Preserve buttons, key events and other gesture samples.
+  set(MOON_NATIVE_PICK [=[        const bool geometryCapture = capture_widget &&
+          capture_widget->getProperty("moonsprite.geometry-capture");]=])
+  string(FIND "${MOON_MANAGER_CODE}" "${MOON_NATIVE_PICK}" MOON_MANAGER_ANCHOR)
+  if(MOON_MANAGER_ANCHOR LESS 0)
+    message(FATAL_ERROR "Native pointer geometry handling changed")
+  endif()
+  string(REPLACE "${MOON_NATIVE_PICK}" [=[        const bool geometryCapture = capture_widget &&
+          capture_widget->getProperty("moonsprite.geometry-capture");
+        if (geometryCapture && pointer->type() == kMouseMoveMessage) {
+          while (!msg_queue.empty()) {
+            auto* next = dynamic_cast<NativePointerMessage*>(msg_queue.front());
+            if (!next || next->type() != kMouseMoveMessage ||
+                next->display() != pointer->display() ||
+                next->pointerType() != pointer->pointerType() ||
+                next->modifiers() != pointer->modifiers() ||
+                next->button() != pointer->button())
+              break;
+            msg_queue.pop_front();
+            delete pointer;
+            pointer = next;
+            msg = next;
+            *eraseIt = next;
+          }
+          pointer->display()->updateLastMousePos(pointer->position());
+        }]=] MOON_MANAGER_CODE "${MOON_MANAGER_CODE}")
+  # Removing a widget recipient during layout only mutates the messages.
+  # Avoid allocating and copying two std::lists for every changed control.
+  set(MOON_REMOVE_TYPED [=[  removeQueuedMessageIf([widget, type](Message* msg) {
+    if (msg->type() == type)
+      msg->removeRecipient(widget);
+    return false;
+  });]=])
+  string(FIND "${MOON_MANAGER_CODE}" "${MOON_REMOVE_TYPED}" MOON_MANAGER_ANCHOR)
+  if(MOON_MANAGER_ANCHOR LESS 0)
+    message(FATAL_ERROR "Pinned UI manager typed message removal changed")
+  endif()
+  string(REPLACE "${MOON_REMOVE_TYPED}" [=[  ASSERT(manager_thread == std::this_thread::get_id());
+  for (const auto* queue : { &msg_queue, &used_msg_queue })
+    for (auto* msg : *queue)
+      if (msg->type() == type)
+        msg->removeRecipient(widget);]=] MOON_MANAGER_CODE "${MOON_MANAGER_CODE}")
+  string(REPLACE "    capture_widget->disableFlags(HAS_CAPTURE);" [=[
+    capture_widget->removeProperty("moonsprite.geometry-capture");
+    capture_widget->disableFlags(HAS_CAPTURE);]=] MOON_MANAGER_CODE "${MOON_MANAGER_CODE}")
+  file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_manager.cpp" CONTENT "${MOON_MANAGER_CODE}" @ONLY)
   get_target_property(MOON_UI_SOURCES ui-lib SOURCES)
-  list(REMOVE_ITEM MOON_UI_SOURCES menu.cpp entry.cpp tooltips.cpp display.cpp widget.cpp window.cpp view.cpp)
-  set_property(TARGET ui-lib PROPERTY SOURCES ${MOON_UI_SOURCES} "${CMAKE_CURRENT_BINARY_DIR}/menu-hover.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_entry.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_tooltips.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_display.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_widget.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_window.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_view.cpp")
+  list(REMOVE_ITEM MOON_UI_SOURCES menu.cpp entry.cpp tooltips.cpp display.cpp widget.cpp window.cpp view.cpp manager.cpp button.cpp)
+  set_property(TARGET ui-lib PROPERTY SOURCES ${MOON_UI_SOURCES} "${CMAKE_CURRENT_BINARY_DIR}/menu-hover.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_entry.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_tooltips.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_display.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_widget.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_window.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_view.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_manager.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_button.cpp")
   add_executable(moonsprite-native WIN32 src/main.cpp src/editor_shared_colors.cpp src/editor_extension_workspace.cpp src/extension_storage.cpp src/editor_canvas.cpp src/editor_dialogs.cpp src/editor_sheet_import.cpp src/editor_reference.cpp src/editor_canvas_references.cpp src/canvas_reference_dialog.cpp src/editor_history.cpp src/editor_tablet.cpp src/editor_help.cpp src/editor_project_information.cpp src/project_information_format.cpp src/editor_release_notes.cpp src/editor_recent_projects.cpp src/editor_gallery.cpp src/editor_home_sections.cpp src/editor_home_banner.cpp src/editor_home_recovery.cpp src/editor_diagnostics.cpp src/runtime_diagnostics.cpp src/editor_rotation.cpp src/editor_isometric.cpp src/editor_slices.cpp src/editor_background.cpp src/editor_project_rollback.cpp src/editor_text.cpp
   src/extension_menu_adapter.cpp src/extension_panel_host.cpp src/extension_settings_dialog.cpp src/extension_preferences.cpp src/extension_install_dialog.cpp src/editor_layer_move.cpp src/editor_shortcuts.cpp src/editor_shortcut_inputs.cpp src/editor_key_display.cpp src/editor_device_tools.cpp src/editor_brush_rotation.cpp src/editor_touch.cpp src/editor_theme.cpp src/editor_usage.cpp src/editor_frame_capture.cpp src/editor_input.cpp src/editor_lifecycle.cpp src/editor_palette.cpp src/editor_panels.cpp src/editor_refresh.cpp src/editor_recovery.cpp src/editor_session.cpp src/editor_native_save.cpp src/editor_pending_gradient_io.cpp src/editor_smoke.cpp src/editor_timeline.cpp src/editor_tools.cpp src/timeline_button.cpp src/native_tooltip_check.cpp src/canvas_renderer.cpp src/canvas_adaptive_contrast.cpp src/legacy_cursors.cpp src/pixel_font.cpp src/pixel_text_area.cpp src/native_widgets.cpp src/native_color_picker.cpp)
   target_link_libraries(moonsprite-native PRIVATE moon-brush-preferences moon-usage-statistics moon-gif-export moon-core moon-pattern-import moon-skin moon-project-reader ui-lib clip comdlg32 comctl32 shell32 winmm advapi32)
@@ -1516,7 +1775,6 @@ if(TARGET moon-project-reader)
   set_tests_properties(saved-recovery-cleanup PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
   set_tests_properties(editor-recovery PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
 endif()
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
   add_test(NAME editor-boundaries COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-editor-boundaries.py")
 endif()

@@ -9,15 +9,12 @@
 #include "gradient_map_presets.h"
 #include "gradient_stops_track.h"
 #include "ui/timer.h"
+#include "history_list.h"
 #include "ui/message.h"
 #include "ui/resize_event.h"
 namespace moon {
 // Native host for the existing legacy layer-style effects and shared gradient controls.
 class ColorOverlayDialog final:public PixelDialog {
- class EffectItem final:public PixelButton {
- public:using PixelButton::PixelButton;
- void onPaint(ui::PaintEvent& ev)override{skinStyle="menu-row";PixelButton::onPaint(ev);}
- };
  class GradientPreviewButton final:public PixelButton {
   const GradientMapSettings& value_;
  public:GradientPreviewButton(const PixelFont& f,const Skin& s,const GradientMapSettings& value,std::function<void()> click):PixelButton(f,s,U"编辑渐变",std::move(click)),value_(value){}
@@ -33,7 +30,7 @@ class ColorOverlayDialog final:public PixelDialog {
  std::vector<std::pair<PixelEntry*,PixelSlider*>> ranges_;PixelSwitch *smartSwitch_=nullptr,*shadowSwitch_=nullptr,*followSwitch_=nullptr,*liveSwitch_=nullptr;PixelButton *reset_;
  PixelButton *mapEdit_=nullptr;std::array<PixelButton*,2> mapModes_{};bool mapEditing_=false;std::function<void()> gmEditorRefresh_;
  void editColorValue(int slot,gfx::Rect trigger={}){if(!colorPopup_)colorPopup_=std::make_unique<ColorEditorPopup>(font_,skin_,icons_,colorStorage_);const int which=slot==1?1:slot==2?2:slot==3?6:stylePage_==0?3:stylePage_==1?4:stylePage_==2?5:0;std::vector<Pixel> palette;for(auto e:document_.palette().entries)palette.push_back(e.color);colorPopup_->setDisplay(display(),false);const auto value=which==6?draft_.gradientMap.stops[gmStop_].color:which==1?draft_.gradientFrom:which==2?draft_.gradientTo:which==3?draft_.stroke.color:which==4?draft_.shadow.color:which==5?draft_.innerGlow.color:draft_.color;colorPopup_->open(trigger.isEmpty()?colorValues_[slot]->bounds():trigger,display()->bounds(),value,text(U"颜色"),palette,[this,which](Pixel c){if(which==6){draft_.gradientMap.stops[gmStop_].color=c|0xff000000;gmChanged();}else{editingColor_=which;color(c);}},{});}
- void syncCompact(){if(!smartSwitch_)return;smartSwitch_->setChecked(draft_.stroke.smartHue);shadowSwitch_->setChecked(draft_.shadow.smart);followSwitch_->setChecked(draft_.stroke.followOpacity);liveSwitch_->setChecked(preview_);
+ void syncCompact(){syncEffectList();if(!smartSwitch_)return;smartSwitch_->setChecked(draft_.stroke.smartHue);shadowSwitch_->setChecked(draft_.shadow.smart);followSwitch_->setChecked(draft_.stroke.followOpacity);liveSwitch_->setChecked(preview_);
   const std::array<Pixel,4> colors{selectedColor(),draft_.gradientFrom,draft_.gradientTo,draft_.gradientMap.stops[gmStop_].color};for(int i=0;i<4;++i){colorValues_[i]->swatch=colors[i];colorValues_[i]->paletteDisplayName=unicodeText(hexText_(colors[i]));colorValues_[i]->invalidate();}
   for(int i=0;i<2;++i)if(mapModes_[i]){mapModes_[i]->active=draft_.gradientMap.steps==bool(i);mapModes_[i]->invalidate();}
   for(auto [entry,slider]:ranges_)try{slider->value=std::stoi(entry->text());slider->invalidate();}catch(...){}
@@ -44,7 +41,9 @@ class ColorOverlayDialog final:public PixelDialog {
  void syncOffsets(){static_cast<ScriptNumberEntry*>(offsetX_)->sync(draft_.shadow.offsetX);static_cast<ScriptNumberEntry*>(offsetY_)->sync(draft_.shadow.offsetY);}
  void resetDraft(){if(colorPopup_)colorPopup_->closeWindow(nullptr);const bool enabled=draft_.enabled;draft_=timeline::ColorOverlayStyle{};draft_.enabled=enabled;stroke_->setChecked(false);shadow_->setChecked(false);glow_->setChecked(false);effect_->setChecked(false);gradient_->setChecked(false);mapEnabled_->setChecked(false);const std::array<std::pair<PixelEntry*,int>,8> values{{{strokeSize_,draft_.stroke.size},{strokeDarkness_,draft_.stroke.darkness},{offsetX_,draft_.shadow.offsetX},{offsetY_,draft_.shadow.offsetY},{blur_,draft_.shadow.blur},{shadowDarkness_,draft_.shadow.darkness},{glowSize_,draft_.innerGlow.size},{angle_,draft_.gradientAngle}}};for(auto [entry,value]:values)entry->setText(std::to_string(value));syncOffsets();strokePosition_->setSelectedIndex(draft_.stroke.position);strokeKernel_->setSelectedIndex(draft_.stroke.kernel);angleDither_->setSelectedIndex(0);gmStop_=0;gmChanged(false);selectStyle(stylePage_);changed();}
 
- std::vector<PixelButton*> effectTabs_;std::vector<std::pair<std::u32string,gfx::Point>> fieldLabels_;
+ HistoryList* effectList_=nullptr;
+ void syncEffectList(){if(!effectList_)return;const std::array<bool,6> checked{draft_.stroke.enabled,draft_.shadow.enabled,draft_.innerGlow.enabled,draft_.gradientMapEnabled,draft_.overlayEnabled,draft_.gradientEnabled};std::vector<HistoryListRow> rows;for(int i:{0,1,2,4,5,3})rows.push_back({std::size_t(i),text(effectNames_[i]),stylePage_==i,false,checked[i]});effectList_->setRows(std::move(rows));}
+ std::vector<std::pair<std::u32string,gfx::Point>> fieldLabels_;
  const std::array<std::u32string,6> effectNames_{U"描边",U"阴影",U"内发光",U"渐变映射",U"颜色叠加",U"渐变叠加"};
  const PixelFont& font_;const Skin& skin_;Document& document_;timeline::ColorOverlayStyle draft_;bool accepted_=false,preview_=true;int editingColor_=0;PixelDropdown *effectChoice_,*angleDither_;PixelEntry* angle_;PixelCheckbox* gradient_;PixelCheckbox *stroke_,*smartHue_,*followOpacity_;PixelDropdown *strokePosition_,*strokeKernel_;PixelEntry *strokeSize_,*strokeDarkness_;std::vector<PixelCheckbox*> directions_;PixelDropdown* styleChoice_;PixelCheckbox *shadow_,*smartShadow_;PixelEntry *offsetX_,*offsetY_,*blur_,*shadowDarkness_;int stylePage_=0;PixelCheckbox* glow_;PixelEntry* glowSize_;
 
@@ -93,7 +92,7 @@ auto button=[this](const std::u32string& title,std::function<void()> action){aut
   colorValues_[0]->setVisible(p!=3&&p!=5&&!(p==0&&draft_.stroke.smartHue)&&!(p==1&&draft_.shadow.smart));colorValues_[1]->setVisible(p==5);colorValues_[2]->setVisible(p==5);colorValues_[3]->setVisible(mapEditing_);angleDither_->setVisible(p==5);offsetX_->setVisible(p==1);offsetY_->setVisible(p==1);for(auto label:offsetLabels_)label->setVisible(p==1);
   for(auto [entry,slider]:ranges_)slider->setVisible((entry==strokeSize_&&p==0)||(entry==strokeDarkness_&&p==0&&draft_.stroke.smartHue)||(entry==blur_&&p==1)||(entry==shadowDarkness_&&p==1&&draft_.shadow.smart)||(entry==glowSize_&&p==2)||(entry==angle_&&p==5));
   for(auto w:kernels_)w->setVisible(p==0);for(auto w:positions_)w->setVisible(p==0);for(auto w:directionIcons_)w->setVisible(p==0);
-  for(int i=0;i<int(effectTabs_.size());++i){effectTabs_[i]->active=i==p;effectTabs_[i]->invalidate();}
+  syncEffectList();
  }
  void selectStyle(int page){if(colorPopup_)colorPopup_->closeWindow(nullptr);picker_->finishInteraction();stylePage_=page;pageVisibility();if(page!=3)selectColor(page==0?3:page==1?4:page==2?5:page==5?1:0);if(bounds().w){auto r=bounds();const auto floor=minimumDialogSize(r.w);r.h=std::max(r.h,floor.h);setBounds(r);ui::ResizeEvent ev(this,r);onResize(ev);}invalidate();}
  PixelCheckbox *enabled_,*effect_,*previewControl_;PixelEntry *hex_,*alpha_;NativeColorPicker* picker_;PixelButton *apply_,*cancel_,*close_;std::function<void()> repaint_;std::function<std::string(std::uint32_t)> hexText_;std::function<bool(const std::string&,std::uint32_t&)> parseHex_;
@@ -127,7 +126,8 @@ public:
   for(auto w:std::vector<ui::Widget*>{gradient_,effectChoice_,angle_,angleDither_,enabled_,effect_,previewControl_,hex_,alpha_,picker_,apply_,cancel_,close_})addChild(w);
   alpha_->suffix=U"A";
   const std::array<PixelCheckbox*,6> checks{stroke_,shadow_,glow_,mapEnabled_,effect_,gradient_};
-  for(int i=0;i<6;++i){checks[i]->caption.clear();checks[i]->Click.connect([this,i]{selectStyle(i);});auto tab=new EffectItem(f,s,effectNames_[i],[this,i]{selectStyle(i);});addChild(tab);effectTabs_.push_back(tab);}
+  for(int i=0;i<6;++i){checks[i]->caption.clear();checks[i]->setVisible(false);checks[i]->Click.connect([this,i]{selectStyle(i);});}
+  effectList_=new HistoryList(f,s,true);addChild(effectList_);effectList_->selected=[this](std::size_t i){selectStyle(int(i));};effectList_->checkboxActivated=[this,checks](std::size_t i){checks[i]->Click();syncEffectList();};
   for(int i=0;i<4;++i){colorValues_[i]=new PixelButton(f,s,U"",[this,i]{editColorValue(i);});colorValues_[i]->colorRole=true;addChild(colorValues_[i]);bindGlobalColorDrag(*colorValues_[i],[this,i](Pixel c){if(i==3){draft_.gradientMap.stops[gmStop_].color=c|0xff000000;gmChanged();}else{editingColor_=i==1?1:i==2?2:stylePage_==0?3:stylePage_==1?4:stylePage_==2?5:0;color(c);}});}
   auto slider=[&](PixelEntry* entry,int low,int high,const char32_t* suffix){auto v=new PixelSlider(f,s);v->minimum=low;v->maximum=high;v->percentage=std::u32string(suffix)==U"%";v->numberSuffix=suffix;v->changed=[entry](int n){entry->setText(std::to_string(n));entry->Change();};addChild(v);ranges_.push_back({entry,v});};
   slider(strokeSize_,1,64,U"px");slider(strokeDarkness_,0,100,U"%");slider(blur_,0,32,U"px");slider(shadowDarkness_,0,100,U"%");slider(glowSize_,1,32,U"px");slider(angle_,0,359,U"°");
@@ -138,7 +138,7 @@ public:
   const char32_t* positionLabels[]{U"内部",U"外部",U"两侧"};for(int i=0;i<3;++i){positions_[i]=new PixelButton(f,s,positionLabels[i],[this,i]{strokePosition_->setSelectedIndex(i);strokePosition_->changed(i);});addChild(positions_[i]);}
   mapEdit_=new GradientPreviewButton(f,s,draft_.gradientMap,[this]{openMapEditor();});addChild(mapEdit_);for(int i=0;i<2;++i){mapModes_[i]=new PixelButton(f,s,i?U"阶梯":U"连续",[this,i]{draft_.gradientMap.steps=i;gmChanged();});addChild(mapModes_[i]);}
   localizeControls();auto options=[this](PixelDropdown* control,std::initializer_list<std::u32string> source){std::vector<std::u32string> translated;for(auto& value:source)translated.push_back(text(value));control->setOptions(translated);};options(angleDither_,{U"无",U"Bayer 2",U"Bayer 4",U"Bayer 8",U"棋盘",U"斜线",U"反向斜线",U"水平",U"垂直"});options(gmDither_,{U"无",U"Bayer 2",U"Bayer 4",U"Bayer 8",U"棋盘",U"斜线",U"反向斜线",U"水平",U"垂直"});
-  for(auto tab:effectTabs_)sidebarWidth=std::max(sidebarWidth,font_.measure(tab->caption)+28);editorLeft=sidebarWidth+18;
+  for(auto name:effectNames_)sidebarWidth=std::max(sidebarWidth,font_.measure(text(name))+20);editorLeft=sidebarWidth+18;
   for(auto value:{U"深度",U"颜色",U"宽度",U"模糊",U"大小",U"抖动",U"角度",U"模式",U"预设"})fieldWidth_=std::max(fieldWidth_,font_.measure(text(value))+8);
   int content=std::max({236,fieldWidth_+150,2*std::max(font_.measure(text(U"水平偏移")),font_.measure(text(U"垂直偏移")))+8,font_.measure(smartSwitch_->caption)+40,font_.measure(shadowSwitch_->caption)+40,font_.measure(followSwitch_->caption)+40,fieldWidth_+buttonWidth(mapModes_[0])+buttonWidth(mapModes_[1])+2,buttonWidth(gmReverse_)+buttonWidth(gmPalette_)+2,buttonWidth(gmSave_)+100});
   minimumWidth_=std::max(editorLeft+content+6,buttonWidth(liveSwitch_)+buttonWidth(reset_)+buttonWidth(cancel_)+buttonWidth(apply_)+60);selectStyle(0);syncCompact();
@@ -150,7 +150,7 @@ public:
   setBoundsQuietly(ev.bounds());if(mapEditing_)return;const auto r=bounds();const int width=r.w/uiScale,w=width-editorLeft-6;fieldLabels_.clear();
   auto place=[&](ui::Widget* c,int x,int y,int cw,int ch=textControlHeight){c->setBounds(uiPhysical({x,y,cw,ch}).offset(r.origin()));};
   auto field=[&](ui::Widget* c,const char32_t* label,int y){fieldLabels_.push_back({label,{editorLeft,y+5}});place(c,editorLeft+fieldWidth_,y,w-fieldWidth_);};
-  layoutHeaderButton(close_);const std::array<PixelCheckbox*,6> checks{stroke_,shadow_,glow_,mapEnabled_,effect_,gradient_};const int order[]{0,1,2,4,5,3};for(int row=0;row<6;++row){int i=order[row];place(checks[i],6,27+row*20,18);place(effectTabs_[i],24,27+row*20,sidebarWidth-18);}
+  layoutHeaderButton(close_);place(effectList_,6,27,sidebarWidth,DialogLayout::footer(r.h/uiScale)-33);
   int y=editorTop;
   if(stylePage_==0){place(smartSwitch_,editorLeft,y,w);y+=22;place(followSwitch_,editorLeft,y,w);y+=26;field(draft_.stroke.smartHue?static_cast<ui::Widget*>(rangeFor(strokeDarkness_)):static_cast<ui::Widget*>(colorValues_[0]),draft_.stroke.smartHue?U"深度":U"颜色",y);y+=26;field(rangeFor(strokeSize_),U"宽度",y);y+=26;
    const int start=editorLeft+(w-214)/2;for(int i=0;i<4;++i)place(kernels_[i],start+i*22,y,20);const int gridX=start+13,gridY=y+26;for(int i=0;i<8;++i){int slot=i<4?i:i+1;place(directionIcons_[i],gridX+(slot%3)*20,gridY+(slot/3)*20,18,18);}for(int i=0;i<3;++i)place(positions_[i],start+100,y+12+i*22,92);
@@ -162,7 +162,7 @@ public:
   if(stylePage_==3){place(mapEdit_,editorLeft,y,w,26);y+=32;fieldLabels_.push_back({U"模式",{editorLeft,y+5}});const int mw=(w-fieldWidth_+1)/2;place(mapModes_[0],editorLeft+fieldWidth_,y,mw);place(mapModes_[1],editorLeft+fieldWidth_+mw-1,y,w-fieldWidth_-mw+1);y+=26;field(gmDither_,U"抖动",y);y+=26;const int reverseWidth=buttonWidth(gmReverse_);place(gmReverse_,editorLeft,y,reverseWidth);place(gmPalette_,editorLeft+reverseWidth+2,y,w-reverseWidth-2);y+=26;field(gmPreset_,U"预设",y);y+=26;const int saveWidth=buttonWidth(gmSave_);place(gmName_,editorLeft,y,w-saveWidth-2);place(gmSave_,editorLeft+w-saveWidth,y,saveWidth);gmPreset_->context=[this]{gmDelete_->Click();};}
   const int footer=DialogLayout::footer(r.h/uiScale);const int lw=buttonWidth(liveSwitch_)+20,rw=buttonWidth(reset_),cw=buttonWidth(cancel_),aw=buttonWidth(apply_);place(liveSwitch_,6,footer,lw);place(reset_,8+lw,footer,rw);place(cancel_,width-8-aw-cw,footer,cw);place(apply_,width-6-aw,footer,aw);
  }
- void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,title_);const int bottom=DialogLayout::footer(r.h)-6;g.fillRect(skin_["background"],{r.x+6,r.y+27,sidebarWidth,std::max(0,bottom-27)});const int order[]{0,1,2,4,5,3};for(int row=0;row<6;++row){const int y=r.y+27+row*20;if(stylePage_==order[row])g.fillRect(skin_["panel"],{r.x+6,y,sidebarWidth,20});}for(auto label:fieldLabels_)font_.draw(g,text(label.first),r.x+label.second.x,r.y+label.second.y,skin_["text"]);if(stylePage_==0){const int w=r.w-editorLeft-6,start=editorLeft+(w-214)/2;g.fillRect(skin_["muted"],{r.x+start+13+20+7,r.y+153+20+7,4,4});}if(stylePage_==3&&!gmError_.empty())font_.draw(g,gmError_,r.x+editorLeft,r.y+190,skin_["text"]);}
+ void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,title_);const int bottom=DialogLayout::footer(r.h)-6;g.fillRect(skin_["background"],{r.x+6,r.y+27,sidebarWidth,std::max(0,bottom-27)});for(auto label:fieldLabels_)font_.draw(g,text(label.first),r.x+label.second.x,r.y+label.second.y,skin_["text"]);if(stylePage_==0){const int w=r.w-editorLeft-6,start=editorLeft+(w-214)/2;g.fillRect(skin_["muted"],{r.x+start+13+20+7,r.y+153+20+7,4,4});}if(stylePage_==3&&!gmError_.empty())font_.draw(g,gmError_,r.x+editorLeft,r.y+190,skin_["text"]);}
  bool onProcessMessage(ui::Message* msg)override{if(msg->type()==ui::kKeyDownMessage){const auto key=static_cast<ui::KeyMessage*>(msg)->scancode();if(key==ui::kKeyEnter||key==ui::kKeyEnterPad){if(colorPopup_&&colorPopup_->parent())return false;for(auto field:{offsetX_,offsetY_})if(field->hasFocus())return field->onProcessMessage(msg);apply_->Click();return true;}}if(processDialogGeometry(msg))return true;if(msg->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(msg)->scancode()==ui::kKeyEsc){if(colorPopup_)colorPopup_->closeWindow(nullptr);picker_->finishInteraction();gmPicker_->finishInteraction();mapPreview_->stop();closeWindow(nullptr);return true;}return PixelPopupWindow::onProcessMessage(msg);}
  void smokeShowPage(int page){selectStyle(page);const auto floor=minimumDialogSize(0);const auto r=bounds();setBounds({r.x,r.y,floor.w,floor.h});invalidate();}
  void smokeLayout(const std::function<void(int)>& snapshot){

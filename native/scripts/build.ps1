@@ -3,7 +3,7 @@ param(
   [switch]$CoreOnly,
   [switch]$Test,
   [string[]]$Targets,
-  [ValidateRange(1,4)][int]$Jobs = 2
+  [ValidateRange(0,4)][int]$Jobs = 0
 )
 $ErrorActionPreference = 'Stop'
 $nativeRoot = Split-Path $PSScriptRoot -Parent
@@ -13,6 +13,22 @@ if (!$vs) { throw 'Install Visual Studio 2022 Desktop development with C++ and C
 $cmake = Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
 $ctest = Join-Path (Split-Path $cmake -Parent) 'ctest.exe'
 $build = Join-Path $nativeRoot $(if($CoreOnly){'build-core'}else{'build'})
+# Use spare memory rather than CPU count alone: this editor has large C++ units.
+# Explicit -Jobs 1..4 stays authoritative; 0 chooses a bounded machine default.
+if ($Jobs -eq 0) {
+  # Keep a previously selected concurrency: changing /MP forces a full recompile.
+  $existingBuildCache = Join-Path $build 'CMakeCache.txt'
+  if (Test-Path -LiteralPath $existingBuildCache) {
+    $configuredJobs = [regex]::Match((Get-Content -LiteralPath $existingBuildCache -Raw), '(?m)^MOONSPRITE_COMPILE_JOBS:STRING=([1-4])\r?$')
+    if ($configuredJobs.Success) { $Jobs = [int]$configuredJobs.Groups[1].Value }
+  }
+}
+if ($Jobs -eq 0) {
+  $freeBuildMemoryGB = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
+  $memoryJobs = if ($freeBuildMemoryGB -ge 5) { 4 } elseif ($freeBuildMemoryGB -ge 2.5) { 3 } else { 2 }
+  $Jobs = [math]::Min($memoryJobs, [Environment]::ProcessorCount)
+}
+
 $app = if($CoreOnly){'OFF'}else{'ON'}
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 # Hold one OS-backed writer lock through configure, compile and tests. Never retry blindly.

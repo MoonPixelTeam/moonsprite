@@ -16,13 +16,13 @@
 namespace moon::preferences {
 // User scope decision 2026-11-16: retired settings must not survive as future records.
 inline bool removedSetting(const std::string& key) {
-  return key=="editing.viewDragSensitivity.Select" || key=="tools.toolRail" ||
+  return key=="general.bodyFontScale.Select" || key=="general.uiMotionLevel.Select" || key=="moonsprite.preference.body-font-scale" || key=="moonsprite.preference.ui-motion-level" || key=="general.animationsEnabled" || key=="moonsprite.preference.animations-enabled" || key=="editing.viewDragSensitivity.Select" || key=="tools.toolRail" ||
          key=="undo.localHistoryEnabled" || key=="undo.localHistoryLimit.Number";
 }
 // Actual consumers are in Editor. Entries without consumers stay unavailable.
 // Legacy: file-preferences.ts parsers/defaults and PreferencesDialog.persist.
 inline bool runtimeSetting(const std::string& key) {
-  if(key=="theme.activeThemeId"||key=="theme.followSystem"||key=="general.uiScale.Select"||key=="general.uiMotionLevel.Select"||key=="general.language.Select")return true;
+  if(key=="theme.activeThemeId"||key=="theme.followSystem"||key=="general.uiScale.Select"||key=="general.language.Select")return true;
   // Legacy stores these flags but does not consume them in drawing. Raw test
   // telemetry is independent of both flags (TabletInputSettings.tsx).
   if(key=="tablet.tablet.tiltEnabled"||key=="tablet.tablet.twistEnabled")return true;
@@ -116,7 +116,6 @@ struct RuntimeSettings {
     return result;
   }
 
-  static int parseMotionLevel(const std::string& value){const std::array<std::string,4> levels{"off","subtle","normal","full"};for(int i=0;i<4;++i)if(value==levels[i]||value==std::to_string(i))return i;return 1;}
   static bool motionAlias(const std::string& key){return key=="general.animationsEnabled"||key=="moonsprite.preference.animations-enabled";}
 
   std::vector<timeline::Pixel> layerDisplayColors=defaultLayerDisplayColors();
@@ -137,6 +136,7 @@ struct RuntimeSettings {
     throw std::invalid_argument("Unknown preference: "+key);
   }
   std::string get(const std::string& key) const {
+    if(key=="tools.gridAlignmentEnabled"||key=="tools.smartAlignmentEnabled"||key=="tools.alignmentGuidesVisible"){auto at=values.find(key);return at==values.end()?"false":at->second;}
     if(removedSetting(key))throw std::invalid_argument("Removed preference: "+key);
     if(const int i=color_editor::preferenceIndex(key);i>=0)return color_editor::enabled(colorEditorModes,i)?"true":"false";
     auto found=values.find(key);if(found!=values.end())return found->second;
@@ -148,6 +148,7 @@ struct RuntimeSettings {
   bool flag(const std::string& key) const {return get(key)=="true";}
   int index(const std::string& key) const {return std::stoi(get(key));}
   void set(const std::string& key,std::string value) {
+    if(key=="tools.gridAlignmentEnabled"||key=="tools.smartAlignmentEnabled"||key=="tools.alignmentGuidesVisible"){if(value!="true"&&value!="false")throw std::invalid_argument("Invalid alignment toggle");values[key]=std::move(value);return;}
     if(key=="theme.activeThemeId"){bool known=false;for(const auto& entry:catalog())if(std::string(entry.id)=="theme.theme."+value)known=true;if(!known)value="dark";values[key]=std::move(value);return;}
     const auto& entry=item(key);
     if(!runtimeSetting(key))throw std::invalid_argument("Unwired preference: "+key);
@@ -166,13 +167,11 @@ struct RuntimeSettings {
       if((value.size()!=7 && !((key=="appearance.pixelGridColor"||key=="appearance.gridColor"||key=="cursor.cursorColor.Color"||key=="cursor.selectionPreviewColor.Color"||key=="appearance.sliceColor"||key=="appearance.textBoxColor"||key=="appearance.canvasResizeColor"||key=="appearance.freeTileInstanceOutlineColor.Color"||key=="tools.gradientLineColor.Color")&&value.size()==9)) || value[0]!='#' || value.find_first_not_of("0123456789abcdefABCDEF",1)!=std::string::npos)throw std::invalid_argument("颜色需要 #RRGGBB 格式");
     }
     if(value.size()>32768 || value.find_first_of("\r\n")!=std::string::npos)throw std::invalid_argument("Invalid preference text");
-    if(key=="general.uiMotionLevel.Select"){values["general.animationsEnabled"]=value=="0"?"false":"true";}
     values[key]=std::move(value);
   }
   std::string encode() const {
     std::ostringstream out;out<<"MoonSprite editor-preferences 1\n";
     for(const auto& [key,value]:values)if(!removedSetting(key)&&!motionAlias(key))out<<std::quoted(key)<<' '<<std::quoted(value)<<'\n';
-    if(values.count("general.uiMotionLevel.Select"))out<<std::quoted("general.animationsEnabled")<<' '<<std::quoted(index("general.uiMotionLevel.Select")==0?"false":"true")<<'\n';
     std::ostringstream sizes;for(const auto& size:documentSizes)sizes<<size[0]<<' '<<size[1]<<' ';out<<std::quoted("presets.documentSizes")<<' '<<std::quoted(sizes.str())<<'\n';
     std::ostringstream scales;for(int value:exportScales)scales<<value<<' ';out<<std::quoted("presets.exportScales")<<' '<<std::quoted(scales.str())<<'\n';
     out<<std::quoted("presets.layerDisplayColors")<<' '<<std::quoted(encodeLayerDisplayColors(layerDisplayColors))<<'\n';
@@ -187,14 +186,12 @@ struct RuntimeSettings {
     return out.str();
   }
   static RuntimeSettings decode(std::istream& input) {
-    RuntimeSettings next;next.themeVisualOverrides.reset();std::string line;std::optional<std::string> motion,legacyMotion;
+    RuntimeSettings next;next.themeVisualOverrides.reset();std::string line;
     if(!std::getline(input,line) || line!="MoonSprite editor-preferences 1")throw std::runtime_error("Invalid editor preferences header");
     while(std::getline(input,line)){
       if(line.empty())continue;std::istringstream row(line);std::string key,value;
       if(!(row>>std::quoted(key)>>std::quoted(value)) || !(row>>std::ws).eof())throw std::runtime_error("Invalid editor preference record");
       if(removedSetting(key))continue;
-      if(key=="general.uiMotionLevel.Select"||key=="moonsprite.preference.ui-motion-level"){motion=value;continue;}
-      if(motionAlias(key)){legacyMotion=value;continue;}
       if(key=="presets.layerDisplayColors"){next.layerDisplayColors=decodeLayerDisplayColors(value);continue;}
       if(key=="presets.documentSizes"){next.documentSizes=decodeDocumentSizes(value);continue;}
       if(key=="presets.exportScales"){next.exportScales=decodeExportScales(value);continue;}
@@ -206,7 +203,6 @@ struct RuntimeSettings {
       if(runtimeSetting(key))next.set(key,value);else next.values[key]=value; // Preserve future records without activating them.
     }
     if(input.bad())throw std::runtime_error("Cannot read editor preferences");
-    if(motion||legacyMotion)next.set("general.uiMotionLevel.Select",std::to_string(motion?parseMotionLevel(*motion):*legacyMotion=="false"?0:1));
     return next;
   }
 };

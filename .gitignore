@@ -35,3 +35,12 @@ build/rustup-init.exe
 /workspaces/
 /recovery/
 /recoveries/
+
+# Local legacy reference, runtime logs and build/test output.
+/legacy/
+/build/
+/native-*-error.txt
+/native/native-*-error.txt
+/native/column-live-performance.txt
+/native/sparse-save-admission-test-owned/
+/native/build-core/

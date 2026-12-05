@@ -53,7 +53,7 @@ struct OnionSkinSettings {
 };
 // Display only: legacy ghost layers are inserted immediately below their owning layer.
 std::vector<timeline::Pixel> compositeOnionRegion(const timeline::Timeline& timeline,
- const std::string& frameId,const std::string& layerId,CompositeRegion region,const OnionSkinSettings& settings,const std::string& previewLayer={},const std::vector<timeline::Pixel>* preview=nullptr,int previewWidth=0,const timeline::AttachedMask* maskPreview=nullptr,const RasterColorContext* colors=nullptr);
+ const std::string& frameId,const std::string& layerId,CompositeRegion region,const OnionSkinSettings& settings,const std::string& previewLayer={},const std::vector<timeline::Pixel>* preview=nullptr,int previewWidth=0,const timeline::AttachedMask* maskPreview=nullptr,const RasterColorContext* colors=nullptr,int previewX=0,int previewY=0);
 timeline::Pixel tintOnionPixel(timeline::Pixel source,timeline::Pixel tint,double opacity,int distance);
 // Preserves the existing direct-pixel path for the editor's admitted single layer.
 void compositeOpaqueRgbaRow(timeline::Pixel* output,const timeline::Pixel* source,std::size_t count);

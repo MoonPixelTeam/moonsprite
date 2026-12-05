@@ -1,3 +1,4 @@
+#include "native_selection_interaction.h"
 #include "editor.h"
 #include "native_control_motion.h"
 #include "native_extension_bridge.h"
@@ -11,6 +12,16 @@
 namespace moon::editor {
 
 namespace {
+struct DeferredRoleColorRefresh final:ui::Property {
+ bool pending=false;
+ std::function<void()> synchronize;
+ explicit DeferredRoleColorRefresh(std::function<void()> action):ui::Property("moonsprite.role-color-refresh"),synchronize(std::move(action)){}
+ void flush(){if(!pending)return;pending=false;synchronize();}
+};
+struct RoleColorSliderCommit final:ui::Property {
+ std::function<void()> original;
+ explicit RoleColorSliderCommit(std::function<void()> callback):ui::Property("moonsprite.role-color-commit"),original(std::move(callback)){}
+};
 struct MaskPaintColors final:ui::Property {
  struct Memory {std::uint32_t primary,secondary;};
  std::map<std::uint64_t,Memory> sessions;
@@ -38,7 +49,22 @@ void Editor::syncPaletteButtons() {
 
       b->paletteCell=true;
 
-      b->paletteRepaint=[this]{invalidateRect(paletteContentBounds());};
+      // The shared selection overlay handles hover. Checkerboard and swatch
+      // cover every pixel in the clipped cell, including transparent colors.
+      b->setTransparent(false);
+      static_cast<DialogBackground<PixelButton>*>(b)->composite=[this](ui::Widget& widget,ui::PaintEvent& event,const std::function<void()>& paint){
+        compositeControl(widget,event,[&]{
+          paint();
+          // Independent swatch updates can arrive after the sibling overlay.
+          // Parent replay restores bare swatches before applying alpha once.
+          if(!event.isTransparentBg()&&paletteSelectionOverlay_&&paletteSelectionOverlay_->isVisible()&&
+             paletteSelectionOverlay_->bounds().intersects(widget.bounds())){
+            auto& g=*event.graphics();
+            const bool hover=paletteMousePosition_&&paletteOutlineContains(*paletteMousePosition_);
+            paintPaletteContour(skin_,paletteSelectionEdges_,g,widget.bounds().origin(),paletteViewportBounds(),hover);
+          }
+        });
+      };
 
       // Shared edges may route mouse messages to the neighboring color cell.
 
@@ -60,7 +86,7 @@ void Editor::syncPaletteButtons() {
 
       };
 
-      b->hover=[this,index]{const auto entry=currentDocument().paletteEntry(paletteButtonIds_[index]);status_=entry?entry->name:U"双击空槽添加前景色";invalidate();};
+      b->hover=[this,index]{const auto entry=currentDocument().paletteEntry(paletteButtonIds_[index]);status_=entry?entry->name:U"双击空槽添加前景色";invalidateRect(statusBounds());};
 
       swatches_.push_back(b);
 
@@ -68,8 +94,6 @@ void Editor::syncPaletteButtons() {
 
     while(swatches_.size()>ids.size()) {delete swatches_.back();swatches_.pop_back();}
 
-    // Color streaming updates role markers without a workspace-wide refresh.
-    invalidateRect(paletteContentBounds());
     paletteButtonIds_=std::move(ids);
 
     const auto& palette=currentDocument().palette();
@@ -93,15 +117,22 @@ void Editor::syncPaletteButtons() {
 
     for(std::size_t i=0;i<swatches_.size();++i) {
 
-      const auto entry=lookup(displayEntries,paletteButtonIds_[i]);swatches_[i]->swatch=paletteButtonIds_[i]<0&&paletteButtonIds_[i]!=EmptyPaletteSlot?0xff000000:entry?entry->color:0;
-
-      swatches_[i]->paletteDisplayName=showPaletteNames_ && entry && std::any_of(entry->name.begin(),entry->name.end(),[](char32_t c){return !javascriptWhitespace(c);})?entry->name:U"";
-
-      swatches_[i]->foregroundMarker=entry && entry->id==foregroundId;
-
-      swatches_[i]->backgroundMarker=entry && entry->id==backgroundId;
-
-      swatches_[i]->active=selected.count(paletteButtonIds_[i])!=0;
+      auto* button=swatches_[i];
+      const auto entry=lookup(displayEntries,paletteButtonIds_[i]);
+      const auto color=paletteButtonIds_[i]<0&&paletteButtonIds_[i]!=EmptyPaletteSlot?0xff000000:entry?entry->color:0;
+      const std::u32string name=showPaletteNames_&&entry&&std::any_of(entry->name.begin(),entry->name.end(),
+        [](char32_t c){return !javascriptWhitespace(c);})?entry->name:U"";
+      const bool foreground=entry&&entry->id==foregroundId;
+      const bool background=entry&&entry->id==backgroundId;
+      const bool active=selected.count(paletteButtonIds_[i])!=0;
+      const bool changed=button->swatch!=color||button->paletteDisplayName!=name||
+        button->foregroundMarker!=foreground||button->backgroundMarker!=background||button->active!=active;
+      button->swatch=color;
+      button->paletteDisplayName=name;
+      button->foregroundMarker=foreground;
+      button->backgroundMarker=background;
+      button->active=active;
+      if(changed)button->invalidate();
 
     }
 
@@ -164,17 +195,17 @@ void Editor::beginPalettePointer(std::size_t index,const ui::MouseMessage& mouse
 
     bool outline=paletteSelectionOverlay_ && paletteSelectionOverlay_->isVisible() && paletteOutlineContains(mouse.position());
 
+    gfx::Rect selectedBounds;for(auto swatch:swatches_)if(swatch->isVisible()&&swatch->active){const auto box=swatch->paletteColorBounds();selectedBounds=selectedBounds.isEmpty()?box:(selectedBounds|box);auto inside=box;inside.shrink(uiScale);if(box.contains(mouse.position())&&!inside.contains(mouse.position()))outline=true;}
+    const bool selectedInterior=selectedBounds.contains(mouse.position());
     int anchor=EmptyPaletteSlot;
 
-    if(outline){double nearest=1e30;for(std::size_t i=0;i<swatches_.size();++i)if(swatches_[i]->active){const auto c=swatches_[i]->paletteColorBounds().center();double distance=double(c.x-mouse.position().x)*(c.x-mouse.position().x)+double(c.y-mouse.position().y)*(c.y-mouse.position().y);if(distance<nearest){nearest=distance;anchor=paletteButtonIds_[i];}}}
+    if(outline||(mouse.right()&&selectedInterior)){double nearest=1e30;for(std::size_t i=0;i<swatches_.size();++i)if(swatches_[i]->active){const auto c=swatches_[i]->paletteColorBounds().center();double distance=double(c.x-mouse.position().x)*(c.x-mouse.position().x)+double(c.y-mouse.position().y)*(c.y-mouse.position().y);if(distance<nearest){nearest=distance;anchor=paletteButtonIds_[i];}}}
 
     for(std::size_t i=0;i<swatches_.size();++i)if(swatches_[i]->isVisible() && swatches_[i]->active && swatches_[i]->paletteSelectionContains(mouse.position())){outline=true;anchor=paletteButtonIds_[i];break;}
 
     const auto selected=currentDocument().palette().selected;const int id=index<paletteButtonIds_.size()?paletteButtonIds_[index]:EmptyPaletteSlot;
 
-    const bool moving=!mouse.shiftPressed() && !mouse.ctrlPressed() && !mouse.cmdPressed() &&
-
-      (mouse.right()?std::find(selected.begin(),selected.end(),id)!=selected.end():outline);
+    const bool moving=selectionDragIntent(mouse.left(),mouse.right(),mouse.shiftPressed()||mouse.ctrlPressed()||mouse.cmdPressed(),outline,selectedInterior);
 
     if(moving){paletteFocused_=true;requestFocus();}
 
@@ -182,9 +213,9 @@ void Editor::beginPalettePointer(std::size_t index,const ui::MouseMessage& mouse
 
     if(mouse.shiftPressed() || mouse.ctrlPressed() || mouse.cmdPressed())return;
 
-    paletteGesture_=PaletteGesture{index,index,moving?(mouse.right()?id:(anchor!=EmptyPaletteSlot?anchor:id)):id,paletteColumns_,mouse.right(),moving,false,mouse.position(),paletteViewSlots(),selected,std::chrono::steady_clock::now(),beforeView};
+    paletteGesture_=PaletteGesture{index,index,moving?(anchor!=EmptyPaletteSlot?anchor:id):id,paletteColumns_,mouse.right(),moving,false,mouse.position(),paletteViewSlots(),selected,std::chrono::steady_clock::now(),beforeView};
 
-    captureMouse();
+    captureMouse();updateNavigationCursor();
 
   }
 
@@ -383,7 +414,7 @@ void Editor::setColorEditorSampling(bool active,ColorEditorPopup* target){
       colorEditorSamplingTarget_=target?target:colorEditorPopup_.get();
       colorEditorSamplingIdentity_=currentDocument().identity();
       colorEditorReturnTools_={currentTools().selectionTool,currentTools().shapeTool,currentTools().gradientTool,currentTools().fillTool,currentTools().handTool,currentTools().eraser,currentTools().eyedropperTool,eyedropperHeld_,currentTools().zoomTool,currentTools().moveTool,currentTools().textTool,currentTools().rotateTool,currentTools().smoothTool,currentTools().airbrushTool,currentTools().liquifyTool,currentTools().magicEraserTool};
-      if(!gradientPending_&&!currentDocument().freeTileSourcePropertiesActive())cancelStroke();
+      if(!gradientPending_&&!currentDocument().freeTileSourcePropertiesActive()&&!currentDocument().colorAdjustmentActive())cancelStroke();
       currentTools().selectionTool=currentTools().shapeTool=currentTools().gradientTool=currentTools().fillTool=currentTools().handTool=currentTools().eraser=eyedropperHeld_=currentTools().zoomTool=false;
       currentTools().moveTool=currentTools().textTool=currentTools().rotateTool=currentTools().smoothTool=currentTools().airbrushTool=currentTools().liquifyTool=currentTools().magicEraserTool=false;
       currentTools().eyedropperTool=true;currentPlayback().playing=false;
@@ -409,12 +440,58 @@ void Editor::showRoleColorEditor(bool secondary,PixelButton* trigger){
     colorEditorSecondary_=secondary;
 
     if(!colorEditorPopup_)colorEditorPopup_=std::make_unique<ColorEditorPopup>(font_,skin_,toolIcons_,smoke_?assets_.parent_path()/"color-editor-smoke-size.txt":palettePreferencePath().parent_path()/"color-editor-role-size.txt");
+    auto deferred=std::dynamic_pointer_cast<DeferredRoleColorRefresh>(colorEditorPopup_->getProperty("moonsprite.role-color-refresh"));
+    if(!deferred){
+      deferred=std::make_shared<DeferredRoleColorRefresh>([this]{refresh(static_cast<RefreshScope>(unsigned(RefreshScope::Palette)|unsigned(RefreshScope::Canvas)|unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));});
+      colorEditorPopup_->setProperty(deferred);
+      colorEditorPopup_->Close.connect([deferred](ui::CloseEvent&){deferred->flush();});
+    }
 
     for(auto& picker:pickerColumns_)if(picker.picker)picker.picker->finishInteraction();if(!gradientPending_)cancelStroke();
 
     std::vector<Pixel> colors;for(const auto& entry:currentDocument().palette().entries)if(entry.id)colors.push_back(entry.color);
 
-    colorEditorPopup_->open(anchor->bounds(),bounds(),secondary?currentDocument().palette().secondary:currentDocument().palette().primary,preferenceMessage(*this,secondary?U"toolOptions.eyedropperBackground":U"toolOptions.eyedropperForeground"),colors,[this,secondary](Pixel color){setSharedColor(color,secondary);refresh();},[this](bool sampling){setColorEditorSampling(sampling);},{},!anchor->compactToolControl);
+    colorEditorPopup_->open(anchor->bounds(),bounds(),secondary?currentDocument().palette().secondary:currentDocument().palette().primary,preferenceMessage(*this,secondary?U"toolOptions.eyedropperBackground":U"toolOptions.eyedropperForeground"),colors,[this,secondary,deferred](Pixel color){
+      const auto selection=currentDocument().palette().selected;
+      setSharedColor(color,secondary);
+      if(!paletteLocked_){
+        static const bool reference=std::getenv("MOONSPRITE_COLOR_ROLE_REFRESH_REFERENCE")!=nullptr;
+        const auto* captured=dynamic_cast<PixelSlider*>(ui::Manager::getDefault()->getCapture());
+        if(reference||!captured||!captured->colorEditorInteraction||captured->window()!=colorEditorPopup_.get()){
+          deferred->pending=true;deferred->flush();return;
+        }
+        // Keep real palette edits/history and the visible color live. Rebinding
+        // all tool controls, palette popups and command rows belongs at release.
+        deferred->pending=true;
+      }
+      syncPaletteButtons();
+      if(selection!=currentDocument().palette().selected){
+        layoutPalette(0);
+        raiseDockWidgets();
+      }
+      const auto& palette=currentDocument().displayPalette();
+      const auto syncSwatch=[](PixelButton* button,Pixel value){
+        if(!button)return;
+        if(button->swatch!=value){button->swatch=value;button->invalidate();}
+      };
+      for(auto* button:{primaryRole_,pickerPrimary_,eyedropperForegroundButton_})syncSwatch(button,palette.primary);
+      for(auto* button:{secondaryRole_,pickerSecondary_,eyedropperBackgroundButton_})syncSwatch(button,palette.secondary);
+      colorPicker_->syncColors(palette.primary,palette.secondary);
+      for(auto& picker:pickerColumns_)if(picker.picker){
+        picker.picker->syncColors(palette.primary,palette.secondary);
+        syncSwatch(picker.primary,palette.primary);
+        syncSwatch(picker.secondary,palette.secondary);
+      }
+      publishExtensionState();
+      updateNavigationCursor();
+      const auto damage=brushPreviewDamage(paletteMousePosition_);
+      if(!damage.isEmpty())invalidateRect(damage);
+    },[this](bool sampling){setColorEditorSampling(sampling);},{},!anchor->compactToolControl);
+    for(auto* child:colorEditorPopup_->children())if(auto* slider=dynamic_cast<PixelSlider*>(child)){
+      auto original=std::dynamic_pointer_cast<RoleColorSliderCommit>(slider->getProperty("moonsprite.role-color-commit"));
+      if(!original){original=std::make_shared<RoleColorSliderCommit>(slider->interactionCommit);slider->setProperty(original);}
+      slider->interactionCommit=[original,deferred]{if(original->original)original->original();deferred->flush();};
+    }
 
   }
 

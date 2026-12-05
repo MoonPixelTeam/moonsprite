@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "recent_projects_pane.h"
 #include "project_file.h"
 #include "ui_frame_capture.h"
 #include "brush_library_delete_dialog.h"

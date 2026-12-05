@@ -76,14 +76,15 @@ bool Document::commitTextDraft(){if(!textDraft_)return false;auto draft=std::mov
 }
 namespace moon {
 bool Document::canRasterizeLayer(const std::string& id)const{
- if(!timeline_.hasLayer(id))return false;const auto& l=timeline_.state().layers[timeline_.layerIndex(id)];if(!l.kind.empty()&&l.kind!="text"&&l.kind!="free-tile")return false;
+ if(!timeline_.hasLayer(id))return false;const auto& l=timeline_.state().layers[timeline_.layerIndex(id)];if(l.clippingMask)return !layerEffectivelyLocked(l);if(!l.kind.empty()&&l.kind!="text"&&l.kind!="free-tile")return false;
  const auto& s=l.layerStyles;const bool configured=s&&(s->gradientMapEnabled||s->overlayEnabled||s->gradientEnabled||s->stroke.enabled||s->shadow.enabled||s->innerGlow.enabled);
- return l.kind=="free-tile"||l.kind=="text"||l.background||!l.linkedContentId.empty()||configured;
+ return l.clippingMask||l.kind=="free-tile"||l.kind=="text"||l.background||!l.linkedContentId.empty()||configured;
 }
 bool Document::rasterizeLayer(const std::string& id){
  if(!canRasterizeLayer(id))return false;
  // Legacy retires a pending text creation/edit before conversion. Later cancel is a no-op.
  if(textDraft_){const auto* owner=timeline_.findCelById(textDraft_->owner);if(!owner||owner->layerId!=id)return false;commitTextDraft();}
+ if(timeline_.state().layers[timeline_.layerIndex(id)].clippingMask){selectTimelineLayer(id);return convertClippingMaskToLayer();}
  commitFloatingPaste();cancelStroke();cancelLayerOpacity();if(active())return false;
  if(timeline_.state().layers[timeline_.layerIndex(id)].kind=="free-tile"){
   constexpr std::size_t limit=256*1024*1024;std::size_t used=0;auto charge=[&](std::size_t n){if(n>(limit-used)/sizeof(Pixel))throw std::length_error("Free tile rasterization exceeds document pixel budget");used+=n*sizeof(Pixel);};for(const auto& c:timeline_.state().cels)if(c.surface)charge(c.surface->pixels.size()*3);for(const auto& m:timeline_.state().masks)charge(m.mask.surface.pixels.size()*3);for(const auto& set:timeline_.state().tilesets)charge(set.pixels.size()*3);

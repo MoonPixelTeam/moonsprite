@@ -1,79 +1,28 @@
-name: MoonSprite CI
+name: MoonSprite Native CI
 
 on:
   push:
-    branches: [main]
+    branches: [dev, main]
   pull_request:
+    branches: [dev, main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-defaults:
-  run:
-    working-directory: legacy
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  main-audit:
-    if: github.event_name == 'push'
+  source-checks:
     runs-on: windows-latest
-    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: native
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-python@v5
         with:
-          version: 11.9.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: legacy/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm check:maintenance
-
-  windows:
-    if: github.event_name != 'push'
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.9.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: legacy/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - id: scope
-        run: node scripts/ci-scope.mjs
-      - run: pnpm check:maintenance
-      - if: steps.scope.outputs.web == 'true'
-        run: pnpm typecheck
-      - if: steps.scope.outputs.web == 'true'
-        run: pnpm test
-      - if: steps.scope.outputs.rust == 'true' || steps.scope.outputs.thumbnail == 'true'
-        uses: dtolnay/rust-toolchain@stable
-      - if: steps.scope.outputs.rust == 'true' || steps.scope.outputs.thumbnail == 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: legacy/src-tauri -> target
-      - if: steps.scope.outputs.thumbnail == 'true'
-        run: pnpm build:thumbnail
-      - if: steps.scope.outputs.rust == 'true'
-        run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
-      - if: steps.scope.outputs.rust == 'true'
-        run: cargo check --manifest-path src-tauri/Cargo.toml
-      - if: steps.scope.outputs.thumbnail == 'true'
-        run: cargo fmt --check --manifest-path src-tauri/thumbnail-provider/Cargo.toml
-      - if: steps.scope.outputs.web == 'true'
-        run: pnpm build:web
+          python-version: '3.12'
+      - run: python scripts/prepare-legacy-reference.py
+      - run: python scripts/check-editor-boundaries.py
+      - run: python scripts/check-architecture-boundaries.py

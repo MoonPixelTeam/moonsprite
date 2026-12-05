@@ -78,5 +78,11 @@ int main(int argc,char** argv){try{
  options.captured=targets;check(!dockTargetAt(targets,{300,50},options).target,"Captured drag targets bypass path fallback");
  options.current=DockTarget{"retained",rectangle(0,0,100,100)};check(dockTargetAt(targets,{50,50},options).target->pane=="retained","Captured current target retains precedence");
  if(argc>1)oracle(argv[1]);
+ // Selecting a third/fourth main tab before docking it must retain prior panes.
+ {Workspace more;more.reconcile({"a","b","c","d"},"a");more.split({"b","a",Direction::Left,"a"},ids);
+  more.activateTab("c");more.split({"c","b",Direction::Right,"b"},ids);more.reconcile({"a","b","c","d"},"c");
+  check(leafIds(more.visible()).size()==3&&contains(more.visible(),"a")&&contains(more.visible(),"b")&&contains(more.visible(),"c"),"Third pane replaced an existing pane");
+  more.activateTab("d");more.split({"d","c",Direction::Bottom,"c"},ids);more.reconcile({"a","b","c","d"},"d");
+  check(leafIds(more.visible()).size()==4&&more.main=="a","Fourth pane must preserve one primary and three secondary documents");}
  std::cout<<"document-pane layout checks passed\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

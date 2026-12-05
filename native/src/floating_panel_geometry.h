@@ -3,7 +3,14 @@
 #include "ui_scale.h"
 #include "gfx/rect.h"
 #include <algorithm>
+#include <cmath>
 namespace moon::editor {
+// ModalShell.initialModalPosition: center, or the 75%-of-stage right position.
+inline gfx::Rect initialDialogBounds(gfx::Rect area,gfx::Rect stage,gfx::Size size,bool right,int margin){
+ const int width=std::min(size.w,std::max(1,area.w-2*margin)),height=std::min(size.h,std::max(1,area.h-2*margin));
+ const int center=right?int(std::lround(stage.x+stage.w*.75)):area.x+area.w/2;
+ return {std::clamp(center-width/2,area.x+margin,std::max(area.x+margin,area.x2()-width-margin)),area.y+std::max(margin,(area.h-height)/2),width,height};
+}
 inline int panelResizeEdges(gfx::Rect rect,gfx::Point point) {
 
   if(!rect.contains(point))return 0;

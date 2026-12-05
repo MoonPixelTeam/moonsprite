@@ -7,18 +7,13 @@
 #include "ui_frame_capture.h"
 #include "history_display_dialog.h"
 namespace moon {
-class ShortcutSearchEntry final:public PixelEntry {
- const PixelFont& font_;const Skin& skin_;const ShortcutLanguage& language_;
-public:ShortcutSearchEntry(const PixelFont& font,const Skin& skin,const ShortcutLanguage& language):PixelEntry(font,skin),font_(font),skin_(skin),language_(language){}
- void onPaint(ui::PaintEvent& event)override{PixelEntry::onPaint(event);if(text().empty()){auto& g=*event.graphics();UiPaintScale scale(g);auto r=uiLogical(clientBounds());font_.draw(g,language_.text("shortcuts.search",U"搜索快捷键"),r.x+6,DialogLayout::centeredInkY(font_,U"搜索快捷键",r.y,r.h),skin_["muted"]);}}
-};
 class ShortcutDialog final:public PixelDialog {
  class Viewport final:public ui::Widget {const Skin& skin_;public:Viewport(const Skin& skin):ui::Widget(ui::kGenericWidget),skin_(skin){setTransparent(false);}void onResize(ui::ResizeEvent& event)override{setBoundsQuietly(event.bounds());}void onPaint(ui::PaintEvent& event)override{auto& g=*event.graphics();UiPaintScale scale(g);g.fillRect(skin_["background"],uiLogical(clientBounds()));}};
  const PixelFont& font_;const Skin& skin_;const Skin& icons_;ShortcutLanguage language_;shortcuts::Bindings draft_;
  std::function<bool(const std::string&)> supported_;std::function<std::u32string(const shortcuts::Bindings&)> save_;std::function<std::optional<std::string>()> import_;std::function<bool(const std::string&)> export_;
- ShortcutSearchEntry* search_;std::vector<PixelButton*> navigation_;Viewport* viewport_;PixelScrollBar* bar_;
+ PixelEntry* search_;std::vector<PixelButton*> navigation_;Viewport* viewport_;PixelScrollBar* bar_;
  PixelButton *all_,*done_,*close_,*importButton_,*exportButton_;
- std::vector<std::string> categories_;std::vector<ShortcutCommandRow*> rows_;std::string section_="tools",selected_;std::u32string notice_,conflicts_;int scroll_=0,total_=0;bool recording_=false;
+ std::vector<std::string> categories_;std::vector<ShortcutCommandRow*> rows_;std::string section_="tools",selected_;std::u32string notice_,conflicts_;int scroll_=0,total_=0,measuredRowWidth_=-1;std::vector<int> rowHeights_;bool recording_=false;
  std::filesystem::path captureDirectory_;ui::Timer refreshTimer_{1,this};std::optional<std::pair<std::string,int>> pendingRecord_;
  PixelButton* button(std::u32string label,std::function<void()> action){auto b=new PixelButton(font_,skin_,std::move(label),std::move(action));addChild(b);return b;}
  int sideWidth()const{return preferenceNavWidth(*const_cast<ShortcutDialog*>(this),font_)+12;}
@@ -27,14 +22,40 @@ class ShortcutDialog final:public PixelDialog {
  std::vector<std::u32string> conflictLines(int width)const{return conflicts_.empty()?std::vector<std::u32string>{}:shortcutWrapped(font_,conflicts_,width);}
  bool matches(const shortcuts::Definition& d)const{const auto query=unicodeText(search_->text());if(historySearchMatches(language_.command(d.id,d.label),query)||historySearchMatches(language_.group(d.group,d.groupLabel),query)||historySearchMatches(unicodeText(d.id),query))return true;const auto& values=shortcuts::forId(draft_,d.id);if(values.empty())return historySearchMatches(language_.text("shortcuts.unset",U"未设置"),query);std::u32string combined;for(auto& value:values){auto display=language_.binding(value);if(historySearchMatches(display,query)||historySearchMatches(unicodeText(value),query))return true;if(!combined.empty())combined+=U" / ";combined+=display;}return historySearchMatches(combined,query);}
  void queueSync(){refreshTimer_.start();}
- void relayoutRows(){const auto r=viewport_->bounds();total_=0;std::vector<int> heights;for(auto row:rows_){int h=row->logicalHeight(r.w/uiScale)*uiScale;heights.push_back(h);total_+=h;}scroll_=std::clamp(scroll_,0,std::max(0,total_-r.h));int y=r.y-scroll_;for(std::size_t i=0;i<rows_.size();++i){auto row=rows_[i];row->setBounds({r.x,y,r.w,heights[i]});row->setVisible(y<r.y2()&&y+heights[i]>r.y);y+=heights[i];}bar_->setVisible(total_>r.h);bar_->configure(total_,r.h,scroll_);viewport_->invalidate();}
+ void relayoutRows(){
+  const auto view=viewport_->bounds();
+  if(measuredRowWidth_!=view.w){
+   measuredRowWidth_=view.w;
+   total_=0;
+   rowHeights_.clear();
+   rowHeights_.reserve(rows_.size());
+   for(const auto* row:rows_){
+    const int height=row->logicalHeight(view.w/uiScale)*uiScale;
+    rowHeights_.push_back(height);
+    total_+=height;
+   }
+  }
+  scroll_=std::clamp(scroll_,0,std::max(0,total_-view.h));
+  int y=view.y-scroll_;
+  for(std::size_t i=0;i<rows_.size();++i){
+   auto* row=rows_[i];
+   const gfx::Rect rect(view.x,y,view.w,rowHeights_[i]);
+   const bool visible=rect.intersects(view);
+   if(visible&&row->bounds()!=rect)row->setBounds(rect);
+   row->setVisible(visible);
+   y+=rect.h;
+  }
+  bar_->setVisible(total_>view.h);
+  bar_->configure(total_,view.h,scroll_);
+  viewport_->invalidate();
+ }
  void deferRecord(const std::string& id,int index){pendingRecord_=std::make_pair(id,index);queueSync();}
  void flushDeferred(int verify=0){refreshTimer_.stop();if(recording_)return;if(pendingRecord_){auto next=std::move(*pendingRecord_);pendingRecord_.reset();record(next.first,next.second,verify);}else sync();}
  void record(const std::string& id,int index,int verify=0){if(!supported_(id))return;selected_=id;recording_=true;struct Restore{ShortcutDialog& owner;~Restore(){owner.recording_=false;owner.setClickBehavior(ui::PopupWindow::ClickBehavior::CloseOnClickInOtherWindow);owner.queueSync();}}restore{*this};setClickBehavior(ui::PopupWindow::ClickBehavior::DoNothingOnClick);ShortcutRecorder popup(font_,skin_,icons_,language_,draft_,id,index,[this]{notice_.clear();queueSync();});popup.setDisplay(display(),false);auto size=popup.minimumDialogSize(uiScale);auto r=bounds();popup.setBounds({r.center().x-size.w/2,r.center().y-size.h/2,size.w,size.h});ui::Timer timer(80,&popup);int step=0;if(verify){timer.Tick.connect([&]{if(step++==0){auto first=rows_.empty()?nullptr:rows_.front();sync();if(!rows_.empty()&&rows_.front()!=first)throw std::runtime_error("Recorder rebuilt active parent rows");popup.smokeCandidate("Ctrl+Alt+F8");return;}timer.stop();if(verify==2){ui::KeyMessage escape(ui::kKeyDownMessage,ui::kKeyEsc,ui::kKeyNoneModifier,0,0);popup.onProcessMessage(&escape);return;}if(verify==3){popup.closeWindow(nullptr);return;}if(!captureDirectory_.empty())writeSmokeFrame(popup.display()->nativeSurface().get(),captureDirectory_/("shortcut-recorder-language-"+std::to_string(language_.locale())+".bmp"));popup.apply();});timer.start();}popup.openWindowInForeground();timer.stop();if(!popup.displaced().empty()){std::u32string owners;for(auto& owner:popup.displaced()){const auto* d=shortcuts::find(owner);if(!owners.empty())owners+=language_.text("shortcuts.labelSeparator",U"、");owners+=d?language_.command(owner,d->label):unicodeText(owner);}notice_=language_.format("shortcuts.reassigned",U"“{shortcut}”已从 {commands} 转移。",{{U"shortcut",language_.binding(popup.candidate())},{U"commands",owners}});}}
 public:
  ShortcutDialog(const PixelFont& font,const Skin& skin,const Skin& icons,const shortcuts::Bindings& values,std::function<bool(const std::string&)> supported,std::function<std::u32string(const shortcuts::Bindings&)> save,std::function<std::optional<std::string>()> readFile,std::function<bool(const std::string&)> writeFile,std::filesystem::path captureDirectory={},int locale=0):PixelDialog(skin,"",ui::PopupWindow::ClickBehavior::CloseOnClickInOtherWindow),font_(font),skin_(skin),icons_(icons),language_(captureDirectory/"assets",locale),draft_(values),supported_(std::move(supported)),save_(std::move(save)),import_(std::move(readFile)),export_(std::move(writeFile)),captureDirectory_(std::move(captureDirectory)){
   setAutoRemap(false);setWantFocus(true);setEnterBehavior(ui::PopupWindow::EnterBehavior::DoNothingOnEnter);
-  search_=new ShortcutSearchEntry(font,skin,language_);addChild(search_);search_->Change.connect([this]{sync();});
+  search_=new PixelEntry(font,skin);search_->setPlaceholder(utf8Text(language_.text("shortcuts.search",U"搜索快捷键")));addChild(search_);search_->Change.connect([this]{sync();});
   viewport_=new Viewport(skin);addChild(viewport_);bar_=new PixelScrollBar(skin,true);bar_->wheelStep=24*uiScale;bar_->changed=[this](int value){scroll_=value;relayoutRows();};addChild(bar_);
   importButton_=button(language_.text("shortcuts.import",U"导入"),[this]{setClickBehavior(ui::PopupWindow::ClickBehavior::DoNothingOnClick);try{if(auto text=import_()){auto imported=shortcuts::decode(*text);draft_=std::move(imported);notice_=language_.text("shortcuts.importSuccess",U"快捷键配置导入成功。");sync();}}catch(const std::exception&){notice_=language_.text("shortcuts.importError",U"快捷键文件无法读取，请选择 MoonSprite 导出的 JSON 文件。");sync();}setClickBehavior(ui::PopupWindow::ClickBehavior::CloseOnClickInOtherWindow);});
   exportButton_=button(language_.text("shortcuts.export",U"导出"),[this]{setClickBehavior(ui::PopupWindow::ClickBehavior::DoNothingOnClick);try{if(export_(shortcuts::encode(draft_))){notice_.clear();sync();}}catch(const std::exception&){notice_=language_.text("shortcuts.exportError",U"快捷键设置导出失败，请重新选择保存位置。");sync();}setClickBehavior(ui::PopupWindow::ClickBehavior::CloseOnClickInOtherWindow);});
@@ -43,7 +64,7 @@ public:
   refreshTimer_.Tick.connect([this]{flushDeferred();});for(auto& d:shortcuts::catalog())if(std::find(categories_.begin(),categories_.end(),d.group)==categories_.end())categories_.push_back(d.group);for(const auto& category:categories_){auto b=button(U"",[this,category]{section_=category;scroll_=0;sync();});b->skinStyle="menu-row";navigation_.push_back(b);}sync();
  }
  void sync(){if(recording_){queueSync();return;}refreshTimer_.stop();for(std::size_t i=0;i<categories_.size();++i){bool any=false;std::u32string label;for(auto& d:shortcuts::catalog())if(d.group==categories_[i]){label=language_.group(d.group,d.groupLabel);any=any||matches(d);}navigation_[i]->caption=label;navigation_[i]->active=categories_[i]==section_;searchVisual(*navigation_[i],!any);navigation_[i]->invalidate();}
-  for(auto row:rows_){viewport_->removeChild(row);delete row;}rows_.clear();conflicts_.clear();
+  for(auto row:rows_){viewport_->removeChild(row);delete row;}rows_.clear();measuredRowWidth_=-1;conflicts_.clear();
   for(const auto& d:shortcuts::catalog()){for(auto& binding:shortcuts::forId(draft_,d.id))if(!shortcuts::blockedBy(draft_,d.id,binding).empty()){if(!conflicts_.empty())conflicts_+=U"；";const auto winner=shortcuts::blockedBy(draft_,d.id,binding);const auto* owner=shortcuts::find(winner);conflicts_+=language_.format("shortcuts.conflictItem",U"“{shortcut}”：{winner} 优先，{blocked}无法触发",{{U"shortcut",language_.binding(binding)},{U"winner",owner?language_.command(winner,owner->label):unicodeText(winner)},{U"blocked",language_.command(d.id,d.label)}});}
    if(d.group!=section_)continue;const auto id=d.id;auto row=new ShortcutCommandRow(font_,skin_,icons_,language_,d,draft_,supported_(id),!matches(d),[this]{return viewport_->bounds();},[this,id](int index){deferRecord(id,index);},[this,id](int index){shortcuts::remove(draft_,id,std::size_t(index));notice_.clear();queueSync();},[this,id]{shortcuts::reset(draft_,id);notice_.clear();queueSync();});viewport_->addChild(row);rows_.push_back(row);
   }if(!bounds().isEmpty()){ui::ResizeEvent event(this,bounds());onResize(event);}invalidate();

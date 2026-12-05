@@ -488,6 +488,25 @@ int wmain(int argc,wchar_t** argv){try{
   const auto content=symmetry.contentRevision(),h=symmetry.historySize(),r=symmetry.revision();symmetry.setSymmetryCenter({3,.5});CHECK(symmetry.revision()==r+1&&symmetry.contentRevision()==content&&symmetry.historySize()==h);settle(session,symmetry);
   auto after=read("symmetry-metadata.moonsprite");CHECK(after.symmetryCenter&&after.symmetryCenter->first==3&&after.symmetryCenter->second==.5&&after.timeline.cels[0].surface->pixels==before.timeline.cels[0].surface->pixels);CHECK(session.queue.hasSavedRevision({session.ownedId,"",symmetry.revision(),symmetry.contentRevision(),true,true}));project::removeOwnedRecovery(root,session.ownedId);
  }
+ // A stale partial capture remains eligible while input is active and then
+ // writes the newer revision without waiting for another full interval.
+ {
+  using namespace std::chrono;
+  Document edited(1024,1024);
+  edited.beginStroke({1,1},0xff123456);CHECK(edited.commitStroke());
+  editor::RecoverySession retry;retry.ownedId="retry-capture";retry.ownedIdentity=edited.identity();
+  CHECK(retry.tick(edited,settings,root,true).error.empty()&&retry.snapshot&&retry.ticket&&!retry.worker.valid());
+  const auto oldDue=retry.due;
+  edited.beginStroke({2,2},0xffaabbcc);
+  CHECK(retry.tick(edited,settings,root,false).error.empty()&&!retry.ticket&&!retry.snapshot&&retry.due<oldDue);
+  retry.due=steady_clock::time_point{};
+  CHECK(retry.tick(edited,settings,root,false).error.empty()&&retry.due<oldDue&&!retry.ticket);
+  CHECK(edited.commitStroke());retry.due=steady_clock::time_point{};
+  CHECK(retry.tick(edited,settings,root,false).error.empty()&&retry.ticket&&retry.ticket->target.revision==edited.revision());
+  settle(retry,edited);
+  const auto output=read("retry-capture.moonsprite");
+  CHECK(output.timeline.cels.front().surface->pixels==edited.pixels());
+ }
  // Snapshot identity mismatch cancels before a ticket can write a new document.
  editor::RecoverySession stale;stale.identity=first.identity();stale.ownedId="stale";stale.snapshot.emplace(first,"stale");stale.queue.request({"stale","",first.revision(),first.contentRevision(),true,true});stale.ticket=stale.queue.next();settings.enabled=false;
  stale.tick(second,settings,root,false);CHECK(!stale.ticket&&!stale.snapshot&&!stale.worker.valid());

@@ -11,6 +11,13 @@
 #include <cmath>
 #include <stdexcept>
 namespace moon {
+static void paintAdaptiveContrast(ui::Graphics&,gfx::Path&,float,bool,const std::vector<gfx::Rect>*,sk_sp<SkShader>,sk_sp<SkShader>,std::optional<std::pair<gfx::Color,gfx::Color>>);
+void drawBrushPreviewOutline(ui::Graphics& g,gfx::Path& path,float width,std::optional<gfx::Color> color,sk_sp<SkShader> artwork,std::optional<std::pair<gfx::Color,gfx::Color>> checker){
+ if(path.isEmpty())return;const auto matrix=g.matrix();const float sx=std::hypot(matrix.getScaleX(),matrix.getSkewY()),sy=std::hypot(matrix.getSkewX(),matrix.getScaleY());
+ path.offset(sx>0&&int(std::floor(width*sx+.5))%2?.5f/sx:0,sy>0&&int(std::floor(width*sy+.5))%2?.5f/sy:0);
+ if(color){ui::Paint paint(*color);paint.style(ui::Paint::Stroke);paint.strokeWidth(width);paint.antialias(true);g.drawPath(path,paint);}else paintAdaptiveContrast(g,path,width,false,nullptr,{},std::move(artwork),checker);
+}
+
 namespace {
 sk_sp<SkRuntimeEffect> contrastEffect(){
  static const auto effect=[] {

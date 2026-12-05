@@ -2,6 +2,7 @@
 #pragma once
 #include "editor.h"
 #include "native_pointer_frame.h"
+#include "native_ui_motion_layers.h"
 #include "native_canvas_color_sampling.h"
 #include "native_extension_bridge.h"
 
@@ -91,6 +92,26 @@ public:
   }
 
   bool onProcessMessage(ui::Message* msg) override {
+    if(msg->type()==ui::kPaintMessage&&msg->fromFilter()){
+      auto editor=desktop?desktop->editor:nullptr;
+      auto recipient=msg->recipient();
+      if(!editor||!recipient||!recipient->hasAncestor(editor)||
+         !editor->getProperty("moonsprite.floating-document-paint-clip"))return false;
+      auto clip=std::dynamic_pointer_cast<ui_motion::HostPaintClip>(editor->getProperty(ui_motion::HostPaintClip::key));
+      if(!clip)return false;
+      const auto paint=static_cast<ui::PaintMessage*>(msg);
+      const auto visible=clip->clip(*recipient,gfx::Region(paint->rect()));
+      if(visible.size()==1&&visible.bounds()==paint->rect())return false;
+      if(!recipient->isVisible()||visible.isEmpty())return true;
+      // The manager already restricted the backing surface to the original
+      // paint message. Dispatch each visible subrectangle through the widget.
+      for(const auto& rect:visible){
+        ui::PaintMessage fragment(paint->count(),rect);
+        fragment.setDisplay(paint->display());fragment.setRecipient(recipient);
+        recipient->sendMessage(&fragment);
+      }
+      return true;
+    }
     if(msg->fromFilter()&&desktop&&desktop->editor&&processTemporaryColumn(*desktop->editor,msg))return true;
     if(msg->fromFilter()&&desktop&&desktop->editor){observeKeyDisplay(*desktop->editor,msg);desktop->editor->observeDiagnosticInput(msg);}
     if(msg->fromFilter()&&desktop&&desktop->editor&&
@@ -140,10 +161,14 @@ public:
         ui::MouseMessage translated(msg->type(),*mouse,mouse->positionForDisplay(popup->display()));translated.setFromFilter(true);
         if(popup->processDialogGeometry(&translated))return true;
       }
-      if(!desktop || !desktop->editor)return false;const auto target=desktop->editor->display();if(!msg->display() || !target)return false;const auto picked=pickFromScreenPos(mouse->screenPosition());if(!picked || picked->window()!=desktop || !isWidgetClickable(desktop->editor))return false;ui::MouseMessage translated(msg->type(),*mouse,mouse->positionForDisplay(target));desktop->editor->observeTabletInput(&translated);if(desktop->editor->processScrollDrag(&translated))return true;if(desktop->editor->dispatchPanelGesture(&translated))return true;return desktop->editor->beginTimelineOutline(translated);}
+      if(!desktop || !desktop->editor)return false;const auto target=desktop->editor->display();if(!msg->display() || !target)return false;const auto picked=pickFromScreenPos(mouse->screenPosition());if(!picked || picked->window()!=desktop || !isWidgetClickable(desktop->editor))return false;ui::MouseMessage translated(msg->type(),*mouse,mouse->positionForDisplay(target));desktop->editor->observeTabletInput(&translated);if(picked==desktop->editor&&desktop->editor->canvasOwnsPointer(translated.position()))return false;if(desktop->editor->processScrollDrag(&translated))return true;if(desktop->editor->dispatchPanelGesture(&translated))return true;return desktop->editor->beginTimelineOutline(translated);}
 
     if(msg->fromFilter() && (msg->type()==ui::kMouseMoveMessage || msg->type()==ui::kMouseEnterMessage || msg->type()==ui::kMouseLeaveMessage)) {
 
+      const auto* capture=getCapture();
+      if(msg->type()==ui::kMouseMoveMessage&&capture&&capture->getProperty("moonsprite.geometry-capture"))return false;
+      if(msg->type()==ui::kMouseMoveMessage)
+        if(const auto* slider=dynamic_cast<const PixelSlider*>(capture);slider&&slider->colorEditorInteraction)return false;
       if(desktop && desktop->editor) {
 
         std::optional<gfx::Point> position;
@@ -168,19 +193,24 @@ public:
 
       }
 
-      if(refreshCursor)refreshCursor();
+      // SetCursor follows the OS batch. Intermediate moves have their own
+      // positions and must not query/install the same final OS cursor again.
+      if(msg->type()!=ui::kMouseMoveMessage&&refreshCursor)refreshCursor();
       return false;
 
     }
 
     if(msg->type()==ui::kSetCursorMessage && refreshCursor) {
 
-      // Aseprite emits one SetCursor after the OS mouse-event batch. Apply its
-
-      // latest geometry before the same dispatch paints, without a 16ms wait.
-
-      if(desktop && desktop->editor)desktop->editor->flushPanelGeometry();
-      if(auto surface=msg->display())for(auto window:surface->getWindows())NativePointerFrame::flush(*window);
+      // SetCursor terminates the OS mouse batch, before Manager paints it.
+      // Present the current geometry in this paint; timers cover other input.
+      auto* capture=getCapture();
+      auto* editor=desktop?desktop->editor:nullptr;
+      if(editor)NativePointerFrame::flush(*editor);
+      if(capture&&capture!=editor&&capture==getCapture())NativePointerFrame::flush(*capture);
+      if(capture&&capture==getCapture()&&capture->getProperty("moonsprite.geometry-capture")){
+        if(capture==editor)editor->flushPanelGeometry();
+      }
 
       refreshCursor();return true;
 

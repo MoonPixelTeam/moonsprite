@@ -1,11 +1,20 @@
 #include "floating_column_surface.h"
+#include "native_repaint_profile.h"
 #include "ui/message.h"
 #include "ui/resize_event.h"
 #include "ui/paint_event.h"
 namespace moon::editor {
 FloatingColumnSurface::FloatingColumnSurface():ui::Widget(ui::kGenericWidget) {setTransparent(false);setVisible(false);}
 
-void FloatingColumnSurface::onResize(ui::ResizeEvent& ev) {const auto previous=bounds();setBoundsQuietly(ev.bounds());invalidate();if(parent())parent()->invalidateRect(previous);}
+void FloatingColumnSurface::onResize(ui::ResizeEvent& ev) {
+ const auto previous=bounds();
+ setBoundsQuietly(ev.bounds());
+ if(parent()&&previous!=bounds()&&!ScopedGeometryDamage::covers(previous)){
+  gfx::Region exposed(previous);
+  exposed-=gfx::Region(bounds());
+  if(!exposed.isEmpty())parent()->invalidateRegion(exposed);
+ }
+}
 
 bool FloatingColumnSurface::onProcessMessage(ui::Message* msg) {
 

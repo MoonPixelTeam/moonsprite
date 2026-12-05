@@ -93,6 +93,14 @@ int main(){
    shown[2]=false;bottom=locked.layout({0,0,900,600},shown);check(bottom.panel[1].w==200&&bottom.panel[1].x==bottom.canvas.x);
    locked.releaseLockedExtents(Dock::Bottom);check(locked.layout({0,0,900,600},shown).panel[1].w>200);
   }
+  {Model base;base.custom=true;Visibility visible{};for(int id:{2,8,9,11}){visible[id]=true;base.groups[base.groupOf(id)].dock=Dock::Bottom;base.groups[base.groupOf(id)].width=170;}
+   const Rect area{0,0,1200,700};const auto initial=base.layout(area,visible,3);Model moved=base;
+   moved.resizeBottomPair(base,initial,base.groupOf(8),base.groupOf(9),30);const auto after=moved.layout(area,visible,3);
+   check(after.panel[8].w==initial.panel[8].w+30&&after.panel[9].w==initial.panel[9].w-30);
+   check(after.panel[2].w==initial.panel[2].w&&after.panel[11].w==initial.panel[11].w);
+   moved=base;moved.resizeBottomPair(base,initial,base.groupOf(2),base.groupOf(8),25);const auto main=moved.layout(area,visible,3);
+   check(main.panel[2].w==initial.panel[2].w+25&&main.panel[8].w==initial.panel[8].w-25);
+  }
   std::cout<<"Panel docking, groups, visibility, layout and persistence passed\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

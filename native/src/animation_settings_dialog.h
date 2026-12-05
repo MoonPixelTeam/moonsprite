@@ -46,7 +46,7 @@ class AnimationSettingsControls final:public ui::Widget {
  PixelButton *skip_,*enabled_,*playback_,*scope_[2],*colors_[2];
  AnimationSettingNumber* values_[4];PixelSlider* opacity_[2];int shownOpacity_=-1;
  bool colorOpen_=false,rangeFilters_=false;ui::TooltipManager* tips_=nullptr;
- int fieldLeft_=48,minimumWidth_=280;
+ int fieldLeft_=48,minimumWidth_=210;
  int fieldLeft()const{return fieldLeft_;}
  struct Layout{int skipH,section,enabled,enabledH,playback,playbackH,scope,columns,range,opacity,slider,colors;};
  mutable int measuredWidth_=-1;mutable Layout layout_{};
@@ -68,7 +68,7 @@ public:
   for(int i=0;i<2;++i){scope_[i]=button(animationText(*this,i?"layers.onionSkinAllLayers":"layers.onionSkinCurrentLayer"),[this,i]{if(settings_.onion.allLayers==(i!=0))return;settings_.onion.allLayers=i!=0;apply();});colors_[i]=button(U"",[this,i]{color(i);});colors_[i]->skinStyle="color-value";colors_[i]->colorRole=true;bindGlobalColorDrag(*colors_[i],[this,i](std::uint32_t c){(i?settings_.onion.nextColor:settings_.onion.previousColor)=c;apply();});}
   for(int i=0;i<4;++i){auto e=new AnimationSettingNumber(font,skin);values_[i]=e;e->numeric=true;e->maximum=i<2?8:100;e->suffix=i<2?U"":U"%";addChild(e);e->committed=[this,i](double v){commitNumeric(i,v);};e->blur=[e]{e->commit();};e->wheel=[this,i,e](int delta){commitNumeric(i,numeric(i)+delta);e->sync(numeric(i));};if(i>=2)e->focus=[this,i]{openRange(i-2);};}
   for(int i=0;i<2;++i){auto slider=new PixelSlider(font,skin);opacity_[i]=slider;slider->minimum=0;slider->maximum=100;slider->changed=[this,i](int value){commitNumeric(i+2,value);values_[i+2]->sync(numeric(i+2));};addChild(slider);}
-  fieldLeft_=8+std::max({font_.measure(animationText(*this,"layers.onionSkinScope")),font_.measure(animationText(*this,"layers.onionSkinRange")),font_.measure(animationText(*this,"layers.onionSkinOpacity")),font_.measure(animationText(*this,"layers.onionSkinColors"))});minimumWidth_=std::max(280,fieldLeft_+8+2*(std::max({font_.measure(scope_[0]->caption),font_.measure(scope_[1]->caption),font_.measure(animationText(*this,"layers.previous")),font_.measure(animationText(*this,"layers.next")),55})+14));
+  fieldLeft_=8+std::max({font_.measure(animationText(*this,"layers.onionSkinScope")),font_.measure(animationText(*this,"layers.onionSkinRange")),font_.measure(animationText(*this,"layers.onionSkinOpacity")),font_.measure(animationText(*this,"layers.onionSkinColors"))});minimumWidth_=std::max(210,fieldLeft_+8+2*(std::max({font_.measure(scope_[0]->caption),font_.measure(scope_[1]->caption),font_.measure(animationText(*this,"layers.previous")),font_.measure(animationText(*this,"layers.next")),55})+14));
   sync();
  }
  ~AnimationSettingsControls(){if(rangeFilters_){auto manager=ui::Manager::getDefault();manager->removeMessageFilter(ui::kMouseDownMessage,this);manager->removeMessageFilter(ui::kFocusEnterMessage,this);}}

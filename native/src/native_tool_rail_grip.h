@@ -22,9 +22,9 @@ class ToolRailGrip final:public PixelButton {
 public:
  std::function<gfx::Rect()> viewport;std::function<int()> currentSide;std::function<void(int)> commit;
  static int targetAt(gfx::Point point,gfx::Rect frame){const int w=std::max(1,frame.w),h=std::max(1,frame.h),x=std::clamp(point.x-frame.x,0,w),y=std::clamp(point.y-frame.y,0,h);const std::array<int,4> distances{x,w-x,y,h-y};int side=0;for(int i=1;i<4;++i)if(distances[i]<distances[side])side=i;return side;}
- ToolRailGrip(const PixelFont& font,const Skin& skin,const Skin& icons):PixelButton(font,skin,U"",[]{}),skin_(skin),guard_(16,this){iconSkin=&icons;icon="move";skinStyle="icon_button";setId("tool-rail-grip");guard_.Tick.connect([this]{if(down_&&(!hasCapture()||!isEnabled()||!isVisible()))cancel();});}
+ ToolRailGrip(const PixelFont& font,const Skin& skin,const Skin& icons):PixelButton(font,skin,U"",[]{}),skin_(skin),guard_(16,this){iconSkin=&icons;icon="move";skinStyle="icon_button";setTransparent(true);setId("tool-rail-grip");guard_.Tick.connect([this]{if(down_&&(!hasCapture()||!isEnabled()||!isVisible()))cancel();});}
  ~ToolRailGrip()override{cancel();}
- void onPaint(ui::PaintEvent& event)override{PixelButton::onPaint(event);if(down_&&moved_)showPreview();}
+ void onPaint(ui::PaintEvent& event)override{auto& g=*event.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());iconSkin->draw(g,icon,{r.x+(r.w-11)/2,r.y+(r.h-11)/2,11,11},true);if(down_&&moved_)showPreview();}
  bool dragging()const{return down_;}bool moved()const{return moved_;}int candidate()const{return target_;}bool previewVisible()const{return bool(preview_);}gfx::Rect previewBounds()const{return previewRect_;}
  void cancel(){guard_.stop();down_=moved_=false;setSelected(false);if(preview_){if(attached_&&display()==attached_)attached_->removeLayer(preview_);preview_.reset();attached_=nullptr;previewRect_={};}if(hasCapture())releaseMouse();invalidate();}
  bool onProcessMessage(ui::Message* msg)override{

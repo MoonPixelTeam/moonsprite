@@ -22,9 +22,18 @@ struct Workspace {
  void activate(const std::string& id){if(!has(open,id))return;active=id;reconcileMain();}
  void split(const Placement& placement,const IdFactory& ids){
   if(main.empty()||placement.document==placement.target)return;
-  const auto before=main;layout=splitFromTab(layout,main,placement,ids);
+  const auto before=main;
+  // A newly selected tab occupies the main slot before its drag starts. Keep
+  // the previous available tab in that slot when adding this tab as a pane.
+  auto drop=placement;
+  if(placement.document==main&&layout&&!layout->leaf&&contains(layout,main)){
+   for(const auto& candidate:open)if(candidate!=main&&!hidden(candidate)&&!contains(layout,candidate)){
+    layout=replace(layout,main,candidate);if(drop.target==main)drop.target=candidate;main=candidate;break;
+   }
+  }
+  layout=splitFromTab(layout,main,drop,ids);
   if(!has(paneOnly,placement.document))paneOnly.push_back(placement.document);
-  if(before==placement.document){paneOnly.erase(std::remove(paneOnly.begin(),paneOnly.end(),placement.target),paneOnly.end());main=placement.target;if(active==placement.document)active=placement.target;}
+  if(before==placement.document&&main==before){paneOnly.erase(std::remove(paneOnly.begin(),paneOnly.end(),placement.target),paneOnly.end());main=placement.target;if(active==placement.document)active=placement.target;}
  }
  void movePane(const std::string& id,const std::string& target,Direction direction,const IdFactory& ids){if(layout)layout=move(layout,id,target,direction,ids);}
  void reorderReturned(const std::string& id,int index){

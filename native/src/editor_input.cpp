@@ -1,6 +1,7 @@
 #include "editor_device_tools.h"
 #include "editor_touch.h"
 #include "editor.h"
+#include "recent_projects_pane.h"
 #include "modifier_brush_preview.h"
 #include "native_pointer_frame.h"
 #include "modifier_brush_preview.h"
@@ -17,6 +18,7 @@
 #include "ui/property.h"
 
 namespace moon::editor {
+void observeToolStatusGesture(ui::Widget&,ui::Message*,TransformPoint,bool);
 namespace {
 // Scale values and nearest-index semantics from Aseprite render/zoom.cpp
 // (MIT, Igara Studio S.A. / David Capello). Wheel event routing is native.
@@ -87,6 +89,12 @@ void Editor::observeModifierRelease(ui::Message* msg){
   }
 
 bool Editor::onProcessMessage(ui::Message* msg) {
+    if(msg->type()==ui::kMouseMoveMessage&&
+       getProperty("moonsprite.pane-middle-pan")&&processDocumentPanes(msg))return true;
+    if(auto mouse=dynamic_cast<ui::MouseMessage*>(msg);mouse&&documentOpen_&&!homeOpen_&&(msg->type()==ui::kMouseDownMessage||msg->type()==ui::kMouseUpMessage))observeToolStatusGesture(*this,msg,canvasDocumentPoint(mouse->position()),canvasOwnsPointer(mouse->position()));
+    // Focus transitions are queued. A newer press may already have reclaimed focus and capture.
+    if(msg->type()==ui::kFocusLeaveMessage && hasCapture() && manager()->getFocus()==this && currentDocument().strokeActive())return false;
+    if(msg->type()==ui::kFocusLeaveMessage)observeToolStatusGesture(*this,msg,{},false);
     if(brushFeedback_.modifierBrushSize_&&!brushFeedback_.modifierBrushSize_->pressed&&!hasCapture()){if(msg->type()==ui::kMouseLeaveMessage)finishModifierBrushSize();else if(msg->type()==ui::kMouseMoveMessage){auto mouse=static_cast<ui::MouseMessage*>(msg);if(!canvasViewport().contains(mouse->positionForDisplay(display())))finishModifierBrushSize();}}
     // Legacy capture listeners flush before input handlers mutate the tool,
     // gesture or active document; hover movement remains a local preview.
@@ -186,6 +194,10 @@ bool Editor::onProcessMessage(ui::Message* msg) {
     if(routePointerShortcut(msg))return true;
     if(currentDocument().freeTilePlacementActive()&&processFreeTileInput(msg))return true;
     if(processViewRotation(msg))return true;
+    if(currentDocument().hasSelectedGroups()&&msg->type()==ui::kMouseDownMessage){
+      auto mouse=static_cast<ui::MouseMessage*>(msg);
+      if(!mouse->middle()&&!spaceHeld_&&!currentTools().handTool&&!currentTools().zoomTool&&!currentTools().rotateTool&&canvasViewport().contains(mouse->position())&&canvasOwnsPointer(mouse->position()))return true;
+    }
     if(processTextInput(msg))return true;
     if(processSliceInput(msg))return true;
     if(processMoveInput(msg))return true;
@@ -292,13 +304,14 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
     if(msg->type()==ui::kFocusLeaveMessage){if(drawingAnchorDragging_&&!static_cast<ui::FocusMessage*>(msg)->newFocus()){currentView().drawingAnchor=drawingAnchorDragBefore_;drawingAnchorDragging_=false;if(hasCapture())releaseMouse();}if((magicEraserDragging_||airbrushDragging_||smoothDragging_)&&!static_cast<ui::FocusMessage*>(msg)->newFocus())cancelStroke();if(!static_cast<ui::FocusMessage*>(msg)->newFocus()){usageStatistics_.flush();persistUsageStatistics();}panelScrollSpace_=false;finishModifierBrushSize();flushBrushSizePreferences();brushFeedback_.brushPreviewShift_=false;cacheLineConstraint(*this,false);brushFeedback_.modifierCtrl_=brushFeedback_.modifierAlt_=selectionShift_=selectionCtrl_=false;eyedropperHeld_=paletteSamplingHeld_=spaceHeld_=false;}
 
-    if(processPaletteInput(msg))return true;
+    const bool canvasPress=msg->type()==ui::kMouseDownMessage&&!hasCapture()&&canvasOwnsPointer(static_cast<ui::MouseMessage*>(msg)->position());
+    if(!canvasPress&&processPaletteInput(msg))return true;
 
     if(pending_==Pending::PaletteLibrary&&msg->type()==ui::kMouseWheelMessage){auto mouse=static_cast<ui::MouseMessage*>(msg);if(dialogDisplayBounds().contains(mouse->position())){storedPaletteScrollPixels_+=mouse->wheelDelta().y*40*uiScale;layoutModal();invalidateRect(dialogDisplayBounds());return true;}}
 
 
 
-    if(processTimelineInput(msg))return true;
+    if(!canvasPress&&processTimelineInput(msg))return true;
     if(processLiquifyInput(msg))return true;
 
     if(replaceSampling_>=0){
@@ -375,7 +388,7 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
     if(msg->type()==ui::kMouseLeaveMessage){selectionBrushPointer_.reset();invalidateRect(canvasViewport());}
 
-    if(processSizeDrag(msg))return true;
+    if(!canvasPress&&processSizeDrag(msg))return true;
 
     if(brushFeedback_.modifierBrushSize_ && !hasCapture())finishModifierBrushSize();
 
@@ -404,7 +417,13 @@ bool Editor::onProcessMessage(ui::Message* msg) {
       if(symmetryDragging_)finishSymmetryDrag(true);eyedropperHeld_=false;paletteSamplingHeld_=false;if(eyedropperGesture_.active())finishEyedropper();spaceHeld_=false;if(drawingAnchorDragging_){currentView().drawingAnchor=drawingAnchorDragBefore_;drawingAnchorDragging_=false;if(hasCapture())releaseMouse();}if(selectionPivotDragging_){currentView().pivot=selectionPivotStart_;selectionPivotDragging_=false;if(hasCapture())releaseMouse();}if(selectionDragging_ || floatingDragging_)endSelectionGesture(true);// Owned free-tile property dialogs keep previews until their normal close.
       // A released confirmation gradient is not an in-progress pointer stroke.
       // Legacy keeps it registered through menu/window focus changes until a choice/context invalidates it.
-      if(!restorePendingGradientPointer()&&!currentDocument().freeTileInstancePropertiesActive()&&!currentDocument().freeTileSourcePropertiesActive())cancelStroke();updateNavigationCursor();
+      const bool hasGesture=hasCapture()||currentDocument().active()||currentPlayback().playing||
+        currentTools().temporaryBrushCapture||navigation_.pan_.active||sliceDrag_||moveDragging_||
+        liquifyDragging_||smoothDragging_||airbrushDragging_||magicEraserDragging_||
+        shapeDragging_||shapeRequest_||gradientDragging_||gradientPending_||gradientRequest_||fillDragging_||
+        !curveControls_.empty()||!shapeSpec_.polygonPath.empty();
+      if(hasGesture&&!restorePendingGradientPointer()&&!currentDocument().freeTileInstancePropertiesActive()&&!currentDocument().freeTileSourcePropertiesActive()&&!currentDocument().colorAdjustmentActive())cancelStroke();
+      updateNavigationCursor();
 
     }
 
@@ -413,7 +432,12 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
     if(navigation_.pan_.active && !hasCapture()) finishPan(true);
 
-    if(msg->type()==ui::kSetCursorMessage) {updateNavigationCursor();return true;}
+    if(msg->type()==ui::kSetCursorMessage) {
+      // This widget consumes the end-of-OS-batch message before Manager sees
+      // it. Present captured pan/rotation in this frame, not the timer's next.
+      NativePointerFrame::flush(*this);flushPanelGeometry();
+      updateNavigationCursor();return true;
+    }
 
     if(msg->type()==ui::kKeyUpMessage && !spaceHeld_ && marqueeSpaceTarget_) {
 
@@ -624,7 +648,13 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
       if(columnShown(0) && paletteViewportBounds().contains(mouse->position())) {currentDocument().clearPaletteSelection();paletteFocused_=true;paletteFocusedSlot_=paletteSlotAt(mouse->position());refresh();}
 
-      else {paletteFocused_=false;paletteFocusedSlot_.reset();currentDocument().clearPaletteSelection();refresh();}
+      else {
+        const bool hadFocus=paletteFocused_||paletteFocusedSlot_.has_value();
+        paletteFocused_=false;paletteFocusedSlot_.reset();
+        bool cleared=false;
+        if(!currentDocument().palette().selected.empty()){const int column=widgetColumn(frontWidgetAt(mouse->position()));if(column!=1&&(column<4||column>7)){currentDocument().clearPaletteSelection();cleared=true;}}
+        if(hadFocus||cleared)refresh();
+      }
 
     }
 
@@ -672,23 +702,17 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
       const auto mouse=static_cast<ui::MouseMessage*>(msg);
 
-      const auto logical=uiLogical(bounds());
-
       // A number field owns the wheel gesture even inside the tool row. This
-
       // keeps focus/selection visible while changing the value.
-
-      for(auto child:children())if(auto entry=dynamic_cast<PixelEntry*>(child))
-
-        if(entry->isVisible() && entry->isEnabled() && !entry->isReadOnly() && (entry->numeric || entry->wheel) &&
-
-           !mouse->ctrlPressed() && !mouse->cmdPressed() && mouse->wheelDelta().y &&
-
-           entry->bounds().contains(mouse->position()) &&
-
-           (!scrollViewports_.count(entry) || scrollViewports_.at(entry).contains(mouse->position())) &&
-
-           entry->onProcessMessage(msg))return true;
+      if(!mouse->ctrlPressed()&&!mouse->cmdPressed()&&mouse->wheelDelta().y){
+        for(auto child:children()){
+          if(!child->bounds().contains(mouse->position())||!child->isVisible()||!child->isEnabled())continue;
+          auto entry=dynamic_cast<PixelEntry*>(child);
+          if(!entry||entry->isReadOnly()||(!entry->numeric&&!entry->wheel))continue;
+          const auto viewport=scrollViewports_.find(entry);
+          if((viewport==scrollViewports_.end()||viewport->second.contains(mouse->position()))&&entry->onProcessMessage(msg))return true;
+        }
+      }
 
       if(advancedMode_!=2 && mouse->position().x>=bounds().x+workspaceLayout(uiLogical(bounds())).workX*uiScale && mouse->position().y>=bounds().y+optionsTop()*uiScale && mouse->position().y<bounds().y+(optionsTop()+Layout::optionsHeight)*uiScale && !mouse->ctrlPressed() && !mouse->cmdPressed()) {
 
@@ -714,8 +738,8 @@ bool Editor::onProcessMessage(ui::Message* msg) {
           const bool restoreQuick=bool(shortcutTemporaryRestore_);
           if(restoreQuick){shortcutTemporaryRestore_();shortcutTemporaryRestore_={};shortcutTemporaryId_.clear();}
           if((currentDocument().layer().kind!="tilemap"||currentDocument().tilemapMode()!=tiles::Mode::Paint) && modifierBrushSupported() && !currentDocument().active() && !selectionDragging_ && !floatingDragging_ && !shapeDragging_)
-            setModifierBrushSize((currentTools().liquifyTool?currentTools().liquifyOptions.radius:currentTools().airbrushTool?currentTools().airbrushSettings.scatterRadius:currentTools().smoothTool?currentTools().smoothBrush.size:currentTools().brushProfiles[currentTools().eraser?1:0].size)+(mouse->wheelDelta().y<0?1:-1)*(runtimePreferences_.flag("editing.brushSizeWheelReversed")?-1:1));
-          if(restoreQuick)syncShortcutTools(*mouse);
+            {setProperty(std::make_shared<ui::Property>("moonsprite.brush-wheel-sizing"));setModifierBrushSize((currentTools().liquifyTool?currentTools().liquifyOptions.radius:currentTools().airbrushTool?currentTools().airbrushSettings.scatterRadius:currentTools().smoothTool?currentTools().smoothBrush.size:currentTools().brushProfiles[currentTools().eraser?1:0].size)+(mouse->wheelDelta().y<0?1:-1)*(runtimePreferences_.flag("editing.brushSizeWheelReversed")?-1:1));updateNavigationCursor();}
+          if(restoreQuick){syncShortcutTools(*mouse);refresh(RefreshScope(unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));updateNavigationCursor();}
           return true;
         }
 
@@ -742,7 +766,9 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
     }
 
-    if(!advancedActive() && docking_.custom && pending_==Pending::None && msg->type()==ui::kMouseDownMessage){const auto m=static_cast<ui::MouseMessage*>(msg);const auto rc=uiLogical(bounds());const auto geometry=columnGeometry(rc);for(int id=0;id<panels::columnCount;++id)if(geometry.shown[id] && docking_.groups[docking_.groupOf(id)].dock==panels::Dock::Floating){auto r=geometry.panel[id];if(uiPhysical(gfx::Rect(rc.x+r.x,rc.y+r.y,r.w,r.h)).contains(m->position()))return true;}}
+    // Foreground canvas ownership, not overlap with a background column,
+    // decides whether a floating document can start drawing.
+
 
     if(pending_==Pending::None && (msg->type()==ui::kMouseDownMessage || msg->type()==ui::kMouseMoveMessage || msg->type()==ui::kMouseUpMessage)) {
 
@@ -753,6 +779,7 @@ bool Editor::onProcessMessage(ui::Message* msg) {
       if(!canvasOwnsPointer(mouse->position()) && !(canvasGesture && hasCapture()))return ui::Widget::onProcessMessage(msg);
 
       if(msg->type()==ui::kMouseMoveMessage && !selectionSyntheticMove_)selectionAutoPan(mouse->position());selectionPointerPosition_=mouse->position();brushFeedback_.brushPreviewShift_=ordinaryBrushTool()?moveModifierHeld("lineConnectionMode",*mouse):mouse->shiftPressed();cacheLineConstraint(*this,moveModifierHeld("constrainLineDirections",*mouse));brushFeedback_.modifierCtrl_=mouse->ctrlPressed() || mouse->cmdPressed(); auto p=canvasPoint(mouse->position());
+      if(currentDocument().hasSelectedGroups()&&!currentTools().handTool&&!currentTools().zoomTool&&!currentTools().rotateTool&&!spaceHeld_&&!mouse->middle()&&canvasViewport().contains(mouse->position()))return true;
       if(currentTools().selectionTool&&currentTools().selectionKind==4&&!floatingDragging_&&tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);if(mapped)p={int(mapped->local.x),int(mapped->local.y)};else if(msg->type()==ui::kMouseDownMessage||msg->type()==ui::kMouseMoveMessage)return true;}
 
       if(brushFeedback_.modifierBrushSize_ && hasCapture()){
@@ -883,13 +910,14 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
       if(currentTools().fillTool && msg->type()==ui::kMouseDownMessage && (mouse->left() || mouse->right()) && !spaceHeld_ && !currentTools().handTool && canvasViewport().contains(mouse->position()) && canvasDocumentContains(mouse->position())){hideTimelineSelectionGuides();paletteFocused_=false;currentDocument().clearPaletteSelection();requestFocus();currentPlayback().playing=false;strokeButton_=mouse->button();try{Point fillPoint=p;if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);if(!mapped)return true;fillPoint={int(mapped->local.x),int(mapped->local.y)};}fillPoint=gridSnapPoint(fillPoint);fillCommitted_=currentDocument().fillPatternPixels(fillPoint,mouse->right()?currentDocument().palette().secondary:ink_,currentTools().fillPattern,currentTools().fillOptions);if(fillCommitted_){recentDrag_.reset();paintedRecent(RecentPaintKind::Fill,mouse->right()?currentDocument().palette().secondary:ink_,true);publishNativeOperation(*this,"fill.completed",currentDocument().identity());}fillDragging_=fillCommitted_;if(fillDragging_)captureMouse();}catch(const std::exception& e){status_=U"填充失败："+unicodeText(e.what());}refresh();return true;}
 
-      if(msg->type()==ui::kMouseDownMessage && !currentDocument().active() && canvasViewport().contains(mouse->position()) &&
+      if(msg->type()==ui::kMouseDownMessage && (!currentDocument().active() || currentDocument().floating()) && !selectionDragging_ && !floatingDragging_ && canvasViewport().contains(mouse->position()) &&
 
          (mouse->middle() || (mouse->left() && (spaceHeld_ || currentTools().handTool)))) {
 
         requestFocus();captureMouse();
 
         navigation_.pan_.begin({mouse->position().x,mouse->position().y},{currentView().canvas.x,currentView().canvas.y});
+        for(auto bar:quickBars_)if(bar&&bar->isVisible())bar->invalidate();
 
         invalidateRect(canvasViewport()); // Remove the old brush preview before reuse.
 
@@ -960,6 +988,16 @@ bool Editor::onProcessMessage(ui::Message* msg) {
       const bool freeTileSourceEdit=ordinaryBrushTool()&&currentDocument().layer().kind=="free-tile"&&!currentDocument().freeTilePaintMode()&&currentDocument().activeMaskId().empty()&&currentDocument().layer().freeTiles&&!currentDocument().layer().freeTiles->sources.empty();
       if(msg->type()==ui::kMouseDownMessage && !currentDocument().active() && (mouse->left() || mouse->right()) && !spaceHeld_ && !currentTools().handTool && canvasViewport().contains(mouse->position()) && canvasDocumentContains(mouse->position()) && (currentDocument().rasterToolsAvailable()||(ordinaryBrushTool()&&currentDocument().maskBrushAvailable())||freeTileSourceEdit||(ordinaryBrushTool()&&currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="tilemap"&&!currentDocument().hasSelectedGroups()&&!currentDocument().layerEffectivelyLocked(currentDocument().layer())&&currentDocument().layerEffectivelyVisible(currentDocument().layer())))) {
 
+        const bool paintsTiles=currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="tilemap"&&currentDocument().tilemapMode()==tiles::Mode::Paint;
+        static constexpr auto transparentBrushHint=U"笔刷不透明度为 0%，调高后即可绘制";
+        const auto brush=activeStrokeBrush();
+        if(ordinaryBrushTool()&&!paintsTiles&&brush.opacity==0&&brush.ink!=InkMode::CopyAlphaColor){
+          status_=transparentBrushHint;
+          invalidateRect(statusBounds());
+          return true;
+        }
+        if(status_==transparentBrushHint){status_.clear();invalidateRect(statusBounds());}
+
         hideTimelineSelectionGuides();paletteFocused_=false;const bool hadSelection=!currentDocument().palette().selected.empty();currentDocument().clearPaletteSelection();requestFocus(); captureMouse(); strokeButton_=mouse->button();
 
         const auto revision=currentDocument().contentRevision();const bool wasDirty=currentDocument().dirty();
@@ -1006,9 +1044,19 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
       }
 
-      if(currentDocument().active() && msg->type()==ui::kMouseMoveMessage) {const auto revision=currentDocument().contentRevision();updateDynamicBrush(mouse,gridSnapBrush(p));brushFeedback_.brushStrokeLast_=isoBrushStroke_?Point{isoBrushLast_.x,isoBrushLast_.y}:gridSnapBrush(p);brushFeedback_.brushStrokePointer_=mouse->position();invalidateStrokePixels(revision);return true;}
+      if(currentDocument().active() && msg->type()==ui::kMouseMoveMessage) {
+        const auto revision=currentDocument().contentRevision();const auto snapped=gridSnapBrush(p);
+        updateDynamicBrush(mouse,snapped);brushFeedback_.brushStrokeLast_=isoBrushStroke_?Point{isoBrushLast_.x,isoBrushLast_.y}:snapped;
+        brushFeedback_.brushStrokePointer_=mouse->position();invalidateStrokePixels(revision);return true;
+      }
 
-      if(currentDocument().active() && msg->type()==ui::kMouseUpMessage && mouse->button()==strokeButton_) {const auto revision=currentDocument().contentRevision();if(mouse->position()!=brushFeedback_.brushStrokePointer_){updateDynamicBrush(mouse,gridSnapBrush(p));brushFeedback_.brushStrokeLast_=isoBrushStroke_?Point{isoBrushLast_.x,isoBrushLast_.y}:gridSnapBrush(p);}
+      if(currentDocument().active() && msg->type()==ui::kMouseUpMessage && mouse->button()==strokeButton_) {
+        const auto revision=currentDocument().contentRevision();
+        const bool wasDirty=currentDocument().dirty();
+        if(mouse->position()!=brushFeedback_.brushStrokePointer_){
+          const auto snapped=gridSnapBrush(p);updateDynamicBrush(mouse,snapped);
+          brushFeedback_.brushStrokeLast_=isoBrushStroke_?Point{isoBrushLast_.x,isoBrushLast_.y}:snapped;
+        }
 
         auto baseline=currentDocument().strokeBaselinePoints();invalidateStrokePixels(revision);const bool changed=([&]{Document::HistoryLabelScope historyLabel(currentDocument(),currentTools().eraser?U"橡皮擦":U"绘制");return currentDocument().commitStroke();})();
 
@@ -1018,14 +1066,17 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
         releaseMouse();layoutCanvasScrollBars();
 
-        if(changed){layoutLayers();invalidateTimelineGrid();}
+        if(changed){syncHistoryPanel();layoutLayers();invalidateTimelineGrid();}
         if(currentDocument().layer().kind=="free-tile")syncTilesetPanel();
 
         commands_[3]->setEnabled(currentDocument().canUndo());commands_[4]->setEnabled(currentDocument().canRedo());
 
         if(previewPanel_ && previewPanel_->isVisible())previewPanel_->invalidate();
 
-        layoutDocumentTab();invalidateRect(toDisplay(gfx::Rect(0,Layout::documentY,uiLogical(clientBounds()).w,Layout::projectTabHeight+Layout::frame)));
+        if(wasDirty!=currentDocument().dirty()){
+          layoutDocumentTab();
+          invalidateRect(toDisplay({0,Layout::documentY,uiLogical(clientBounds()).w,Layout::projectTabHeight+Layout::frame}));
+        }
 
         const auto damage=brushPreviewDamage(paletteMousePosition_);if(!damage.isEmpty())invalidateRect(damage);
 

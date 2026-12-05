@@ -16,7 +16,7 @@ class CelPropertiesDialog final:public PixelDialog {
 public:
  ~CelPropertiesDialog(){zLabel_->cancelDrag();}
  CelPropertiesDialog(const PixelFont& font,const Skin& skin,const Skin& icons,double opacity,int z,std::function<void(double,int)> changed,std::shared_ptr<PreferencesLanguage> language={},std::size_t targetCount=1,int frameNumber=1):PixelDialog(skin,"",ui::PopupWindow::ClickBehavior::CloseOnClickInOtherWindow),font_(font),skin_(skin),zIndex_(z),changed_(std::move(changed)){
-  if(language)setProperty(language);targetCount_=targetCount;frameNumber_=frameNumber;title_=text(targetCount>1?"timeline.multipleCelProperties":"timeline.celPropertiesNumbered");if(const auto at=title_.find(U"{number}");at!=std::u32string::npos)title_.replace(at,8,unicodeText(std::to_string(frameNumber)));
+  setProperty(std::make_shared<ui::Property>("moonsprite.block-canvas-cursor"));if(language)setProperty(language);targetCount_=targetCount;frameNumber_=frameNumber;title_=text(targetCount>1?"timeline.multipleCelProperties":"timeline.celPropertiesNumbered");if(const auto at=title_.find(U"{number}");at!=std::u32string::npos)title_.replace(at,8,unicodeText(std::to_string(frameNumber)));
   setAutoRemap(false);setWantFocus(true);opacity_=new PixelSlider(font,skin);opacity_->value=int(std::floor(opacity*100+.5));opacity_->changed=[this](int value){changed_(value/100.,zIndex_);};addChild(opacity_);
   z_=new ScriptNumberEntry(font,skin,z,-999,999,1,false);z_->changed=[this](double value){zIndex_=int(std::trunc(value));if(z_->value()!=zIndex_)z_->sync(zIndex_);changed_(opacity_->value/100.,zIndex_);};z_->submitted=[this]{closeWindow(nullptr);};z_->cancel=[this]{closeWindow(nullptr);};addChild(z_);zLabel_=new ScriptNumberLabel([this]{return z_;});addChild(zLabel_);
 

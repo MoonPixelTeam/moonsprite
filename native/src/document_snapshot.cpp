@@ -11,9 +11,23 @@ DocumentSnapshot::DocumentSnapshot(const Document& d,std::string newProjectId)
     ProjectBrushResource copy;copy.metadata=resource.metadata;const auto& b=resource.brush;
     copy.brush.width=b.width;copy.brush.height=b.height;copy.brush.sourceX=b.sourceX;copy.brush.sourceY=b.sourceY;copy.brush.intrinsicSize=b.intrinsicSize;brushes_.push_back(std::move(copy));
   }
-  for(const auto& layer:d.timeline().state().layers)layerGeometry_.emplace(layer.id,d.displayedLayerGeometry(layer.id));
+  const auto& layers=d.timeline().state().layers;
+  layerGeometry_.reserve(layers.size());
+  for(const auto& layer:layers)layerGeometry_.emplace(layer.id,d.displayedLayerGeometry(layer.id));
 }
-bool DocumentSnapshot::matches(const Document& d)const{for(const auto& layer:d.timeline().state().layers){const auto found=layerGeometry_.find(layer.id);if(found==layerGeometry_.end()||found->second!=d.displayedLayerGeometry(layer.id))return false;}const auto center=d.storedSymmetryCenter();return !d.active() && pixelFormat_==d.pixelFormat() && colorMode_==d.colorMode() && identity_==d.identity() && revision_==d.revision() && contentRevision_==d.contentRevision() && symmetry_.x==center.x && symmetry_.y==center.y && loop_==d.animationLoop() && showPixelGrid_==d.showPixelGrid() && showCustomGrid_==d.showCustomGrid() && customGrid_==d.customGrid() && panel_==d.layerPanelState() && raster_.matches(d.timeline().state());}
+bool DocumentSnapshot::matches(const Document& d)const{
+  if(d.active()||identity_!=d.identity()||revision_!=d.revision()||contentRevision_!=d.contentRevision())return false;
+  const auto center=d.storedSymmetryCenter();
+  if(pixelFormat_!=d.pixelFormat()||colorMode_!=d.colorMode()||symmetry_.x!=center.x||symmetry_.y!=center.y||
+     loop_!=d.animationLoop()||showPixelGrid_!=d.showPixelGrid()||showCustomGrid_!=d.showCustomGrid()||!(customGrid_==d.customGrid()))return false;
+  const auto& state=d.timeline().state();
+  if(layerGeometry_.size()!=state.layers.size()||!(panel_==d.layerPanelState())||!raster_.matches(state))return false;
+  for(const auto& layer:state.layers){
+    const auto saved=layerGeometry_.find(layer.id);
+    if(saved==layerGeometry_.end()||saved->second!=d.displayedLayerGeometry(layer.id))return false;
+  }
+  return true;
+}
 bool DocumentSnapshot::advance(const Document& d,std::chrono::steady_clock::time_point deadline){
   const auto progress=advanceChecked(d,deadline);
   if(progress==Progress::SourceChanged)throw std::logic_error("Document changed during snapshot");
@@ -21,6 +35,10 @@ bool DocumentSnapshot::advance(const Document& d,std::chrono::steady_clock::time
 }
 DocumentSnapshot::Progress DocumentSnapshot::advanceChecked(const Document& d,std::chrono::steady_clock::time_point deadline){
   const bool allowProgress=std::chrono::steady_clock::now()<deadline;
+  if(!allowProgress&&!complete_){
+    if(d.active()||identity_!=d.identity()||revision_!=d.revision()||contentRevision_!=d.contentRevision())return Progress::SourceChanged;
+    return Progress::Pending;
+  }
   if(!matches(d))return Progress::SourceChanged;
   if(complete_)return Progress::Complete;
   const auto before=raster_.copiedPixels();

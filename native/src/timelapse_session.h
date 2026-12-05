@@ -12,6 +12,7 @@ inline std::filesystem::path legacyLibraryRoot(){wchar_t path[32768]{};const DWO
 class Session {
  std::filesystem::path root_,legacy_,oldExecutable_;std::string store_;CaptureQueue queue_;SmartState smart_;std::uint64_t generation_=0,undoGeneration_=0,lastContent_=(std::numeric_limits<std::uint64_t>::max)();std::string lastFrame_;Mode mode_=Mode::Smart;bool enabled_=false,undo_=false;
  std::shared_ptr<const FrozenPixels> previousPixels_;int previousWidth_=0,previousHeight_=0;
+ void pauseAfterCaptureFailure(Document& d,std::string message){error=std::move(message);d.mutableTimelapseSettings().enabled=false;d.markTimelapseModified();}
  CaptureQueue::Valid valid(){return [this](const Prepared& p){return p.generation==generation_&&(!p.undoStep||p.undoGeneration==undoGeneration_);};}
  CaptureQueue::Commit commit(Document& d){return [this,&d](Frame f,Mode mode){try{append(d.mutableTimelapseSettings(),smart_,std::move(f),mode);}catch(const CapacityError& e){error=e.what();}d.markTimelapseModified();};}
 struct EmbeddedResult {std::optional<Reference> local;std::string error;};
@@ -79,7 +80,31 @@ public:
  void settingsChanged(Document& d){auto& s=d.mutableTimelapseSettings();normalize(s);if(mode_!=s.mode||!s.enabled)smart_.reset();else if(undo_!=s.recordUndoSteps)++undoGeneration_;mode_=s.mode;enabled_=s.enabled;undo_=s.recordUndoSteps;d.markTimelapseModified();}
  void restoreSettings(const Settings& s){++generation_;++undoGeneration_;resetPersistence();smart_.reset();previousPixels_.reset();lastContent_=(std::numeric_limits<std::uint64_t>::max)();lastFrame_.clear();mode_=s.mode;enabled_=s.enabled;undo_=s.recordUndoSteps;error.clear();}
  void clear(Document& d){++generation_;++undoGeneration_;resetPersistence();smart_.reset();d.mutableTimelapseSettings().snapshots.clear();lastContent_=(std::numeric_limits<std::uint64_t>::max)();lastFrame_.clear();previousPixels_.reset();error.clear();d.markTimelapseModified();}
- void capture(Document& d,bool undoStep)noexcept{try{auto& s=d.mutableTimelapseSettings();if(!s.enabled||playback||(undoStep&&!s.recordUndoSteps))return;const auto revision=d.contentRevision();if(lastContent_==revision&&lastFrame_==d.frame().id)return;Prepared prepared;prepared.mode=s.mode;prepared.undoStep=undoStep;prepared.generation=generation_;prepared.undoGeneration=undoGeneration_;prepared.capturedAt=double(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());const bool sameSource=previousPixels_&&previousWidth_==d.width()&&previousHeight_==d.height()&&lastFrame_==d.frame().id;const auto dirty=sameSource?d.recordingDirtySince(lastContent_):std::optional<PixelRegion>{};prepared.changeScore=!dirty?1:(std::max)(.01,(std::min)(1.,double(dirty->w)*dirty->h/(double(d.width())*d.height())));PixelPreparation prepare(d,s.quality,sameSource?previousPixels_:nullptr,dirty,true);while(!prepare.advance(d,std::chrono::steady_clock::now()+std::chrono::milliseconds(4)))if(!prepare.matches(d))throw std::runtime_error("Document changed during committed recording capture");prepared.pixels=prepare.finish();const auto frozen=prepared.pixels;if(!queue_.enqueue(std::move(prepared),"timelapse-"+recordingUuid())){s.enabled=false;error=queue_.error;d.markTimelapseModified();return;}lastContent_=revision;lastFrame_=d.frame().id;previousPixels_=frozen;previousWidth_=d.width();previousHeight_=d.height();d.acknowledgeRecordingCapture();}catch(const std::exception& e){error=e.what();d.mutableTimelapseSettings().enabled=false;d.markTimelapseModified();}catch(...){error="Recording capture failed";d.mutableTimelapseSettings().enabled=false;d.markTimelapseModified();}}
+ void capture(Document& d,bool undoStep)noexcept{
+  try{
+   const auto& s=d.timelapseSettings();
+   if(!s.enabled||playback||(undoStep&&!s.recordUndoSteps))return;
+   const auto revision=d.contentRevision();
+   if(lastContent_==revision&&lastFrame_==d.frame().id)return;
+   const auto size=captureDimensions(d.width(),d.height(),s.quality);
+   if(!queue_.canPrepare(size.width,size.height)){pauseAfterCaptureFailure(d,queue_.error);return;}
+   Prepared prepared;prepared.mode=s.mode;prepared.undoStep=undoStep;
+   prepared.generation=generation_;prepared.undoGeneration=undoGeneration_;
+   prepared.capturedAt=double(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+   const bool sameSource=previousPixels_&&previousWidth_==d.width()&&previousHeight_==d.height()&&lastFrame_==d.frame().id;
+   const auto dirty=sameSource?d.recordingDirtySince(lastContent_):std::optional<PixelRegion>{};
+   prepared.changeScore=!dirty?1:(std::max)(.01,(std::min)(1.,double(dirty->w)*dirty->h/(double(d.width())*d.height())));
+   PixelPreparation prepare(d,s.quality,sameSource?previousPixels_:nullptr,dirty,true);
+   while(!prepare.advance(d,std::chrono::steady_clock::now()+std::chrono::milliseconds(4)))
+    if(!prepare.matches(d))throw std::runtime_error("Document changed during committed recording capture");
+   prepared.pixels=prepare.finish();
+   const auto frozen=prepared.pixels;
+   if(!queue_.enqueue(std::move(prepared),"timelapse-"+recordingUuid())){pauseAfterCaptureFailure(d,queue_.error);return;}
+   lastContent_=revision;lastFrame_=d.frame().id;previousPixels_=frozen;
+   previousWidth_=d.width();previousHeight_=d.height();d.acknowledgeRecordingCapture();
+  }catch(const std::exception& e){pauseAfterCaptureFailure(d,e.what());}
+  catch(...){pauseAfterCaptureFailure(d,"Recording capture failed");}
+ }
  void poll(Document& d){
  try{queue_.poll(valid(),commit(d));pollPersistence(d);}
  catch(const std::exception& e){embeddedBlocked_=true;embeddedError_=e.what();}

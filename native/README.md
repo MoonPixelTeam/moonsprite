@@ -3,7 +3,7 @@
 已提供 Windows x64 原生绘图原型：C++17 + Aseprite MIT UI + laf + Skia，没有 WebView2。双击 [start-native.bat](start-native.bat) 启动当前深色分层界面。
 
 - [功能需求基线](docs/requirements-baseline/README.md)：从旧版 Demo 提取功能语义、兼容边界和验收场景。
-- [现有版本](../legacy/README.md)：功能和工程数据的对照。
+- 旧版源码及开发文档在 `legacy` 分支的 `legacy/`。
 - [全代码 legacy 对照审查](docs/legacy-architecture-audit.md)：已修偏差、逐文件来源及尚未完成项。当前不是完整 legacy 迁移，不能通过完全一致性验收。
 - [性能框架与全功能承接计划](docs/performance-framework.md)：统一快照/后台任务、渲染/缓存/历史边界及全部需求性能矩阵；[当前性能审计与修复](docs/performance-audit-2026-10-15.md)。
 
@@ -57,3 +57,8 @@ pwsh -File scripts/build.ps1
 快速绘制、松笔及拖动画布的 Aseprite 代码对照、修复和像素验证见 [绘制与拖动性能](docs/drawing-pan-performance.md)。
 
 全界面交互卡顿的公共命中检测原因、修复及同程序对照见 [交互性能记录](docs/interaction-performance-2026-10-18.md)。
+
+
+## 旧版构建输入
+
+使用完整 Git 历史克隆仓库。CMake 配置时自动恢复固定提交的旧版素材和测试输入到本地忽略的 `legacy/`。单独运行素材导入、兼容脚本或来源检查前，可先运行 `python scripts/prepare-legacy-reference.py`。脚本仅补齐缺失文件，保留现有旧版源码和本地资料。浅克隆需先补齐历史。

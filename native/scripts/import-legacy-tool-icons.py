@@ -30,9 +30,23 @@ for path in sorted(source.glob(args.pattern)):
     for definition in svg.findall('{http://www.w3.org/2000/svg}defs'):
         for gradient in definition:
             gradients[gradient.attrib['id']] = gradient
-    for element in svg:
-        if element.tag.endswith('defs'): continue
-        assert element.tag.endswith('path')
+    def shapes(parent, inherited_fill='currentColor'):
+        for child in parent:
+            fill = child.attrib.get('fill', inherited_fill)
+            if child.tag.endswith('defs'):
+                continue
+            if child.tag.endswith('g'):
+                yield from shapes(child, fill)
+            elif child.tag.endswith('rect'):
+                x, y = float(child.attrib.get('x', 0)), float(child.attrib.get('y', 0))
+                w, h = float(child.attrib['width']), float(child.attrib['height'])
+                yield ET.Element('path', {'fill': fill, 'd': f'M{x} {y}h{w}v{h}h{-w}z',
+                                          'fill-opacity': child.attrib.get('fill-opacity', '1')})
+            else:
+                assert child.tag.endswith('path'), path
+                child.attrib.setdefault('fill', fill)
+                yield child
+    for element in shapes(svg):
         color = element.attrib['fill'].lstrip('#')
         gradient = gradients.get(color[5:-1]) if color.startswith('url(#') else None
         if gradient is not None: color = 'ffffff'

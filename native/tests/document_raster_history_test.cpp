@@ -936,8 +936,15 @@ __declspec(noinline) void verifyAbsentShape(){
   SelectionMask selection{1,1,18,18,std::vector<unsigned char>(324,1)};selection.mask[3*18+3]=0;d.previewSelection(selection);reference.previewSelection(selection);d.symmetryAxes.vertical=reference.symmetryAxes.vertical=true;d.markSaved();const auto h=d.historySize(),rev=d.contentRevision(),count=d.timeline().state().cels.size();
   ShapeSpec spec;spec.kind=mode==0?ShapeKind::Line:mode==1?ShapeKind::Rectangle:mode==2?ShapeKind::RectangleOutline:mode==3?ShapeKind::Ellipse:ShapeKind::EllipseOutline;spec.bounds={3,4,10,10};spec.strokeWidth=3;spec.start={3,4};spec.end={13,12};spec.brush={3,100,BrushShape::Square};if(mode==4)spec.bounds.angle=25;if(mode>=5){spec.kind=mode==5?ShapeKind::Polygon:ShapeKind::Freeform;spec.polygonPath={{3,4},{12,4},{12,13},{3,13}};}
   CHECK(d.beginShapePreview()&&d.updateShapePreview(spec,ink));CHECK(d.timeline().state().cels.size()==count&&d.historySize()==h&&d.contentRevision()==rev&&!d.dirty());d.cancelShapePreview();CHECK(!d.shapeActive()&&!d.activeSurfaceIfPresent());
-  CHECK(d.beginShapePreview()&&d.updateShapePreview(spec,ink)&&reference.beginShapePreview()&&reference.updateShapePreview(spec,ink));CHECK(*d.gradientPreviewPixels()==*reference.gradientPreviewPixels());spec.bounds.x+=1;spec.end.x-=1;CHECK(d.updateShapePreview(spec,ink)&&reference.updateShapePreview(spec,ink));CHECK(*d.gradientPreviewPixels()==*reference.gradientPreviewPixels());const auto expected=*d.gradientPreviewPixels();
-  CHECK(d.commitShapePreview()&&reference.commitShapePreview()&&d.canvasPixels()==expected&&d.historySize()==h+1&&d.timeline().state().cels.size()==count+1);const auto id=d.cel().id;d.undo();CHECK(d.cel().id==id&&d.canvasPixels()==std::vector<Pixel>(400));d.redo();CHECK(d.cel().id==id&&d.canvasPixels()==expected);
+  CHECK(d.beginShapePreview()&&d.updateShapePreview(spec,ink)&&reference.beginShapePreview()&&reference.updateShapePreview(spec,ink));CHECK(*d.gradientPreviewPixels()==*reference.gradientPreviewPixels());spec.bounds.x+=1;spec.end.x-=1;CHECK(d.updateShapePreview(spec,ink)&&reference.updateShapePreview(spec,ink));CHECK(*d.gradientPreviewPixels()==*reference.gradientPreviewPixels());
+  // Legacy displays the contour separately from the committed raster. The
+  // corresponding existing blank Cel is the commit reference, including erase.
+  const bool committed=reference.commitShapePreview();
+  const auto expected=reference.canvasPixels();
+  CHECK(d.commitShapePreview()==committed&&d.canvasPixels()==expected);
+  if(!committed){CHECK(d.historySize()==h&&d.timeline().state().cels.size()==count&&!d.activeSurfaceIfPresent());continue;}
+  CHECK(d.historySize()==h+1&&d.timeline().state().cels.size()==count+1);
+  const auto id=d.cel().id;d.undo();CHECK(d.cel().id==id&&d.canvasPixels()==std::vector<Pixel>(400));d.redo();CHECK(d.cel().id==id&&d.canvasPixels()==expected);
  }
  for(bool masked:{false,true}){auto document=std::make_unique<Document>(8,6);auto& d=*document;RasterHistoryFixture::emptyActiveSlot(d);if(masked)d.previewSelection(SelectionMask{0,0,8,6,std::vector<unsigned char>(48)});d.markSaved();ShapeSpec spec;spec.bounds={1,1,3,3};CHECK(d.beginShapePreview()&&d.updateShapePreview(spec,masked?0xff123456:0));CHECK(!d.commitShapePreview()&&!d.activeSurfaceIfPresent()&&d.timeline().state().cels.empty()&&!d.dirty()&&d.historySize()==0);}
 }
@@ -1145,7 +1152,107 @@ __declspec(noinline) void verifyAbsentBrushBindings(){
   unchanged();CHECK(d.canvasPixels()[18]==0xff123456);d.undo();unchanged();CHECK(d.canvasPixels()[18]==0);d.redo();unchanged();CHECK(d.canvasPixels()[18]==0xff123456);
  }
 }
-int main(){try{RasterHistoryFixture::groupPreparationAtomicity();RasterHistoryFixture::localTerminalPreparation();RasterHistoryFixture::leafRetainedCompensation();RasterHistoryFixture::leafRetainedReapply();RasterHistoryFixture::leafLinkedWriteOrdering();RasterHistoryFixture::palettePreparedOwnership();RasterHistoryFixture::rollbackLateFailure();RasterHistoryFixture::structuralSiblingFailure();RasterHistoryFixture::replayFailureFocus();RasterHistoryFixture::structuralLateFailure();RasterHistoryFixture::scalarLateFailure();RasterHistoryFixture::snapshotLateFailure();RasterHistoryFixture::structuralSurfaceTransferFailure();RasterHistoryFixture::animationSelectionSnapshot();RasterHistoryFixture::snapshotPreflightFailure();RasterHistoryFixture::celMetadataFailure();RasterHistoryFixture::indexPreparationFailure();RasterHistoryFixture::celMetadataSuccess();RasterHistoryFixture::contentTargetFailure();RasterHistoryFixture::contentTargetSuccess();RasterHistoryFixture::frameReplayFailure();RasterHistoryFixture::frameReplaySuccess();RasterHistoryFixture::historyShapeFailure();RasterHistoryFixture::compoundReplayCompensation();RasterHistoryFixture::resourceReplayPreparation();RasterHistoryFixture::pixelReplayFailure();RasterHistoryFixture::terminalHistoryContract();RasterHistoryFixture::historyDamageBoundary();RasterHistoryFixture::surfaceReplayFailure();RasterHistoryFixture::surfaceReplaySuccess();verifyAbsentBrushBindings();verifyRepeatedClipboardRegions();verifyFreeTileBlankFrameFromAbsent();verifyAbsentGradientBudget();verifyLinkedAbsentTools();verifyLinkedAbsentBrush();verifyUnrelatedLinkedLayersAbsentTools();verifyPasteMissingAnchorDirect();verifySelectionPasteInactiveMissing();verifyCelPasteMissingDestination();verifyCompactFrameBudget();verifyLinkedFrameAbsentTarget();verifyBlankFrameGeometry();verifyFrameFromAbsentSlot();verifyConnectAcrossAbsentSlot();verifyAbsentGeometryRollback();verifyAbsentFrameGeometry();verifyAbsentDisconnect();verifyAbsentStrokeBudget();verifyAbsentSmooth();verifyAbsentFloatingCenter();verifyAbsentPaste();verifyAbsentHoverComposition();verifyAbsentSelectionBrush();verifySparseMigration();constexpr Pixel ink=0xfff07929;
+__declspec(noinline) void verifyLargeAbsentBrushStorage(){
+ constexpr int size=1024;
+ constexpr Pixel ink=0xa0554422;
+ for(bool perfect:{false,true}){
+  auto sparse=std::make_unique<Document>(size,size);
+  auto dense=std::make_unique<Document>(size,size);
+  auto& target=*sparse;
+  RasterHistoryFixture::emptyActiveSlot(target);
+  target.markSaved();
+  const auto originalRevision=target.revision();
+  const auto originalHistory=target.historyPosition();
+  BrushOptions brush{1,53,BrushShape::Square};
+  brush.perfectPixels=perfect;
+
+  target.beginStroke({500,500},0,brush);
+  CHECK(!target.commitStroke());
+  CHECK(!target.activeSurfaceIfPresent()&&!target.dirty()&&target.revision()==originalRevision);
+  target.beginStroke({500,500},ink,brush);
+  CHECK(target.activeSurfaceIfPresent()->pixels.size()<size*size/16);
+  CHECK(raster::readWorld(*target.activeSurfaceIfPresent(),500,500)!=0);
+  target.updateStroke({496,500});
+  target.updateStroke({496,498});
+  target.cancelStroke();
+  CHECK(!target.activeSurfaceIfPresent()&&!target.dirty()&&target.historyPosition()==originalHistory);
+
+  for(auto* doc:{sparse.get(),dense.get()}){
+   doc->beginStroke({500,500},ink,brush);
+   // Grow on both sides of the initial raster and cross its original strides.
+   for(auto point:{Point{232,500},Point{232,504},Point{778,504}})doc->updateStroke(point);
+  }
+  CHECK(!target.timeline().findCel(target.layer().id,target.frame().id));
+  const auto drawn=dense->canvasPixels();
+  CHECK(target.canvasPixels()==drawn);
+  CHECK(target.commitStroke());
+  CHECK(target.canvasPixels()==drawn&&target.activeSurface().pixels.size()<size*size/2);
+  CHECK(target.historyPosition()==originalHistory+1);
+  target.undo();
+  CHECK(target.canvasPixels()==std::vector<Pixel>(std::size_t(size)*size));
+  target.redo();
+  CHECK(target.canvasPixels()==drawn);
+ }
+}
+
+__declspec(noinline) void verifyExistingLocalBrushStorage(){
+ constexpr int size=1024;
+ constexpr Pixel originalInk=0xff224466,ink=0xc0335577;
+ auto sparse=std::make_unique<Document>(size,size);
+ timeline::Surface original;
+ original.width=8;
+ original.height=4;
+ original.offsetX=-2;
+ original.offsetY=510;
+ original.storageOriginX=17;
+ original.storageOriginY=-9;
+ original.pixels.resize(32);
+ original.pixels[9]=originalInk;
+ RasterHistoryFixture::install(*sparse,original);
+ auto dense=std::make_unique<Document>(size,size);
+ auto denseSource=raster::expanded(original,{0,0,size,size});
+ CHECK(denseSource);
+ RasterHistoryFixture::install(*dense,std::move(*denseSource));
+ sparse->markSaved();
+
+ const auto identity=sparse->activeSurface().pixels.identity();
+ const auto baseline=sparse->canvasPixels();
+ const auto history=sparse->historyPosition();
+ BrushOptions brush{1,67,BrushShape::Square};
+ brush.perfectPixels=true;
+ sparse->beginStroke({2,511},ink,brush);
+ CHECK(sparse->activeSurface().pixels.identity()==identity);
+ sparse->updateStroke({2,512});
+ sparse->updateStroke({240,512});
+ CHECK(sparse->activeSurface().pixels.size()>original.pixels.size());
+ sparse->cancelStroke();
+ CHECK(sparse->activeSurface().pixels.identity()==identity);
+ CHECK(sparse->activeSurface().storageOriginX==original.storageOriginX);
+ CHECK(sparse->activeSurface().storageOriginY==original.storageOriginY);
+ CHECK(sparse->activeSurface().pixels==original.pixels);
+ CHECK(sparse->canvasPixels()==baseline&&!sparse->dirty()&&sparse->historyPosition()==history);
+
+ for(auto* doc:{sparse.get(),dense.get()}){
+  doc->beginStroke({2,511},ink,brush);
+  doc->updateStroke({2,512});
+  doc->updateStroke({240,512});
+ }
+ const auto expected=dense->canvasPixels();
+ CHECK(sparse->canvasPixels()==expected);
+ CHECK(sparse->commitStroke());
+ const auto& grown=sparse->activeSurface();
+ CHECK(grown.pixels.size()<std::size_t(size)*size/4);
+ CHECK(raster::readWorld(grown,-1,511)==originalInk);
+ CHECK(grown.storageOriginX.value()-grown.offsetX==19);
+ CHECK(grown.storageOriginY.value()-grown.offsetY==-519);
+ sparse->undo();
+ CHECK(sparse->canvasPixels()==baseline);
+ CHECK(raster::readWorld(sparse->activeSurface(),-1,511)==originalInk);
+ sparse->redo();
+ CHECK(sparse->canvasPixels()==expected);
+}
+
+int main(){try{verifyExistingLocalBrushStorage();verifyLargeAbsentBrushStorage();RasterHistoryFixture::groupPreparationAtomicity();RasterHistoryFixture::localTerminalPreparation();RasterHistoryFixture::leafRetainedCompensation();RasterHistoryFixture::leafRetainedReapply();RasterHistoryFixture::leafLinkedWriteOrdering();RasterHistoryFixture::palettePreparedOwnership();RasterHistoryFixture::rollbackLateFailure();RasterHistoryFixture::structuralSiblingFailure();RasterHistoryFixture::replayFailureFocus();RasterHistoryFixture::structuralLateFailure();RasterHistoryFixture::scalarLateFailure();RasterHistoryFixture::snapshotLateFailure();RasterHistoryFixture::structuralSurfaceTransferFailure();RasterHistoryFixture::animationSelectionSnapshot();RasterHistoryFixture::snapshotPreflightFailure();RasterHistoryFixture::celMetadataFailure();RasterHistoryFixture::indexPreparationFailure();RasterHistoryFixture::celMetadataSuccess();RasterHistoryFixture::contentTargetFailure();RasterHistoryFixture::contentTargetSuccess();RasterHistoryFixture::frameReplayFailure();RasterHistoryFixture::frameReplaySuccess();RasterHistoryFixture::historyShapeFailure();RasterHistoryFixture::compoundReplayCompensation();RasterHistoryFixture::resourceReplayPreparation();RasterHistoryFixture::pixelReplayFailure();RasterHistoryFixture::terminalHistoryContract();RasterHistoryFixture::historyDamageBoundary();RasterHistoryFixture::surfaceReplayFailure();RasterHistoryFixture::surfaceReplaySuccess();verifyAbsentBrushBindings();verifyRepeatedClipboardRegions();verifyFreeTileBlankFrameFromAbsent();verifyAbsentGradientBudget();verifyLinkedAbsentTools();verifyLinkedAbsentBrush();verifyUnrelatedLinkedLayersAbsentTools();verifyPasteMissingAnchorDirect();verifySelectionPasteInactiveMissing();verifyCelPasteMissingDestination();verifyCompactFrameBudget();verifyLinkedFrameAbsentTarget();verifyBlankFrameGeometry();verifyFrameFromAbsentSlot();verifyConnectAcrossAbsentSlot();verifyAbsentGeometryRollback();verifyAbsentFrameGeometry();verifyAbsentDisconnect();verifyAbsentStrokeBudget();verifyAbsentSmooth();verifyAbsentFloatingCenter();verifyAbsentPaste();verifyAbsentHoverComposition();verifyAbsentSelectionBrush();verifySparseMigration();constexpr Pixel ink=0xfff07929;
  // Original legacy history.test.ts dense RGBA expansion input and expected pixels.
  {Document d(64,64);RasterHistoryFixture::dense(d,ink);RasterHistoryFixture::expand(d,{-8,-6,64,64});d.undo();CHECK(raster::readWorld(surface(d),10,12)==0&&raster::readWorld(surface(d),41,35)==0);d.redo();CHECK(raster::readWorld(surface(d),10,12)==ink&&raster::readWorld(surface(d),41,35)==ink);CHECK(surface(d).width==72&&surface(d).offsetX==-8);}
  // Native runs can cross captured rows; splitting preserves both rows after a stride change.
@@ -1209,7 +1316,9 @@ int main(){try{RasterHistoryFixture::groupPreparationAtomicity();RasterHistoryFi
   SelectionMask selection{0,0,20,20,std::vector<unsigned char>(400,1)};selection.mask[4*20+4]=0;d.commitSelection({},selection);dense.commitSelection({},selection);d.symmetryAxes.vertical=dense.symmetryAxes.vertical=true;d.markSaved();dense.markSaved();const auto h=d.historySize(),rev=d.contentRevision();const auto original=surface(d);const auto before=dense.pixels();
   ShapeSpec spec;spec.kind=mode==0?ShapeKind::Line:mode==1?ShapeKind::Rectangle:mode==2?ShapeKind::RectangleOutline:mode==3?ShapeKind::Ellipse:ShapeKind::EllipseOutline;spec.bounds={3,4,10,10};spec.strokeWidth=3;spec.start={3,4};spec.end={13,12};spec.brush={3,100,BrushShape::Square};if(mode==4)spec.bounds.angle=25;if(mode>=5){spec.kind=mode==5?ShapeKind::Polygon:ShapeKind::Freeform;spec.polygonPath={{3,4},{12,4},{12,13},{3,13}};spec.brush.ink=InkMode::LockAlpha;}
   CHECK(d.beginShapePreview()&&d.updateShapePreview(spec,0x800000ff));CHECK(surface(d).pixels==original.pixels&&surface(d).width==original.width&&surface(d).offsetX==original.offsetX&&!d.dirty()&&d.historySize()==h&&d.contentRevision()==rev);d.cancelShapePreview();CHECK(!d.shapeActive()&&surface(d).pixels==original.pixels);
-  CHECK(d.beginShapePreview()&&d.updateShapePreview(spec,0x800000ff));auto moved=spec;moved.bounds.x+=1;moved.start.x+=1;moved.end.x+=1;CHECK(d.updateShapePreview(moved,0x800000ff)&&d.updateShapePreview(spec,0x800000ff));CHECK(dense.beginShapePreview()&&dense.updateShapePreview(spec,0x800000ff));const auto expected=*dense.gradientPreviewPixels();CHECK(*d.gradientPreviewPixels()==expected);CHECK(d.commitShapePreview()&&d.historySize()==h+1);CHECK(d.cel().linkedCelId==link&&d.timeline().resolveSurface(d.cel().id).source->id==owner);CHECK(raster::readWorld(surface(d),-2,-1)==0xff0000ff&&raster::readWorld(surface(d),-1,0)==0x00030201&&raster::readWorld(surface(d),4,4)==0x00112233);
+  CHECK(d.beginShapePreview()&&d.updateShapePreview(spec,0x800000ff));auto moved=spec;moved.bounds.x+=1;moved.start.x+=1;moved.end.x+=1;CHECK(d.updateShapePreview(moved,0x800000ff)&&d.updateShapePreview(spec,0x800000ff));CHECK(dense.beginShapePreview()&&dense.updateShapePreview(spec,0x800000ff));CHECK(*d.gradientPreviewPixels()==*dense.gradientPreviewPixels());
+  CHECK(dense.commitShapePreview());const auto expected=dense.canvasPixels();
+  CHECK(d.commitShapePreview()&&d.historySize()==h+1);CHECK(d.cel().linkedCelId==link&&d.timeline().resolveSurface(d.cel().id).source->id==owner);CHECK(raster::readWorld(surface(d),-2,-1)==0xff0000ff&&raster::readWorld(surface(d),-1,0)==0x00030201&&raster::readWorld(surface(d),4,4)==0x00112233);
   for(int y=0;y<20;++y)for(int x=0;x<20;++x)CHECK(raster::readWorld(surface(d),x,y)==expected[y*20+x]);d.undo();for(int y=0;y<20;++y)for(int x=0;x<20;++x)CHECK(raster::readWorld(surface(d),x,y)==before[y*20+x]);d.redo();for(int y=0;y<20;++y)for(int x=0;x<20;++x)CHECK(raster::readWorld(surface(d),x,y)==expected[y*20+x]);
  }
  {Document d(512,512);timeline::Surface s;s.width=s.height=100;s.offsetX=s.offsetY=100;s.pixels.resize(10000);RasterHistoryFixture::install(d,s);ShapeSpec shape;shape.kind=ShapeKind::Rectangle;shape.bounds={100,100,1,1};CHECK(d.beginShapePreview()&&d.updateShapePreview(shape,ink)&&d.commitShapePreview());CHECK(surface(d).width==100&&surface(d).height==100&&surface(d).offsetX==100&&surface(d).offsetY==100);}

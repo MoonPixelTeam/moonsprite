@@ -32,8 +32,8 @@
     "h": 3,
     "y": 0,
     "x": 164,
-    "source": "User timeline reference 857e9d16 / approved existing rendering, exact pixel extraction of existing appearance; user-requested color harmony update: ordinary background #202635, pixel geometry preserved",
-    "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
+    "source": "User 49aa3505-7130-4cd1-ab51-d83329787137 exact RGBA border and center slices",
+    "usage": "Timeline interior frame; cell grid overlaps border"
   },
   {
     "id": "timeline.line",
@@ -48,10 +48,10 @@
     "id": "timeline.dot",
     "w": 7,
     "h": 7,
-    "y": 0,
-    "x": 188,
-    "source": "User supplied codex-clipboard-7287196b-d385-447e-aaf4-b78de48a4632.png; exact 7x7 RGBA copy preserved in native/assets/utility-icons/timeline-cel-content.png",
-    "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
+    "y": 796,
+    "x": 0,
+    "source": "User supplied 2026-12-04 exact RGBA assets: cel42e130b6, selection198d7817, grid7fce442a; atlas copy with original alpha",
+    "usage": "Timeline public skin material; grid top-left7x7 nine slice from13x13 reference"
   },
   {
     "id": "menu_bar",
@@ -64,11 +64,11 @@
   },
   {
     "id": "menu_item",
-    "w": 3,
-    "h": 3,
-    "y": 0,
-    "x": 212,
-    "source": "User timeline reference 857e9d16 / approved existing rendering, exact pixel extraction of existing appearance",
+    "w": 1,
+    "h": 1,
+    "y": 859,
+    "x": 115,
+    "source": "User latest74792321 exact menu RGBA material",
     "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
   },
   {
@@ -1785,21 +1785,21 @@
   },
   {
     "id": "panel_outer",
-    "x": 76,
-    "y": 16,
-    "w": 9,
-    "h": 9,
-    "source": "native/assets/themes/moonsprite-dark/ATTRIBUTION.md; README.md; dialog-materials.md (user approved native pixel skin)",
+    "x": 112,
+    "y": 856,
+    "w": 7,
+    "h": 7,
+    "source": "User latest74792321 exact menu RGBA material",
     "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
   },
   {
     "id": "panel_content",
-    "x": 88,
-    "y": 16,
-    "w": 9,
-    "h": 9,
-    "source": "native/assets/themes/moonsprite-dark/ATTRIBUTION.md; README.md; dialog-materials.md (user approved native pixel skin)",
-    "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
+    "x": 89,
+    "y": 856,
+    "w": 3,
+    "h": 3,
+    "source": "User 07a42b81-67c1-401c-9da6-7dcdc1b5bcf7 exact RGBA border and center slices",
+    "usage": "Shared column interior frame"
   },
   {
     "id": "panel_tab_join_left",
@@ -1821,12 +1821,12 @@
   },
   {
     "id": "dialog_frame",
-    "x": 0,
-    "y": 36,
+    "x": 100,
+    "y": 900,
     "w": 5,
-    "h": 26,
-    "source": "native/assets/themes/moonsprite-dark/ATTRIBUTION.md; README.md; dialog-materials.md (user approved native pixel skin)",
-    "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
+    "h": 24,
+    "source": "Userd3bc3a61 dialog reference: exact frame/title/body RGBA, example text and button excluded",
+    "usage": "Shared PixelDialog frame"
   },
   {
     "id": "icon_button_normal",
@@ -1834,8 +1834,8 @@
     "y": 64,
     "w": 11,
     "h": 11,
-    "source": "User codex-clipboard-bf450a85-c8b3-4d92-942a-3df9b9fcf334.png; four exact 11x11 tiles, shared by text/icon buttons. normal, hover, held (before release), checked are distinct.",
-    "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
+    "source": "User2026-12-05 bbcee2cf exact RGBA strip: normal,hover,pressed,selected left to right",
+    "usage": "Shared buttons/text buttons/icon buttons normal"
   },
   {
     "id": "icon_button_hot",
@@ -1843,8 +1843,8 @@
     "y": 64,
     "w": 11,
     "h": 11,
-    "source": "User codex-clipboard-bf450a85-c8b3-4d92-942a-3df9b9fcf334.png; four exact 11x11 tiles, shared by text/icon buttons. normal, hover, held (before release), checked are distinct.",
-    "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
+    "source": "User2026-12-05 bbcee2cf exact RGBA strip: normal,hover,pressed,selected left to right",
+    "usage": "Shared buttons/text buttons/icon buttons hot"
   },
   {
     "id": "icon_button_selected",
@@ -1852,53 +1852,53 @@
     "y": 64,
     "w": 11,
     "h": 11,
-    "source": "User codex-clipboard-bf450a85-c8b3-4d92-942a-3df9b9fcf334.png; four exact 11x11 tiles, shared by text/icon buttons. normal, hover, held (before release), checked are distinct.",
-    "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
+    "source": "User2026-12-05 bbcee2cf exact RGBA strip: normal,hover,pressed,selected left to right",
+    "usage": "Shared buttons/text buttons/icon buttons selected"
   },
   {
     "id": "slider_normal",
-    "x": 16,
-    "y": 80,
+    "x": 49,
+    "y": 856,
     "w": 5,
     "h": 15,
-    "source": "User codex-clipboard-7c620c7a-5f78-4471-9816-ecba60305eea.png; text-free columns 0,113,100,113,114, all 15 rows; fixed 2px borders.",
-    "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
+    "source": "User 2026-12-05 exact RGBA reference codex-clipboard-339c267a-0fac-4f07-9d95-1d874f1e080a.png; remove only repeated interior and sample text",
+    "usage": "Shared native control material"
   },
   {
     "id": "slider_fill",
-    "x": 40,
-    "y": 80,
-    "w": 3,
-    "h": 13,
-    "source": "User codex-clipboard-7c620c7a-5f78-4471-9816-ecba60305eea.png; text-free crop x=1..3,y=1..13; fixed 1px left/top/bottom highlight.",
-    "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
+    "x": 56,
+    "y": 856,
+    "w": 5,
+    "h": 15,
+    "source": "User 2026-12-05 exact RGBA reference codex-clipboard-339c267a-0fac-4f07-9d95-1d874f1e080a.png; remove only repeated interior and sample text",
+    "usage": "Shared native control material"
   },
   {
     "id": "role_button_normal",
-    "x": 48,
-    "y": 80,
-    "w": 5,
+    "x": 0,
+    "y": 856,
+    "w": 7,
     "h": 21,
-    "source": "native/assets/themes/moonsprite-dark/ATTRIBUTION.md; README.md; dialog-materials.md (user approved native pixel skin)",
-    "usage": "native/src/main.cpp; native/src/theme_atlas.cpp: named theme patches"
+    "source": "User 2026-12-05 exact RGBA reference codex-clipboard-376a7463-6bae-4a43-ad76-65a71869f815.png; remove only repeated interior and sample text",
+    "usage": "Shared native control material"
   },
   {
     "id": "selection.normal",
-    "x": 0,
-    "y": 528,
+    "x": 16,
+    "y": 796,
     "w": 26,
     "h": 26,
-    "source": "native/assets/themes/moonsprite-dark/selection-reference.png; user reference e5d94664; exact crop x=0,y=0,w=26,h=26; preserves black borders and white alpha (normal 200, hover 255)",
-    "usage": "Reusable 3px nine-slice outer selection overlay (black/white/black); src/native_widgets.cpp paletteCell"
+    "source": "User supplied 2026-12-04 exact RGBA assets: cel42e130b6, selection198d7817, grid7fce442a; atlas copy with original alpha",
+    "usage": "Timeline public skin material; grid top-left7x7 nine slice from13x13 reference"
   },
   {
     "id": "selection.hover",
-    "x": 32,
-    "y": 528,
+    "x": 64,
+    "y": 796,
     "w": 26,
     "h": 26,
-    "source": "native/assets/themes/moonsprite-dark/selection-reference.png; user reference e5d94664; exact crop x=28,y=0,w=26,h=26; preserves black borders and white alpha (normal 200, hover 255)",
-    "usage": "Reusable 3px nine-slice outer selection overlay (black/white/black); src/native_widgets.cpp paletteCell"
+    "source": "User 2026-12-04: same supplied selection198d7817 geometry/RGB, nonzero alpha set255 only for hovered state; transparent center preserved",
+    "usage": "Timeline public skin material; grid top-left7x7 nine slice from13x13 reference"
   },
   {
     "usage": "palette foreground top-left / background bottom-right; small for size 0/1, medium 2/3, large 4",
@@ -2014,7 +2014,7 @@
     "h": 3,
     "x": 0,
     "y": 576,
-    "source": "User requested coordinated layer panel colors; existing approved active #171A21 and hover #2F3136 relocated into sheet",
+    "source": "User2026-12-05 layer171a21 background ->202635",
     "usage": "native/src/native_widgets.cpp and native/src/main.cpp: independently hovered timeline backgrounds"
   },
   {
@@ -2028,12 +2028,12 @@
   },
   {
     "id": "timeline.linked-dot",
-    "x": 188,
-    "y": 0,
+    "x": 0,
+    "y": 796,
     "w": 7,
     "h": 7,
-    "source": "User requested linked-cel capsule: reuse exact timeline.dot ball with horizontal 3/1/3 nine-slice middle extension",
-    "usage": "native/src/main.cpp: adjacent canonical linked cel marker"
+    "source": "User supplied 2026-12-04 exact RGBA assets: cel42e130b6, selection198d7817, grid7fce442a; atlas copy with original alpha",
+    "usage": "Timeline public skin material; grid top-left7x7 nine slice from13x13 reference"
   },
   {
     "id": "project_tab_active",
@@ -2271,12 +2271,12 @@
   },
   {
     "id": "switch.container",
-    "x": 0,
-    "y": 682,
-    "w": 81,
+    "x": 27,
+    "y": 856,
+    "w": 6,
     "h": 17,
-    "source": "C:\\Users\\23105\\AppData\\Local\\Temp\\codex-clipboard-c6f8a655-49fe-4ed4-9b29-b0f90ef3698c.png first empty container 81x17; SHA256=cf1376a7f640a22b1df23a15ebd8f1ccb1014b3e092c9f5eda35942aa9b5193a",
-    "usage": "PixelSwitch mandatory label container; 2px fixed frame; no example text or icons baked into sheet"
+    "source": "User 2026-12-05 exact RGBA reference codex-clipboard-fb4d51ec-136e-4f39-bdb2-9488381e1244.png; remove only repeated interior and sample text",
+    "usage": "Shared native control material"
   },
   {
     "id": "checkbox.unchecked",
@@ -2356,44 +2356,44 @@
     "y": 64,
     "w": 11,
     "h": 11,
-    "source": "User codex-clipboard-bf450a85-c8b3-4d92-942a-3df9b9fcf334.png; third tile, held before release.",
-    "usage": "native/src/native_widgets.cpp: button.pressed/text_button.pressed/icon_button.pressed"
+    "source": "User2026-12-05 bbcee2cf exact RGBA strip: normal,hover,pressed,selected left to right;3px fixed frame encloses inset shadow;5px stretchable center",
+    "usage": "Shared buttons/text buttons/icon buttons pressed"
   },
   {
     "id": "role_button_hover",
-    "x": 0,
-    "y": 728,
-    "w": 5,
+    "x": 9,
+    "y": 856,
+    "w": 7,
     "h": 21,
-    "source": "color-role-states-reference.png; exact blank-column extraction; left hover/right held",
-    "usage": "src/native_widgets.cpp"
+    "source": "User 2026-12-05 exact RGBA reference codex-clipboard-376a7463-6bae-4a43-ad76-65a71869f815.png; remove only repeated interior and sample text",
+    "usage": "Shared native control material"
   },
   {
     "id": "role_button_pressed",
-    "x": 8,
-    "y": 728,
+    "x": 18,
+    "y": 856,
     "w": 7,
     "h": 21,
-    "source": "color-role-states-reference.png right tile; user codex-clipboard-c6146008-d838-43f8-9d22-b06a77e8d80f.png; exact blank-column extraction preserving RGBA, held before release",
-    "usage": "src/native_widgets.cpp"
+    "source": "User 2026-12-05 exact RGBA reference codex-clipboard-376a7463-6bae-4a43-ad76-65a71869f815.png; remove only repeated interior and sample text",
+    "usage": "Shared native control material"
   },
   {
     "id": "entry_normal",
-    "x": 24,
-    "y": 728,
+    "x": 35,
+    "y": 856,
     "w": 5,
     "h": 16,
-    "source": "input-states-reference.png; user 4b9d6f1c; exact blank-column nine-slice, shared by entry and dropdown",
-    "usage": "src/native_widgets.cpp"
+    "source": "User 2026-12-05 exact RGBA reference codex-clipboard-20055f9a-5747-4501-9557-6033e1c07970.png; remove only repeated interior and sample text",
+    "usage": "Shared native control material"
   },
   {
     "id": "entry_hover",
-    "x": 32,
-    "y": 728,
+    "x": 42,
+    "y": 856,
     "w": 5,
     "h": 16,
-    "source": "input-states-reference.png; user 4b9d6f1c; exact blank-column nine-slice, shared by entry and dropdown",
-    "usage": "src/native_widgets.cpp"
+    "source": "User 2026-12-05 exact RGBA reference codex-clipboard-20055f9a-5747-4501-9557-6033e1c07970.png; remove only repeated interior and sample text",
+    "usage": "Shared native control material"
   },
   {
     "id": "switch.container.hover",
@@ -2548,5 +2548,94 @@
     "source": "legacy/src/renderer/src/styles.css .lua-script-radio-row > button/i; CSS box conversion via native/scripts/import-legacy-lua-radio.ps1",
     "usage": "Lua radio button; native theme colors and shared 2px caption gap"
   },
-  {"id": "palette_resize_grip", "x": 0, "y": 788, "w": 3, "h": 5, "source": "User reference codex-clipboard-19e18b40-b0dd-4d26-9e03-943d44d91bbe.png: exact black handle pixels x126..131 y55..64 at2x; transparent center", "usage": "Shared palette-resize button paint; no surrounding button frame"}
+  {
+    "id": "palette_resize_grip",
+    "x": 0,
+    "y": 788,
+    "w": 3,
+    "h": 5,
+    "source": "User reference codex-clipboard-19e18b40-b0dd-4d26-9e03-943d44d91bbe.png: exact black handle pixels x126..131 y55..64 at2x; transparent center",
+    "usage": "Shared palette-resize button paint; no surrounding button frame"
+  },
+  {
+    "id": "timeline.dot-dark",
+    "x": 0,
+    "y": 804,
+    "w": 7,
+    "h": 7,
+    "source": "User supplied 2026-12-04 exact RGBA assets: cel42e130b6, selection198d7817, grid7fce442a; atlas copy with original alpha",
+    "usage": "Timeline public skin material; grid top-left7x7 nine slice from13x13 reference"
+  },
+  {
+    "id": "timeline.linked-dot-dark",
+    "x": 0,
+    "y": 804,
+    "w": 7,
+    "h": 7,
+    "source": "User supplied 2026-12-04 exact RGBA assets: cel42e130b6, selection198d7817, grid7fce442a; atlas copy with original alpha",
+    "usage": "Timeline public skin material; grid top-left7x7 nine slice from13x13 reference"
+  },
+  {
+    "id": "timeline.cell",
+    "x": 48,
+    "y": 796,
+    "w": 7,
+    "h": 7,
+    "source": "User supplied 2026-12-04 exact RGBA assets: cel42e130b6, selection198d7817, grid7fce442a; atlas copy with original alpha",
+    "usage": "Timeline public skin material; grid top-left7x7 nine slice from13x13 reference"
+  },
+  {
+    "id": "timeline.insert-left",
+    "x": 112,
+    "y": 796,
+    "w": 5,
+    "h": 7,
+    "source": "User5dbe4487-759b-4f11-b63f-86d0b4a98d69 exact5x7 RGBA; right horizontally reflected",
+    "usage": "Physical-pixel layer insertion cue"
+  },
+  {
+    "id": "timeline.insert-right",
+    "x": 120,
+    "y": 796,
+    "w": 5,
+    "h": 7,
+    "source": "User5dbe4487-759b-4f11-b63f-86d0b4a98d69 exact5x7 RGBA; right horizontally reflected",
+    "usage": "Physical-pixel layer insertion cue"
+  },
+  {
+    "id": "column_frame",
+    "x": 60,
+    "y": 900,
+    "w": 5,
+    "h": 8,
+    "source": "User10f184e3 exact floating base RGBA; bottom424F67 boundary and decorative tail retained",
+    "usage": "Shared floating column base and dialog material"
+  },
+  {
+    "id": "column_embedded",
+    "x": 0,
+    "y": 900,
+    "w": 5,
+    "h": 5,
+    "source": "User 313e3f4f-2cc0-4911-a100-8cd9f3da9308 exact RGBA border and center slices",
+    "usage": "Shared embedded column base"
+  },
+  {
+    "id": "tooltip",
+    "x": 100,
+    "y": 856,
+    "w": 8,
+    "h": 8,
+    "source": "User2026-12-05 codex-clipboard-81252539-2be1-44ba-9e54-6017f3a77b6f.png top8x8 exact RGBA",
+    "usage": "Native tooltip shared nine-slice background"
+  },
+  {
+    "id": "menu_frame",
+    "x": 112,
+    "y": 856,
+    "w": 7,
+    "h": 7,
+    "source": "User latest74792321 exact menu RGBA material",
+    "usage": "Shared context menus, top menus and dropdown popups"
+  }
 ]

@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "recent_projects_pane.h"
 #include "recovery_store.h"
 #include "editor_recovery_discard.h"
 #include "recovery_commit.h"
@@ -42,7 +43,7 @@ void Editor::smokeHomeRecoveries(){
  loadHomeSection();refresh();check(recentPane_->count()==2,"Recovery cards not populated");
  auto index=[&](const std::string& id){for(std::size_t i=0;i<recoveryCatalog_.rows().size();++i)if(recoveryCatalog_.rows()[i].id==id)return i;throw std::runtime_error("Missing recovery row");};
  auto until=GetTickCount64()+8000;while(!recentPane_->smokePreview(index("complete"))&&GetTickCount64()<until)Sleep(5);check(recentPane_->smokePreview(index("complete")),"Recovery preview not uploaded");
- check(recentPane_->smokeCard(0).h==90*uiScale,"Recovery four-line geometry");
+ check(recentPane_->smokeCard(0).h==62*uiScale,"Recovery four-line geometry");
  const int restoreLocale=runtimePreferences_.index("general.language.Select");for(int locale=0;locale<9;++locale){runtimePreferences_.set("general.language.Select",std::to_string(locale));refresh();recentPane_->smokeOpen(index("broken"));auto expected=preferenceMessage(*this,U"workspace.recovery.restoreError");const auto marker=expected.find(U"{name}");if(marker!=std::u32string::npos)expected.replace(marker,6,U"损坏草稿");check(pending_==Pending::OpenError&&recoveryCatalog_.find("broken")&&status_==expected,"Localized corrupt recovery must retain record and error");resolve(false);}runtimePreferences_.set("general.language.Select",std::to_string(restoreLocale));refresh();
  ui::Manager::getDefault()->dispatchMessages();writeSmokeFrame(display()->nativeSurface().get(),recentSettingsOverride_/"home-recovery-smoke.bmp");
  recentPane_->smokeOpen(index("complete"));check(pending_==Pending::None&&currentDocument().dirty()&&currentPath().empty()&&currentDocument().pixels()==savedPixels&&currentRecovery().originId=="complete"&&currentRecovery().ownedId=="complete","Recovery restore pixels, source ownership and unsaved state");

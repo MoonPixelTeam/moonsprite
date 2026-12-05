@@ -62,10 +62,25 @@ void Editor::applyDeferredHistoryPosition(){
  if(result.error)std::rethrow_exception(result.error);
 }
 void Editor::syncHistoryPanel(){
- if(!historyList_)return;const bool languageChanged=configurePreferencesLanguage(*historyList_,assets_,runtimePreferences_.index("general.language.Select"));const auto identity=documentOpen_?currentDocument().identity():0;const bool changedDocument=identity!=historyShownDocument_;const auto revision=currentDocument().historyRevision();if(!languageChanged&&!changedDocument&&revision==historyShownRevision_&&historyShownDisplayRevision_==historyDisplayRevision_)return;
+ if(!historyList_||!documentOpen_||homeOpen_||!columnShown(8))return;
+ const auto identity=currentDocument().identity();
+ const bool changedDocument=identity!=historyShownDocument_;
+ const auto revision=currentDocument().historyRevision();
+ const bool languageChanged=configurePreferencesLanguage(*historyList_,assets_,runtimePreferences_.index("general.language.Select"));
+ if(!languageChanged&&!changedDocument&&revision==historyShownRevision_&&historyShownDisplayRevision_==historyDisplayRevision_)return;
  if(changedDocument&&historyShownDocument_)historyScrollByDocument_[historyShownDocument_]=historyList_->scroll();const bool restore=changedDocument&&historyScrollByDocument_.count(identity);const auto timeline=currentDocument().historyTimeline();std::vector<HistoryListRow> rows;if(documentOpen_)for(const auto& entry:historyVisibleEntries(timeline,hiddenHistoryTypes_))rows.push_back({entry.position,entry.position==0?preferenceMessage(*historyList_,U"history.start"):entry.label,entry.position==timeline.position,entry.position>timeline.position,false});historyShownDocument_=identity;historyShownRevision_=revision;historyShownDisplayRevision_=historyDisplayRevision_;historyList_->setRows(std::move(rows),!restore&&(!languageChanged||changedDocument));if(restore)historyList_->setScroll(historyScrollByDocument_[identity]);if(dockingTabs_[8]){dockingTabs_[8]->caption=preferenceMessage(*this,U"panel.history")+U"（"+unicodeText(std::to_string(timeline.position)+"/"+std::to_string(timeline.entries.size()))+U"）";dockingTabs_[8]->invalidate();}
 }
-void Editor::layoutHistoryPanel(){if(!historyList_)return;const bool show=columnShown(8)&&documentOpen_&&!homeOpen_;historyList_->setVisible(show);historySettings_->setVisible(show);if(!show)return;const auto chrome=columnChrome(8);historyList_->setBounds(toDisplay(chrome.content));if(!columnFloating(8))historySettings_->setBounds(toDisplay({chrome.actions.x,chrome.actions.y,15,15}));}
+void Editor::layoutHistoryPanel(){
+ if(!historyList_)return;
+ const bool show=columnShown(8)&&documentOpen_&&!homeOpen_;
+ const bool opening=show&&!historyList_->isVisible();
+ historyList_->setVisible(show);historySettings_->setVisible(show);
+ if(!show)return;
+ const auto chrome=columnChrome(8);
+ historyList_->setBounds(toDisplay(chrome.content));
+ if(!columnFloating(8))historySettings_->setBounds(toDisplay({chrome.actions.x,chrome.actions.y,15,15}));
+ if(opening)syncHistoryPanel();
+}
 std::u32string Editor::saveHistoryDisplaySettings(){++historyDisplayRevision_;syncHistoryPanel();layoutPanelTabs();if(smoke_)return {};if(!historyDisplayReadable_)return preferenceMessage(*this,U"native.history.unreadablePreferences");try{std::filesystem::create_directories(palettePreferencePath().parent_path());std::ostringstream out;out<<"moonsprite-history-display-v1\n";for(const auto& id:hiddenHistoryTypes_)out<<std::quoted(utf8Text(id))<<'\n';const auto text=out.str();writeExportBytesAtomic(palettePreferencePath().parent_path()/"history-display-v1.txt",std::vector<std::uint8_t>(text.begin(),text.end()));return {};}catch(const std::exception& e){return preferenceMessage(*this,U"native.history.saveFailed")+U" "+unicodeText(e.what());}}
 void Editor::showHistoryDisplaySettings(bool verify){
  if(pending_!=Pending::None)return;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));std::vector<std::u32string> labels;for(const auto& row:currentDocument().historyTimeline().entries)labels.push_back(row.label);HistoryDisplayDialog popup(font_,skin_,toolIcons_,historyDisplayOptions(labels,hiddenHistoryTypes_),hiddenHistoryTypes_,[this]{return saveHistoryDisplaySettings();},preferencesLanguage(*this));popup.setDisplay(display(),false);const auto r=uiLogical(bounds());auto size=popup.minimumDialogSize(320*uiScale);size.h=std::max(size.h,350*uiScale);popup.setBounds(toDisplay({r.x+std::max(0,(r.w-size.w/uiScale)/2),r.y+std::max(0,(r.h-size.h/uiScale)/2),size.w/uiScale,size.h/uiScale}));ui::Timer timer(120,&popup);std::exception_ptr failure;
@@ -113,6 +128,13 @@ void Editor::smokeHistoryPanel(){
  for(int i=0;i<20;++i)refresh(RefreshScope::Canvas);
  check(refreshWorkCounts_==work&&panelStateRequests_==durable&&panelFullRefreshes_==full,"Canvas refresh performed unrelated panel/IO work");
  refresh(RefreshScope::Commands);check(refreshWorkCounts_[0]==work[0]&&refreshWorkCounts_[1]==work[1]&&refreshWorkCounts_[5]==work[5]&&panelStateRequests_==durable,"Command validation launched unrelated panel/IO work");
+ const auto visibleRevision=historyShownRevision_;
+ menuCommands_.invoke("panelHistory");
+ check(!historyPanelOpen_,"History did not hide for deferred refresh fixture");
+ currentDocument().addLayer();refresh(RefreshScope::Commands);layoutLayers();
+ check(historyShownRevision_==visibleRevision&&currentDocument().historyRevision()!=visibleRevision,"Hidden history rebuilt during command refresh or timeline layout");
+ menuCommands_.invoke("panelHistory");
+ check(historyList_->isVisible()&&historyShownRevision_==currentDocument().historyRevision()&&historyList_->rows().back().position==currentDocument().historyPosition(),"Reopened history missed an edit made while hidden");
  historyList_->verifyMotionIdentity();
  antsTimer_.stop();
  auto frame=[&]{

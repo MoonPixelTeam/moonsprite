@@ -55,7 +55,19 @@ public:
  std::vector<std::string> ids(bool layersOnly=false)const{std::vector<std::string> out;for(const auto& n:rows_)if(n.id.rfind("@mask-row:",0)!=0&&(!layersOnly||n.kind==LayerPanelKind::Layer))out.push_back(n.id);return out;}
  // Legacy animation-mixed-cel-drag: same-frame nearest real selected cell.
  const timeline::Cel* mixedAnchor(const TimelineSlot& pointer,const std::vector<std::string>& selected)const{const int pointerRow=index(pointer.rowId);if(pointerRow<0)return nullptr;const timeline::Cel* best=nullptr;int distance=std::numeric_limits<int>::max();for(const auto& id:selected){const timeline::Cel* c=nullptr;if(timeline_)c=timeline_->findCelById(id);else{auto found=std::find_if(state_.cels.begin(),state_.cels.end(),[&](const auto& candidate){return candidate.id==id;});if(found!=state_.cels.end())c=&*found;}if(!c||c->frameId!=pointer.frameId)continue;int row=index(c->layerId);if(row>=0&&std::abs(row-pointerRow)<distance){best=c;distance=std::abs(row-pointerRow);}}return best;}
- const timeline::Cel* mixedTarget(const timeline::Cel& anchor,const TimelineSlot& pointerAnchor,int pointerRow,int column)const{int source=index(anchor.layerId),pointer=index(pointerAnchor.rowId);if(source<0||pointer<0)return nullptr;int desired=source+pointerRow-pointer,nearest=-1,distance=std::numeric_limits<int>::max();for(int i=0;i<size();++i)if(!mask(i)&&layer(i)&&std::abs(i-desired)<distance){nearest=i;distance=std::abs(i-desired);}return cel(nearest,column);}
+ const timeline::Cel* mixedTarget(const timeline::Cel& anchor,const TimelineSlot& pointerAnchor,int pointerRow,int column)const{
+  const int source=index(anchor.layerId),pointer=index(pointerAnchor.rowId);
+  if(source<0||pointer<0)return nullptr;
+  const int desired=std::clamp(source+pointerRow-pointer,0,size()-1);
+  auto realRow=[&](int row){return at(row)&&!mask(row)&&layer(row);};
+  if(realRow(desired))return cel(desired,column);
+  // Legacy picks the first row on a distance tie.
+  for(int above=desired-1,below=desired+1;above>=0||below<size();--above,++below){
+   if(realRow(above))return cel(above,column);
+   if(realRow(below))return cel(below,column);
+  }
+  return nullptr;
+ }
  std::vector<TimelineSlot> movedGroups(const std::vector<TimelineSlot>& groups,const timeline::Cel& source,const timeline::Cel& target)const{std::vector<TimelineSlot> out;int dr=index(target.layerId)-index(source.layerId),dc=frameIndex(target.frameId)-frameIndex(source.frameId);for(const auto& s:groups){int row=index(s.rowId),column=frameIndex(s.frameId);if(row<0||column<0)continue;auto n=at(row+dr);auto translated=slot(row+dr,column+dc);if(n&&n->kind==LayerPanelKind::Group&&translated)out.push_back(*translated);}return out;}
 };
 }

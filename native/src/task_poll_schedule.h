@@ -1,5 +1,6 @@
 #pragma once
 #include "task_stage_profile.h"
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <optional>
@@ -7,8 +8,8 @@
 #include <utility>
 
 namespace moon::workspace {
-// Immutable UI-thread poll composition. It owns callbacks, never workers or
-// documents. Each domain keeps its own admission/cancellation/close protocol.
+// UI-thread poll composition. Each domain owns its pending work and publishes
+// completion in the established order.
 class TaskPollSchedule {
 public:
  using Stage=TaskStageProfile::Stage;
@@ -34,17 +35,24 @@ public:
            std::move(preview.wand),std::move(preview.gradient),std::move(preview.shape)}} {
   for(const auto& task:tasks_)if(!task.poll)throw std::invalid_argument("Missing workspace poll domain");
  }
- void poll(TaskStageProfile& profile)const {
+ void poll(TaskStageProfile& profile,TaskStageProfile::Clock::time_point (*now)()=TaskStageProfile::Clock::now) {
+  constexpr auto maintenanceWindow=std::chrono::milliseconds(8);
+  constexpr std::array deferred{Stage::Gallery,Stage::Folder,Stage::HomeRecovery,Stage::Recovery,Stage::Usage};
+  const auto reserved=deferred[nextDeferred_];
+  nextDeferred_=(nextDeferred_+1)%deferred.size();
+  const auto deadline=now()+maintenanceWindow;
   auto cycle=profile.cycle(std::chrono::milliseconds(16));
-  // Preserve the established dependency boundaries: captures before saves;
-  // save acknowledgements before recovery; playback before recovery sampling;
-  // preview publication after persistence's safe-point checks. Exceeding the
-  // observation budget never drops a must-finish save or defers another lane.
-  for(std::size_t i=0;i<tasks_.size();++i){const auto& task=tasks_[i];
-   profile.run(Stage(i),task.poll,[&]{return task.pending?task.pending():std::optional<std::size_t>{};});
+  for(std::size_t i=0;i<tasks_.size();++i){
+   const auto stage=Stage(i);
+   // Keep save, playback and preview publication in order. Catalog, recovery
+   // and usage can yield before admission, with one rotating guaranteed turn.
+   if(stage!=reserved&&std::find(deferred.begin(),deferred.end(),stage)!=deferred.end()&&now()>=deadline)continue;
+   const auto& task=tasks_[i];
+   profile.run(stage,task.poll,[&]{return task.pending?task.pending():std::optional<std::size_t>{};});
   }
  }
 private:
  std::array<Task,std::size_t(Stage::Count)> tasks_;
+ std::size_t nextDeferred_=0;
 };
 }

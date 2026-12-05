@@ -58,6 +58,7 @@ bool Editor::selectMaskPanelRow(int row,int mode){
 }
 std::string Editor::attachedMaskOwner(const std::string& id)const{return attachedMaskRow(id)?id.substr(10):std::string{};}
 bool Editor::selectMaskTimelineRow(int row,int column,int mode,const std::vector<std::pair<std::string,std::string>>* replacement){
+ if(timelineHidden_||currentDocument().timeline().state().masks.empty())return false;
  TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);const auto& frames=currentDocument().timeline().state().frames;
  if(!rows.mask(row)||column<0||column>=int(frames.size()))return false;
  const auto owner=rows.owner(row),frame=frames[column].id;return selectMaskSlot(owner,frame,mode,replacement);
@@ -81,7 +82,18 @@ bool Editor::selectMaskSlot(const std::string& owner,const std::string& frame,in
   const auto anchor=currentView().maskAnchor.value_or(currentView().maskSlots.empty()?key:currentView().maskSlots.back());
   // Legacy ranges use the full owner tree, including collapsed descendants.
   TimelineRows all(currentDocument().timeline(),{},true);const int first=all.index(TimelineRows::maskRowId(anchor.first)),last=all.index(TimelineRows::maskRowId(owner));const int anchorColumn=all.frameIndex(anchor.second);
-  if(first>=0&&last>=0&&anchorColumn>=0){for(int r=std::min(first,last);r<=std::max(first,last);++r)if(all.mask(r))for(int c=std::min(anchorColumn,column);c<=std::max(anchorColumn,column);++c){auto next=std::make_pair(all.owner(r),frames[c].id);if(std::find(currentView().maskSlots.begin(),currentView().maskSlots.end(),next)==currentView().maskSlots.end())currentView().maskSlots.push_back(next);}}
+  if(first>=0&&last>=0&&anchorColumn>=0){
+   auto& slots=currentView().maskSlots;
+   std::set<Document::MaskSlotKey> selected(slots.begin(),slots.end());
+   for(int r=std::min(first,last);r<=std::max(first,last);++r){
+    if(!all.mask(r))continue;
+    const auto rowOwner=all.owner(r);
+    for(int c=std::min(anchorColumn,column);c<=std::max(anchorColumn,column);++c){
+     const auto [slot,inserted]=selected.emplace(rowOwner,frames[c].id);
+     if(inserted)slots.push_back(*slot);
+    }
+   }
+  }
   else currentView().maskSlots={key};
  }else currentView().maskSlots={key};
  currentView().maskAnchor=key;currentDocument().exitAttachedMask();currentDocument().clearTimelineSelection();currentDocument().selectFrame(frame);

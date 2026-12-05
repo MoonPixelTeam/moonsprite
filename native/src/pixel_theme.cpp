@@ -42,14 +42,14 @@ text::FontRef PixelTheme::getDefaultFont() const { return font_; }
 void PixelTheme::paintTooltip(ui::Graphics* g,const ui::Widget*,const ui::Style*,const ui::Style*,const gfx::Rect& bounds,int,const gfx::Rect&){
     if(!skin)return;
     UiPaintScale scale(*g);const auto r=uiLogical(bounds);
-    g->fillRect((*skin)["panel"],r);g->drawRect((*skin)["accent"],r);
+    skin->draw(*g,"tooltip",r);
 }
 void PixelTheme::paintTextBox(ui::PaintEvent& event){
     // Other native text surfaces own their paint. This is the existing MIT
     // tooltip TextBox using our loaded Fusion sprite font and theme colors.
     if(auto widget=dynamic_cast<ui::Widget*>(event.getSource());skin&&tooltipFont_&&widget&&dynamic_cast<ui::TipWindow*>(widget->parent())){
       const int width=std::max(1,widget->bounds().w/uiScale);auto cached=std::dynamic_pointer_cast<TooltipTextCache>(widget->getProperty("moonsprite.tooltip-lines"));if(!cached){cached=std::make_shared<TooltipTextCache>();widget->setProperty(cached);}if(cached->text!=widget->text()||cached->width!=width){cached->text=widget->text();cached->width=width;cached->layout=tooltipLines(*tooltipFont_,cached->text,width);}
-      auto& g=*event.graphics();UiPaintScale scale(g);g.fillRect(gfx::rgba(32,38,53,255),uiLogical(widget->clientBounds()));int y=0;for(const auto& row:cached->layout.rows){tooltipFont_->draw(g,row,0,y,(*skin)["text"]);y+=12;}
+      auto& g=*event.graphics();UiPaintScale scale(g);g.fillRect(gfx::rgba(41,121,255),uiLogical(widget->clientBounds()));int y=0;for(const auto& row:cached->layout.rows){tooltipFont_->draw(g,row,0,y,gfx::rgba(255,255,255));y+=12;}
     }else ui::Theme::paintTextBox(event);
 }
 
@@ -69,7 +69,11 @@ void PixelTheme::getWindowMask(ui::Widget* widget,gfx::Region& region) {
 
     // Our native windows are rectangular; an empty mask leaves menus uncovered.
 
+    // The complete rectangle must be painted; alpha corners reveal a freshly
+    // restored host, rather than uninitialized native-window pixels.
+    if(dynamic_cast<ui::PopupWindow*>(widget))widget->setTransparent(true);
     region=widget->bounds();
+
 
   }
 }

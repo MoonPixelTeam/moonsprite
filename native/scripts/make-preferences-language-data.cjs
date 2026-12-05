@@ -36,6 +36,7 @@ for(const [source,values] of Object.entries({
 'native.panel.wheel':['色轮','Wheel','色相環','색상환','Roue','Farbrad','Rueda','Roda','Круг'],
 'native.panel.normal':['切线空间法线球','Normal map','法線マップ','노멀 맵','Carte normale','Normalenkarte','Mapa normal','Mapa normal','Карта нормалей']
 }))rows.push({source,values,nativeFallback:true});
+for(const key of ['status.ready','status.layers','status.selection','status.noSelection','colorMode.rgba','colorMode.indexed','colorMode.grayscale'])if(!rows.some(row=>row.source===key))rows.push({source:key,values:catalogs.map(c=>c[key]??catalogs[0][key])});
 for(const key of ['history.start','history.listAria','history.position'])if(!rows.some(row=>row.source===key))rows.push({source:key,values:catalogs.map(c=>c[key]??catalogs[0][key])});
 for(const [source,values] of Object.entries({
 'native.history.readFailed':['历史偏好读取失败：','Unable to read history preferences:','履歴設定を読み込めません：','기록 환경설정을 읽을 수 없습니다:','Impossible de lire les préférences d’historique :','Verlaufseinstellungen konnten nicht gelesen werden:','No se pudieron leer las preferencias del historial:','Não foi possível ler as preferências do histórico:','Не удалось прочитать настройки истории:'],

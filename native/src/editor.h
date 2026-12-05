@@ -25,7 +25,6 @@
 #include "tilemap_ui.h"
 #include "help_dialog.h"
 #include "home_announcements.h"
-#include "recent_projects_pane.h"
 #include "gallery_projects.h"
 #include "reference_image_window.h"
 #include "editor_timeline_rows.h"
@@ -82,7 +81,7 @@
 #include "cel_thumbnail_pipeline.h"
 namespace moon::extension {struct WorkspaceServices;struct EditorSnapshot;}
 namespace moon::script {struct PlaybackRequest;}
-namespace moon {class HomeBannerPane;class PixelTextArea;class LegacyCursors;class FreeTileInstancesPanel;class SheetImportTask;class ImageResizeTask;}
+namespace moon {class RecentProjectsPane;class HomeBannerPane;class PixelTextArea;class LegacyCursors;class FreeTileInstancesPanel;class SheetImportTask;class ImageResizeTask;}
 
 namespace moon::home {struct Banner;}
 namespace moon::editor {
@@ -1234,6 +1233,7 @@ private:
     int kind=0,row=0,column=0,targetRow=0,targetColumn=0,mode=0;
 
     int minRow=0,maxRow=0,minColumn=0,maxColumn=0;
+    int originPointerRow=0,originPointerColumn=0;
 
     bool canMove=false,moved=false,copy=false,right=false,after=false,altClick=false,addContent=false,starting=false;
 
@@ -1388,7 +1388,7 @@ public:
 
   void selectionAutoPan(gfx::Point pointer);
 
-  void constrainCanvas();
+  void constrainCanvas(bool updateScrollbars=true);
 
   std::filesystem::path candidatePath_,recoveryDirectory_;
 
@@ -1523,7 +1523,7 @@ public:
 
     // Neighbors overlap only the outer black pixel; colored frames stay whole.
 
-    static constexpr int edge=uiGap,gap=uiGap,toolGap=-1,tabHeight=18,projectTabHeight=16,frame=3;
+    static constexpr int edge=uiGap,gap=3,toolGap=-1,tabHeight=18,projectTabHeight=16,frame=3;
 
     // Fusion's current Chinese labels occupy ink rows 1..9 in the 10px cell.
 
@@ -1531,7 +1531,7 @@ public:
 
     static constexpr int fontHeight=10,labelInkHeight=9,menuHeight=textControlHeight+4,statusHeight=labelInkHeight+2*gap;
 
-    static constexpr int panelY=menuHeight,documentY=panelY,optionsY=documentY+projectTabHeight+frame+gap,optionsHeight=textControlHeight,workY=optionsY+optionsHeight,inset=frame+gap;
+    static constexpr int panelY=menuHeight,documentY=panelY,optionsY=documentY+projectTabHeight+frame+gap,optionsHeight=textControlHeight,workY=optionsY+optionsHeight,inset=3;
 
     int right,rightX,workX,workW,tabY=optionsY,top=workY,bottom,split,layerTop,pickerTop=-1;
 
@@ -1560,9 +1560,9 @@ public:
 
     gfx::Rect pickerPanel() const {return {rightX,split,right,bottom-split};}
 
-    gfx::Rect pickerContent() const {const auto chrome=PanelChromeLayout(pickerPanel(),true);const int y=pickerTop>=0?pickerTop+PanelChromeLayout::actionHeight+uiGap:chrome.content.y;return {rightX+inset,y,right-2*inset,bottom-y-inset};}
+    gfx::Rect pickerContent() const {const auto content=ColumnChrome::workspaceBounds(pickerPanel(),false);const int y=pickerTop>=0?pickerTop+PanelChromeLayout::actionHeight+uiGap:content.y;return {content.x,y,content.w,std::max(0,bottom-y-3)};}
 
-    gfx::Rect pickerGradient(bool recent) const {auto r=pickerContent();r.h-=44+(recent?12+uiGap:0);return r;}
+    gfx::Rect pickerGradient(bool recent) const {auto r=pickerContent();r.h-=22+(recent?12+uiGap:0);return r;}
 
     gfx::Rect workspacePanel() const {return {workX,top,workW,layerTop-gap-top};}
 
@@ -1976,19 +1976,19 @@ private:
 
   void paintLoopTrack(ui::Graphics& g);
 
-  TimelineScrollMetrics timelineScrollMetrics(const Layout& l) const;
+  TimelineScrollMetrics timelineScrollMetrics(const Layout& l,int rowCount=-1) const;
 
-  int timelineColumns(const Layout& l) const;
+  int timelineColumns(const Layout& l,int rowCount=-1) const;
 
-  int timelineCapacity(const Layout& l) const;
+  int timelineCapacity(const Layout& l,int rowCount=-1) const;
 
-  gfx::Rect timelineRowViewport() const;
+  gfx::Rect timelineRowViewport(int rowCount=-1) const;
 
-  gfx::Rect timelineFrameViewport(bool header=false) const;
+  gfx::Rect timelineFrameViewport(bool header=false,int rowCount=-1) const;
 
   gfx::Rect timelineMaterialViewport(gfx::Rect viewport,bool header=false) const;
 
-  void layoutTimelineScrollBars(const Layout& l);
+  void layoutTimelineScrollBars(const Layout& l,int rowCount=-1);
 
   struct TimelineThumbnailBinding {
 
@@ -2077,6 +2077,7 @@ private:
   gfx::Rect documentWorkspaceViewport()const;
   gfx::Rect documentPaneBounds(const std::string&)const;
   std::string documentPaneAt(gfx::Point)const;
+  void updateDocumentPaneHeaderHover();
   void layoutDocumentPanes();
   void floatDocumentPane(const std::string&,gfx::Point);
   void returnFloatingDocumentPane(const std::string&,std::optional<int> index={});
@@ -2281,7 +2282,7 @@ private:
 
   void initializePropertyEntryWidths();
 
-  static constexpr int propertyIconWidth=15,propertyIconHeight=16;
+  static constexpr int propertyIconWidth=UiSpacing::iconSize,propertyIconHeight=UiSpacing::iconSize;
 
   int propertyControlWidth(ui::Widget* control,int width) const;
 
@@ -3547,6 +3548,7 @@ public:
   void invalidateTimelineGrid();
 
   bool timelineBorderHit(gfx::Point point) const;
+  bool timelineCellEdgeHit(gfx::Point point) const;
 
   void beginTimelineGesture(int kind,int row,int column,const ui::MouseMessage& mouse,bool outline=false);
 
@@ -3562,11 +3564,12 @@ public:
 
   struct TimelineOutline {gfx::Rect border;bool hover=false;gfx::Point offset{};gfx::Rect clip;};
 
-  std::vector<TimelineOutline> timelineOutlines() const;
+  std::vector<TimelineOutline> timelineOutlines(const TimelineRows* paintRows=nullptr) const;
 
   void paintTimelineGrid(ui::Graphics& g);
 
   void paintTimelineCached(ui::Graphics& g,const Layout& ll,gfx::Rect area);
+  gfx::Rect timelineScrollPaintBounds(const Layout& layout) const;
 
   void paintTimelineBackground(ui::Graphics& g,const Layout& ll);
 

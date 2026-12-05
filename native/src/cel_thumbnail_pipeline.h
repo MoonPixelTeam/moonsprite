@@ -13,6 +13,7 @@ public:
  using Render=std::function<CelThumbnailPixels()>;
  static constexpr size_t MaxVariants=8,MaxVariantBytes=128*1024;
  static constexpr size_t MaxTotalBytes=16*1024*1024,MaxOwners=4096;
+ Result find(const CelThumbnailOwner&,const std::string&,uint64_t,uint64_t)const;
  Result get(const CelThumbnailOwner&,const std::string&,uint64_t,uint64_t,const Render&,bool bypass=false);
  void prune();
  void clear(){owners_.clear();fifo_.clear();totalBytes_=0;next_=1;}
@@ -44,6 +45,8 @@ public:
  CelThumbnailQueue(const CelThumbnailQueue&)=delete;
  CelThumbnailQueue& operator=(const CelThumbnailQueue&)=delete;
  Cancel schedule(std::function<void()>);
+ // Return false to retain this task for another bounded step.
+ Cancel scheduleSteps(std::function<bool()>);
  void cancelAll()noexcept;
  size_t pending()const;
 private:

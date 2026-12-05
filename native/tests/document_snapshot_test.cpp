@@ -12,6 +12,7 @@ int main(){try{
     Document source(512,512);DocumentSnapshot checked(source);
     require(checked.advanceChecked(source,std::chrono::steady_clock::now())==DocumentSnapshot::Progress::Pending,"Expired checked snapshot did not yield");
     source.beginStroke({1,1},0xff123456);source.commitStroke();
+    require(checked.advanceChecked(source,std::chrono::steady_clock::now())==DocumentSnapshot::Progress::SourceChanged,"Stale generation survived an expired slice");
     require(checked.advanceChecked(source,std::chrono::steady_clock::now()+std::chrono::seconds(1))==DocumentSnapshot::Progress::SourceChanged,"Changed document entered checked snapshot");
     DocumentSnapshot current(source);while(current.advanceChecked(source,std::chrono::steady_clock::now()+std::chrono::seconds(1))==DocumentSnapshot::Progress::Pending){}
     require(current.advanceChecked(source,std::chrono::steady_clock::now()+std::chrono::seconds(1))==DocumentSnapshot::Progress::Complete,"Checked snapshot completion changed");

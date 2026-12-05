@@ -43,7 +43,26 @@ struct FloatingColumnChrome {
   static void layoutHeaderButton(PixelButton* button,gfx::Rect physicalFrame);
   static void drawTitle(const Skin&,const PixelFont&,ui::Graphics&,gfx::Rect,const std::u32string&);
   static int bodyTop(gfx::Rect r){return r.y+headerHeight+contentGap;}
+  static gfx::Rect workspaceBounds(gfx::Rect frame){
+    // Match the existing horizontal gap from the dialog's 2px side border.
+    constexpr int gap=5-2;
+    const int top=frame.y+headerHeight+3;
+    const int bottom=frame.y2()-4-gap;
+    return {frame.x+5,top,std::max(0,frame.w-10),std::max(0,bottom-top)};
+  }
   static void paint(const Skin& skin,ui::Graphics& g,gfx::Rect r);
+};
+
+// Compact panel title; dialogs retain the original FloatingColumnChrome.
+struct ColumnChrome {
+ static constexpr int actionSize=UiSpacing::iconSize,actionTop=3,headerHeight=actionTop+actionSize+UiSpacing::related;
+ static constexpr int actionY(bool floating){return 3;}
+ static gfx::Rect closeBounds(gfx::Rect r,bool floating=true){return {r.x2()-3-actionSize,r.y+actionY(floating),actionSize,actionSize};}
+ static int bodyTop(gfx::Rect r,bool floating=true){return r.y+headerHeight;}
+ static gfx::Rect workspaceBounds(gfx::Rect r,bool floating=true){const int side=3,bottom=floating?7:3;return {r.x+side,bodyTop(r,floating),std::max(0,r.w-2*side),std::max(0,r.y2()-bottom-bodyTop(r,floating))};}
+ static void layoutHeaderButton(PixelButton*,gfx::Rect);
+ static void drawTitle(const Skin&,const PixelFont&,ui::Graphics&,gfx::Rect,const std::u32string&,bool floating=true);
+ static void paint(const Skin&,ui::Graphics&,gfx::Rect,bool floating=true);
 };
 
 // Shared column chrome in 1x logical pixels. A single title owns a full
@@ -313,6 +332,8 @@ std::string utf8Text(const std::u32string& value);
 class PixelSlider : public ui::Widget {
   const PixelFont& font_;const Skin& skin_;
   bool active_=false,selectionHover_=false;
+  std::optional<std::array<std::uint32_t,5>> colorStops_;
+  os::SurfaceRef colorTrack_;
   void begin();void finish();void change(int next,bool shift);
 public:
   int minimum=0,maximum=100,value=100;
@@ -323,7 +344,7 @@ public:
   std::u32string numberSuffix=U"px";
   std::function<std::u32string(int)> valueLabel; // Categorical RangeField values (e.g. layer density).
   std::function<void(int)> changed;
-  std::function<std::uint32_t(double)> colorGradient; // Legacy color editor five-stop channel track.
+  void setColorTrack(int marker,std::array<std::uint32_t,5> stops);
   std::function<void()> interactionBegin,interactionCommit,interactionCancel;
   PixelSlider(const PixelFont& font,const Skin& skin):ui::Widget(ui::kGenericWidget),font_(font),skin_(skin) {setFocusStop(true);setTransparent(true);}
   bool onProcessMessage(ui::Message* msg) override;

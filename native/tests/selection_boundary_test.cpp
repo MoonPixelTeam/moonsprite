@@ -60,6 +60,7 @@ int main(){try{
   const auto start=std::chrono::steady_clock::now();const auto* result=cache.get(large,3,1,-1,-1,1025,1025);const auto middle=std::chrono::steady_clock::now();
   check(result&&result->size()==8,"Large hole boundary was not merged");const auto prior=cache.builds();
   for(int i=0;i<1000;++i)check(cache.get(large,3,1,-1,-1,1025,1025)->size()==8,"Warm boundary changed");
+  for(int i=1;i<100;++i)check(cache.get(large,3,1,-i,-i,1024+i,1024+i)->size()==8,"Pan outside selection changed its full outline");
   check(cache.builds()==prior,"Warm ants redraw rescanned selection pixels");const auto end=std::chrono::steady_clock::now();
   std::cout<<"selection 1024x1024 cold_ms="<<std::chrono::duration<double,std::milli>(middle-start).count()<<" warm_1000_lookup_ms="<<std::chrono::duration<double,std::milli>(end-middle).count()<<" segments="<<result->size()<<'\n';
   std::cout<<"Selection boundary equivalence, clipping, budget and revision checks passed\n";

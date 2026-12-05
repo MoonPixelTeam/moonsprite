@@ -21,7 +21,6 @@ class ThemeController final:public ui::Property,public std::enable_shared_from_t
  using Object=winrt::Windows::Data::Json::JsonObject;
  Editor& e_;SkinAssets original_;std::map<std::string,Object> definitions_;std::map<std::string,SkinAssets> cache_;std::string applied_;HWND hwnd_=nullptr;bool disposed_=false,explicit_=false;
  std::optional<std::array<Pixel,3>> draftVisuals_;
- std::optional<int> motionPreference_;
  bool restoredVisuals_=false,drafting_=false,following_=false;std::string systemId_="dark";std::function<void()> undoPreview_;
  std::function<std::string()> system_=[] {DWORD light=0,size=sizeof(light);return RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&light,&size)==ERROR_SUCCESS&&light?"light":"dark";};
  static Pixel rgba(const Object& object){return Pixel(object.GetNamedNumber(L"r"))|(Pixel(object.GetNamedNumber(L"g"))<<8)|(Pixel(object.GetNamedNumber(L"b"))<<16)|(Pixel(object.GetNamedNumber(L"a"))<<24);}
@@ -102,7 +101,6 @@ class ThemeController final:public ui::Property,public std::enable_shared_from_t
   e_.invalidate();
  }
  void appearance(){
-  const int motion=effective().index("general.uiMotionLevel.Select");if(!motionPreference_||*motionPreference_!=motion){motionPreference_=motion;ui_motion::configure(ui_motion::Level(motion));}
   interfaceScale();
   if(tool_icon_size::setLarge(effective().index("general.toolIconScale.Select")==1)){if(e_.toolFlyout_)e_.toolFlyout_->closeWindow(nullptr);e_.layoutToolRail();e_.invalidate();}
   const bool appScope=effective().index("appearance.relativeLuminanceScope.Select")==1;
@@ -251,26 +249,15 @@ void smokeInterfaceScale(Editor& e){ThemeController::smokeScale(e);}
 
 namespace moon::editor {
 void ThemeController::smokeMotion(Editor& e){
- auto require=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};
- e.smoke_=true;e.homeOpen_=false;e.documentOpen_=true;e.replaceDocumentForSmoke(Document(8,8));e.refresh();
- const std::wstring commandLine=GetCommandLineW();const std::wstring prefix=L"--ui-motion-startup=";if(const auto at=commandLine.find(prefix);at!=std::wstring::npos){const int expected=int(commandLine.at(at+prefix.size())-L'0');require(expected>=0&&expected<4&&e.runtimePreferences_.index("general.uiMotionLevel.Select")==expected&&ui_motion::level==ui_motion::Level(expected),"Motion actual process restart loads accepted record");}
- const auto saved=e.runtimePreferences_;const auto pixels=e.currentDocument().pixels();const auto revision=e.currentDocument().revision(),history=e.currentDocument().historyPosition();auto controller=get(e);auto& c=*controller;
- struct Restore{std::function<void()> run;~Restore(){run();}}restore{[&]{if(e.pending_==Editor::Pending::Preferences)e.resolve(false);e.runtimePreferences_=saved;c.motionPreference_.reset();c.appearance();e.refresh();}};
- auto control=[&]()->PixelDropdown*{for(std::size_t i=0;i<preferences::catalog().size();++i)if(std::string(preferences::catalog()[i].id)=="general.uiMotionLevel.Select")return dynamic_cast<PixelDropdown*>(e.preferenceRows_[i]);return nullptr;};
- e.runtimePreferences_.set("general.uiMotionLevel.Select","1");e.refresh();require(ui_motion::level==ui_motion::Level::Subtle,"Motion accepted preference applies to production policy");
- for(int level=0;level<4;++level){
-  e.showPreferences();e.preferenceTabs_[0]->Click();require(control()&&control()->isEnabled(),"Four-level native motion preference available");control()->setSelectedIndex(level,true);
-  require(ui_motion::level==ui_motion::Level(level)&&e.runtimePreferences_.index("general.uiMotionLevel.Select")==1,"Motion draft preview must not overwrite accepted setting");e.resolve(false);
-  require(ui_motion::level==ui_motion::Level::Subtle&&e.runtimePreferences_.index("general.uiMotionLevel.Select")==1,"Motion Cancel restores accepted policy");
+ for(const auto& item:preferences::catalog())if(std::string(item.id)=="general.uiMotionLevel.Select"||std::string(item.id)=="general.bodyFontScale.Select")throw std::runtime_error("Retired UI setting still visible");
+ for(const auto& item:preferences::catalog()){
+  const std::string key=item.id;
+  for(const auto removed:{"editing.animationPlaybackRate","editing.animationReturnToStart","tools.gridAlignmentEnabled","tools.smartAlignmentEnabled","tools.alignmentGuidesVisible","tools.source"})if(key==removed)throw std::runtime_error("Removed setting remains in preferences");
+  if(key=="editing.zoomToolDragMode.Select"&&(item.options[0]!=U"百分比缩放"||item.options[1]!=U"平滑缩放"))throw std::runtime_error("Zoom tool mode labels inverted");
  }
- for(int level:{3,0,2,1}){
-  e.showPreferences();e.preferenceTabs_[0]->Click();control()->setSelectedIndex(level,true);require(e.applyPreferences(),"Four-level motion Apply failed");
-  const int next=(level+1)%4;control()->setSelectedIndex(next,true);e.resolve(false);require(ui_motion::level==ui_motion::Level(level)&&e.runtimePreferences_.index("general.uiMotionLevel.Select")==level,"Motion Cancel after Apply preserves rebased setting");
-  std::istringstream input(e.runtimePreferences_.encode());const auto loaded=preferences::RuntimeSettings::decode(input);require(loaded.index("general.uiMotionLevel.Select")==level&&loaded.values.at("general.animationsEnabled")==std::string(level?"true":"false"),"Motion stored policy/compatibility boolean roundtrip");
-  e.runtimePreferences_=loaded;c.motionPreference_.reset();c.appearance();require(ui_motion::level==ui_motion::Level(level),"Motion startup policy uses decoded persisted level");
- }
- const auto directory=e.assets_.parent_path()/"ui-motion-test-owned";std::filesystem::create_directories(directory);const auto path=directory/("accepted-motion-"+std::to_string(GetCurrentProcessId())+".txt");const auto text=e.runtimePreferences_.encode();writeExportBytesAtomic(path,{text.begin(),text.end()});std::ifstream persisted(path);require(preferences::RuntimeSettings::decode(persisted).index("general.uiMotionLevel.Select")==1,"Motion actual native atomic record reopens");
- require(e.currentDocument().pixels()==pixels&&e.currentDocument().revision()==revision&&e.currentDocument().historyPosition()==history,"Motion preferences edit no artwork or history");
+ for(auto level:{ui_motion::Level::Off,ui_motion::Level::Subtle,ui_motion::Level::Normal,ui_motion::Level::Full}){ui_motion::configure(level);if(ui_motion::level!=ui_motion::Level::Off||ui_motion::duration(ui_motion::Channel::Normal))throw std::runtime_error("UI animation re-enabled");}
+ std::istringstream old("MoonSprite editor-preferences 1\n\"general.uiMotionLevel.Select\" \"3\"\n\"general.bodyFontScale.Select\" \"3\"\n");
+ const auto restored=preferences::RuntimeSettings::decode(old);if(restored.encode().find("uiMotionLevel")!=std::string::npos||restored.encode().find("bodyFontScale")!=std::string::npos)throw std::runtime_error("Retired UI preference persisted");
 }
 void ThemeController::smoke(Editor& e){
  if(std::wstring(GetCommandLineW()).find(L"--ui-motion-preferences-only")!=std::wstring::npos){smokeMotion(e);return;}
@@ -292,6 +279,7 @@ void ThemeController::smoke(Editor& e){
   for(const auto& [slot,original]:c.original_.patches){const auto& actual=e.skin_.assets.patches.at(slot);require(actual.left==original.left&&actual.right==original.right&&actual.top==original.top&&actual.bottom==original.bottom&&actual.bitmap->width==original.bitmap->width&&actual.bitmap->height==original.bitmap->height,"Theme changed material geometry");require(actual.bitmap->pixels.size()==original.bitmap->pixels.size(),"Theme changed material pixel count");for(std::size_t n=0;n<original.bitmap->pixels.size();++n)require((actual.bitmap->pixels[n]>>24)==(original.bitmap->pixels[n]>>24),"Theme changed material alpha/hit coverage");if(slot.rfind("selection",0)==0||slot.rfind("cursor",0)==0||slot.rfind("icon.",0)==0||slot.rfind("tool.",0)==0)require(actual.bitmap==original.bitmap,"Theme replaced selection/cursor/icon artwork");}
   e.resolve(false);e.refresh();if(id=="dark"||id=="light"||id=="pink"||id=="mint"||id=="classic")capture(id);
  }
+ if(_wgetenv(L"MOONSPRITE_THEME_MATERIALS_ONLY"))return;
  // Restore through actual controls for every legacy theme, with unrelated custom colors.
  for(const auto& [id,data]:c.definitions_){
   e.runtimePreferences_.set("theme.followSystem","false");e.runtimePreferences_.set("theme.activeThemeId",id);

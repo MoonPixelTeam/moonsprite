@@ -76,7 +76,12 @@ public:
  void setLanguage(int locale){configurePreferencesLanguage(*this,script::executableDirectory()/"assets",locale);trim_->caption=t("canvasResize.trim");sync_->caption=t("canvasResize.syncEdges");cancel_->caption=t("common.cancel");done_->caption=t("common.done");static const char* keys[]{"nw","n","ne","w","center","e","sw","s","se"};for(int i=0;i<9;++i)tips_->addTooltipFor(anchors_[i],utf8Text(t((std::string("canvasResize.anchor.")+keys[i]).c_str())));tips_->addTooltipFor(trim_,utf8Text(t("canvasResize.trimHint")));tips_->addTooltipFor(close_,utf8Text(t("common.close")));sync();if(!bounds().isEmpty())setBounds(bounds());}
  void smokeLanguages(std::function<void(int)> capture){const auto value=draft_.value;const auto original=bounds();for(int locale=0;locale<9;++locale){setLanguage(locale);auto size=minimumDialogSize(0);setBounds({original.x,original.y,size.w,size.h});if(trimInfo_->bounds().intersects(sync_->bounds())||cancel_->bounds().intersects(done_->bounds())||!(draft_.value==value))throw std::runtime_error("Canvas resize language changed draft or overlapped controls");for(int i=0;i<6;++i)if(labels_[i]->bounds().intersects(numbers_[i]->bounds()))throw std::runtime_error("Canvas resize translated numeric label overlaps");capture(locale);}setLanguage(0);setBounds(original);}
  void setCanvasNavigation(std::function<void(const ui::MouseMessage&)> wheel,std::function<const char*(gfx::Point)> cursor,std::function<void(gfx::Point,int)> pan={}){canvasWheel_=std::move(wheel);canvasCursor_=std::move(cursor);canvasPan_=std::move(pan);}
- const char* geometryCursor(gfx::Point p)const override{return panning_?"grabbing":!bounds().contains(p)&&spacePan_?"grab":!bounds().contains(p)&&canvasCursor_?canvasCursor_(p):PixelDialog::geometryCursor(p);}
+ const char* geometryCursor(gfx::Point p)const override{
+  if(panning_)return "grabbing";
+  if((hasCapture()&&!dragging_)||bounds().contains(p))return PixelDialog::geometryCursor(p);
+  if(spacePan_)return "grab";
+  return canvasCursor_?canvasCursor_(p):"default";
+ }
  void focusWidth(){numbers_[0]->requestFocus();numbers_[0]->selectAllText();}
  static constexpr int sizeTitle=DialogLayout::bodyTop,sizeFields=sizeTitle+UiSpacing::iconSize+DialogLayout::gap;
  static constexpr int anchorSize=3*UiSpacing::iconSize-2;

@@ -508,11 +508,11 @@ public:
   std::optional<LayerClipboardSnapshot> copyLayerClipboard();
   bool pasteLayerClipboard(const LayerClipboardSnapshot&);
   bool pastePixelsAsNewLayer(const SelectionClipboard&,Point,std::optional<TransformPoint> pivot={});
-  bool canToggleClippingMask()const;bool toggleClippingMask();bool activeClippingMask()const;
+  bool canToggleClippingMask()const;bool toggleClippingMask();bool activeClippingMask()const;bool convertClippingMaskToLayer();
   void setGroupVisible(const std::string&,bool);void setGroupLocked(const std::string&,bool);
   void clearTimelineSelection(){timelineSelection_={};selectedGroupIds_.clear();selectedGroupId_.reset();clearFrameSelection();}
   void moveTimelineLayers(const std::string& target,bool after,bool copy=false);
-  void moveTimelineCels(const std::string& anchor,const std::string& target,bool copy=false);
+  void moveTimelineCels(const std::string& anchor,const std::string& target,bool copy=false,int targetColumn=-1);
   void copyTimelineFrames(const std::string& target,bool after);
   void beginLockGesture();
   void previewLockGesture(const std::string& layerId,bool locked);
@@ -1167,6 +1167,13 @@ private:
   std::vector<Pixel>* strokePixels_=nullptr;
   std::shared_ptr<const RasterColorContext> strokeColors_;
   std::optional<timeline::Surface> absentStrokeSurface_;
+  timeline::Surface* strokeGrowthSurface_=nullptr;
+  std::optional<timeline::Surface> strokeGrowthOriginal_;
+  std::optional<std::size_t> strokeGrowthBudget_;
+  void ensureStrokePixel(std::size_t index);
+  void restoreStrokeGeometry();
+
+
   bool strokeCanvasStorage_=true;
   int strokeStride_=0,strokeOffsetX_=0,strokeOffsetY_=0;
   repeat::Mode strokeRepeat_=repeat::Mode::Off;
@@ -1177,6 +1184,16 @@ private:
     return std::size_t(std::int64_t(index/std::size_t(width_))-strokeOffsetY_)*std::size_t(strokeStride_)+std::size_t(std::int64_t(index%std::size_t(width_))-strokeOffsetX_);
   }
   Pixel& strokePixel(std::size_t index){return (*strokePixels_)[strokeStorageIndex(index)];}
+  Pixel readStrokePixel(std::size_t index)const {
+    if(strokeGrowthSurface_&&!strokeCanvasStorage_){
+      const auto x=std::int64_t(index%width_)-strokeOffsetX_;
+      const auto y=std::int64_t(index/width_)-strokeOffsetY_;
+      if(x<0||y<0||x>=strokeStride_||y>=strokeGrowthSurface_->height)return 0;
+      return (*strokePixels_)[std::size_t(y)*strokeStride_+std::size_t(x)];
+    }
+    return (*strokePixels_)[strokeStorageIndex(index)];
+  }
+
   std::string activeLayerId_;
   std::uint64_t nextLayerId_=0,nextFrameId_=0;
   std::string activeFrameId_,frameAnchor_;
@@ -1280,7 +1297,7 @@ private:
   liquify::Context liquifyContext();
   std::vector<Delta> pending_;
   StrokePixelLookup pendingLookup_;
-  void clearPendingStroke(){strokeColors_.reset();strokeRepeat_=repeat::Mode::Off;imagePattern_.reset();dynamicStroke_=false;dynamicImage_.reset();capturingPerfectTail_=false;perfectPath_.clear();perfectTailPixels_.clear();perfectTailErase_.clear();perfectTailInk_.clear();perfectStable_=0;pendingLookup_.clear();pending_.clear();}
+  void clearPendingStroke(){strokeGrowthSurface_=nullptr;strokeGrowthOriginal_.reset();strokeGrowthBudget_.reset();strokeColors_.reset();strokeRepeat_=repeat::Mode::Off;imagePattern_.reset();dynamicStroke_=false;dynamicImage_.reset();capturingPerfectTail_=false;perfectPath_.clear();perfectTailPixels_.clear();perfectTailErase_.clear();perfectTailInk_.clear();perfectStable_=0;pendingLookup_.clear();pending_.clear();}
   PixelRegion change_;
   PixelRegion recordingDirty_;std::uint64_t recordingDirtyFrom_=0,recordingDirtyTo_=0;bool recordingDirtyValid_=true;
   timelapse::Settings timelapseSettings_;

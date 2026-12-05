@@ -133,6 +133,13 @@ static EncodedProject encodeProject(const Document& d,Limits limits,bool recover
       JsonArray sections;for(const auto& section:d.timeline().state().loopSections){JsonObject o;text(o,L"id",section.id);text(o,L"name",utf8(section.name));text(o,L"startFrameId",section.startFrameId);text(o,L"endFrameId",section.endFrameId);text(o,L"direction",section.direction);o.Insert(L"repeatCount",section.repeatCount?JsonValue::CreateNumberValue(*section.repeatCount):JsonValue::CreateNullValue());sections.Append(o);}animation.Insert(L"loopSections",sections);
     {const auto& information=d.projectInformation();JsonObject statistics;number(statistics,L"strokeCount",double(information.strokeCount));number(statistics,L"operationCount",double(information.operationCount));number(statistics,L"drawingTimeMs",double(information.drawingTimeMs));doc.Insert(L"statistics",statistics);}
     doc.Insert(L"layerPanelState",paneljson::encode(d.layerPanelState()));
+    // Parse preserved metadata once. Looking up each cel by scanning the old
+    // WinRT array makes a normal resave quadratic in animation size.
+    std::map<std::string,JsonObject> oldLayers,oldCels;
+    if(source){
+      for(const auto& value:doc.GetNamedArray(L"layers")){auto object=value.GetObject();oldLayers.emplace(textjson::str(object,L"id"),object);}
+      for(const auto& value:animation.GetNamedArray(L"cels")){if(value.ValueType()!=JsonValueType::Object)continue;auto object=value.GetObject();oldCels.emplace(textjson::str(object,L"id"),object);}
+    }
     std::map<std::pair<const void*,timeline::RasterFormat>,std::string> linkedFiles;
     JsonArray savedLayers,savedCels,savedFrames,savedGroups;
     // Legacy encodeProject ensures the animation document, normalizing linked
@@ -146,7 +153,7 @@ static EncodedProject encodeProject(const Document& d,Limits limits,bool recover
     for(const auto& current:d.timeline().state().frames){JsonObject out; text(out,L"id",current.id);number(out,L"duration",current.duration);if(current.disabled)boolean(out,L"disabled",true);savedFrames.Append(out);}
     for(auto it=d.timeline().state().layers.rbegin();it!=d.timeline().state().layers.rend();++it) {
       const auto& item=*it;JsonObject outLayer;
-      if(source)for(const auto& old:doc.GetNamedArray(L"layers")){const auto o=old.GetObject();if(winrt::to_string(o.GetNamedString(L"id"))==item.id){outLayer=o;break;}}
+      if(const auto old=oldLayers.find(item.id);old!=oldLayers.end())outLayer=old->second;
       if(item.kind=="free-tile"&&item.freeTiles)freejson::encodeLayer(outLayer,*item.freeTiles);else for(auto key:{L"freeTileSetId",L"freeTileTilesetId",L"freeTileSources"})outLayer.Remove(key);
       if(item.background){JsonObject settings; text(settings,L"mode",item.background->mode);if(item.background->mode=="preset")text(settings,L"pattern",item.background->pattern);else if(item.background->repeatWidth>0){number(settings,L"repeatWidth",item.background->repeatWidth);number(settings,L"repeatHeight",item.background->repeatHeight);}outLayer.Insert(L"background",settings);}else outLayer.Remove(L"background");if(item.linkedContentId.empty())outLayer.Remove(L"linkedContentId");else text(outLayer,L"linkedContentId",item.linkedContentId);if(item.kind.empty())outLayer.Remove(L"kind");else text(outLayer,L"kind",item.kind);if(item.kind=="adjustment"){JsonObject a;a.Insert(L"kind",JsonValue::CreateStringValue(L"gradient-map"));a.Insert(L"enabled",JsonValue::CreateBooleanValue(!item.adjustment||item.adjustment->enabled));a.Insert(L"gradientMap",GradientMapPresetStore::encodeSettings(item.adjustment?item.adjustment->gradientMap:GradientMapSettings{}));outLayer.Insert(L"adjustment",a);outLayer.Remove(L"layerStyles");}else {outLayer.Remove(L"adjustment");writeColorOverlay(outLayer,item.layerStyles);}if(item.kind=="tilemap")text(outLayer,L"tilemapTilesetId",item.tilemapTilesetId);else outLayer.Remove(L"tilemapTilesetId");text(outLayer,L"id",item.id);text(outLayer,L"name",utf8(item.name));text(outLayer,L"blendMode",item.blendMode);if(item.clippingMask)boolean(outLayer,L"clippingMask",true);else outLayer.Remove(L"clippingMask");outLayer.Insert(L"groupId",item.groupId?JsonValue::CreateStringValue(winrt::to_hstring(*item.groupId)):JsonValue::CreateNullValue());boolean(outLayer,L"visible",item.visible);boolean(outLayer,L"locked",item.locked);number(outLayer,L"opacity",item.opacity);if(item.autoLinkAnimationCels)boolean(outLayer,L"autoLinkAnimationCels",true);else outLayer.Remove(L"autoLinkAnimationCels");
       for(const auto& current:d.timeline().state().frames) {
@@ -154,7 +161,7 @@ static EncodedProject encodeProject(const Document& d,Limits limits,bool recover
         const auto resolution=d.timeline().resolveSurface(slot->id);const auto* owned=resolution.source;
         if(!owned || !owned->surface)throw Error(ErrorKind::Unsupported,"Missing owned frame raster");
         const auto& surface=*owned->surface;
-        JsonObject outCel;if(source)for(const auto& old:animation.GetNamedArray(L"cels")){if(old.ValueType()!=JsonValueType::Object)continue;const auto o=old.GetObject();if(textjson::str(o,L"id")==slot->id){outCel=o;break;}}
+        JsonObject outCel;if(const auto old=oldCels.find(slot->id);old!=oldCels.end())outCel=old->second;
         if(owned->freeTiles&&!slot->linkedCelId)outCel.Insert(L"freeTiles",freejson::encodeCel(*owned->freeTiles));else outCel.Remove(L"freeTiles");
         outCel.Remove(L"mask"); // Canonical independent slots supersede inline metadata.
         if(owned->tilemap&&!slot->linkedCelId)outCel.Insert(L"tilemap",tilejson::encode(*owned->tilemap));else outCel.Remove(L"tilemap");if(owned->text)outCel.Insert(L"text",encodeTextCel(*owned->text));else outCel.Remove(L"text");text(outCel,L"id",slot->id);text(outCel,L"layerId",item.id);text(outCel,L"frameId",current.id);text(outCel,L"format",surface.format==timeline::RasterFormat::Indexed?"indexed":"rgba");number(outCel,L"opacity",owned->opacity.value_or(item.opacity));if(owned->zIndex)number(outCel,L"zIndex",normalizeCelZIndex(owned->zIndex));else outCel.Remove(L"zIndex");

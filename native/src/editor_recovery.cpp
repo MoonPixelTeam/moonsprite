@@ -3,6 +3,7 @@
 #include "editor_recovery_discard.h"
 #include "project_encode.h"
 #include "recovery_store.h"
+#include <algorithm>
 #include <windows.h>
 #include <codecvt>
 #include <locale>
@@ -95,10 +96,12 @@ RecoverySession::Result RecoverySession::tick(Document& document,const recovery:
 
     if(suppressed){snapshot.reset();if(ticket)queue.complete(*ticket,false);ticket.reset();return result;}
     const auto now=std::chrono::steady_clock::now();
+    constexpr auto retryDelay=std::chrono::milliseconds(250);
 
     if(force || now>=due) {
-
-      due=now+std::chrono::milliseconds(static_cast<long long>(preferences.minutes*60000));
+      // A due recovery stays eligible when a gesture temporarily holds it.
+      due=!force&&preferences.enabled&&document.dirty()&&document.active()
+        ?now+retryDelay:now+std::chrono::milliseconds(static_cast<long long>(preferences.minutes*60000));
 
       if(preferences.enabled && document.dirty() && !document.active()) {
 
@@ -112,6 +115,12 @@ RecoverySession::Result RecoverySession::tick(Document& document,const recovery:
 
     }
 
+    auto discardStaleCapture=[&]{
+      queue.complete(*ticket,false);ticket.reset();snapshot.reset();
+      if(preferences.enabled&&document.dirty()&&document.identity()==identity)
+        due=std::min(due,now+retryDelay);
+    };
+
     try {
     if(!ticket) {
 
@@ -123,12 +132,12 @@ RecoverySession::Result RecoverySession::tick(Document& document,const recovery:
 
     if(document.active() || !document.dirty() || document.identity()!=identity || document.revision()!=ticket->target.revision || document.contentRevision()!=ticket->target.contentRevision) {
 
-      queue.complete(*ticket,false);ticket.reset();snapshot.reset();return result;
+      discardStaleCapture();return result;
 
     }
 
     const auto progress=snapshot->advanceChecked(document,std::chrono::steady_clock::now()+std::chrono::milliseconds(2));
-    if(progress==DocumentSnapshot::Progress::SourceChanged){queue.complete(*ticket,false);ticket.reset();snapshot.reset();return result;}
+    if(progress==DocumentSnapshot::Progress::SourceChanged){discardStaleCapture();return result;}
     if(progress==DocumentSnapshot::Progress::Pending)return result;
 
     auto captured=std::move(*snapshot);snapshot.reset();

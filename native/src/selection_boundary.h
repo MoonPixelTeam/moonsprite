@@ -14,14 +14,17 @@ public:
   explicit SelectionBoundaryCache(std::size_t limit=maxSegments):limit_(std::min(limit,maxSegments)){}
   const std::vector<Segment>* get(const std::optional<SelectionMask>& selection,
       std::uint64_t identity,std::uint64_t revision,int left,int top,int right,int bottom){
+    if(selection){
+      left=std::max(left,selection->x);top=std::max(top,selection->y);
+      right=std::min(right,selection->x+selection->width);
+      bottom=std::min(bottom,selection->y+selection->height);
+    }
+    if(!selection||left>=right||top>=bottom)left=top=right=bottom=0;
     const Key next{identity,revision,{left,top,right,bottom}};
     if(valid_&&key_==next)return cacheable_?&segments_:nullptr;
     key_=next;valid_=false;cacheable_=true;segments_.clear();++builds_;
-    if(!selection){valid_=true;return &segments_;}
-    const auto& s=*selection;
-    left=std::max(left,s.x);top=std::max(top,s.y);
-    right=std::min(right,s.x+s.width);bottom=std::min(bottom,s.y+s.height);
     if(left>=right||top>=bottom){valid_=true;return &segments_;}
+    const auto& s=*selection;
     auto selected=[&](int x,int y){
       if(x<s.x||y<s.y||x>=s.x+s.width||y>=s.y+s.height)return false;
       const auto index=std::size_t(y-s.y)*s.width+x-s.x;

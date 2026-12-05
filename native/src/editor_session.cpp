@@ -1,6 +1,7 @@
 #include "editor_device_tools.h"
 #include "editor_touch.h"
 #include "editor.h"
+#include "native_pointer_frame.h"
 #include "modifier_brush_preview.h"
 #include "native_window_state.h"
 #include "native_progress_motion.h"
@@ -93,12 +94,34 @@ struct PaneDockMotion final:ui::Property {
 };
 void paintDockBand(ui::Graphics& g,const Skin& skin,gfx::Rect band){
  if(band.isEmpty())return;
- g.fillRect(skin["border"],band);band.shrink(uiScale);
- if(!band.isEmpty()){g.fillRect(skin["panel"],band);band.shrink(uiScale);if(!band.isEmpty())g.fillRect(skin["button"],band);}
+ const auto color=skin["accent"];g.fillRect(gfx::rgba(gfx::getr(color),gfx::getg(color),gfx::getb(color),88),band);
 }
+struct DockedDocumentChrome {
+ gfx::Rect frame,content,close;bool titled;
+ DockedDocumentChrome(gfx::Rect region,bool title):frame(region),titled(title){
+  const gfx::Rect local(0,0,frame.w/uiScale,frame.h/uiScale);
+  auto body=titled?ColumnChrome::workspaceBounds(local,false):gfx::Rect(Editor::Layout::inset+1,Editor::Layout::inset+1,std::max(0,local.w-2*Editor::Layout::inset-1),std::max(0,local.h-2*Editor::Layout::inset-2));
+  if(titled)body.shrink(1);content=uiPhysical(body).offset(frame.origin());close=uiPhysical(ColumnChrome::closeBounds(local,false)).offset(frame.origin());
+ }
+};
 gfx::Rect floatingPaneFrame(const workspace::panes::Floating& f){
  return {int(std::round(f.initial.left)),int(std::round(f.initial.top)),int(std::round(f.initial.width)),int(std::round(f.initial.height))};
 }
+gfx::Rect floatingPaneContent(gfx::Rect frame){
+ auto content=ColumnChrome::workspaceBounds({0,0,frame.w/uiScale,frame.h/uiScale});
+ content.shrink(1);
+ return uiPhysical(content).offset(frame.origin());
+}
+std::array<gfx::Rect,3> floatingPaneActions(gfx::Rect local){
+ const auto close=ColumnChrome::closeBounds(local);
+ const auto stride=ColumnChrome::actionSize-1;
+ return {gfx::Rect(close).offset(-2*stride,0),gfx::Rect(close).offset(-stride,0),close};
+}
+struct PaneHeaderHover final:ui::Property {
+ static constexpr const char* key="moonsprite.pane-header-hover";
+ gfx::Rect action;
+ PaneHeaderHover():ui::Property(key){}
+};
 workspace::panes::Rect paneRect(gfx::Rect r){return workspace::panes::rectangle(r.x,r.y,r.w,r.h);}
 struct PaneViewport final:ui::Property {
  gfx::Rect bounds;
@@ -117,7 +140,7 @@ struct PaneCloseRange final:ui::Property {
  explicit PaneCloseRange(ui::Widget* owner):ui::Property("moonsprite.pane-close-range"),timer(16,owner){}
 };
 struct PaneMiddlePan final:ui::Property {
- std::weak_ptr<Document> document;gfx::Point last;
+ std::weak_ptr<Document> document;CanvasPan motion;gfx::Rect viewport;
  PaneMiddlePan():ui::Property("moonsprite.pane-middle-pan"){}
 };
 // Observe settled selection state only; this helper never mutates Document.
@@ -402,14 +425,14 @@ void Editor::reconcileDocumentPanes(){
  for(auto it=documentPaneViews_.begin();it!=documentPaneViews_.end();)if(!workspace::panes::has(open,std::to_string(it->first)))it=documentPaneViews_.erase(it);else ++it;
 }
 workspace::panes::Regions Editor::documentPaneRegions()const{
- const auto area=documentWorkspaceViewport();return workspace::panes::regions(documentPaneResize_?workspace::panes::resize(documentPanes_.visible(),documentPaneResizeId_,documentPaneResize_->ratio):documentPanes_.visible(),workspace::panes::rectangle(area.x,area.y,area.w,area.h),6*uiScale);
+ const auto area=documentPanes_.visible()?toDisplay(workspaceLayout(uiLogical(clientBounds())).workspacePanel()):documentWorkspaceViewport();return workspace::panes::regions(documentPaneResize_?workspace::panes::resize(documentPanes_.visible(),documentPaneResizeId_,documentPaneResize_->ratio):documentPanes_.visible(),workspace::panes::rectangle(area.x,area.y,area.w,area.h),3*uiScale);
 }
 gfx::Rect Editor::documentPaneBounds(const std::string& id)const{
  if(advancedActive())return {};
  const auto motion=std::dynamic_pointer_cast<PaneDockMotion>(getProperty(PaneDockMotion::key));
  auto preview=[&](gfx::Rect raw){return motion?motion->apply(id,raw):raw;};
- for(const auto& floating:documentPanes_.floating)if(floating.document==id){const auto frame=floatingPaneFrame(floating);return {frame.x+2*uiScale,frame.y+FloatingColumnChrome::bodyTop({0,0,0,0})*uiScale,std::max(1,frame.w-4*uiScale),std::max(1,frame.h-(FloatingColumnChrome::bodyTop({0,0,0,0})+2)*uiScale)};}
- const auto regions=documentPaneRegions();for(const auto& pane:regions.leaves)if(pane.node->document==id){const auto& r=pane.bounds;const int x=int(std::round(r.left)),y=int(std::round(r.top)),right=int(std::round(r.right)),bottom=int(std::round(r.bottom));const int header=workspace::panes::has(documentPanes_.paneOnly,id)?21*uiScale:0;return preview({x,y+header,std::max(0,right-x),std::max(0,bottom-y-header)});}
+ for(const auto& floating:documentPanes_.floating)if(floating.document==id){const auto frame=floatingPaneFrame(floating);return floatingPaneContent(frame);}
+ const auto regions=documentPaneRegions();for(const auto& pane:regions.leaves)if(pane.node->document==id){const auto& r=pane.bounds;const int x=int(std::round(r.left)),y=int(std::round(r.top)),right=int(std::round(r.right)),bottom=int(std::round(r.bottom));return preview(documentPanes_.visible()?DockedDocumentChrome({x,y,right-x,bottom-y},id!=documentPanes_.main).content:gfx::Rect(x,y,right-x,bottom-y));}
  return id==documentPanes_.main?preview(documentWorkspaceViewport()):gfx::Rect{};
 }
 void Editor::floatDocumentPane(const std::string& id,gfx::Point anchor){
@@ -427,6 +450,52 @@ std::string Editor::documentPaneAt(gfx::Point point)const{
  const auto regions=documentPaneRegions();for(const auto& pane:regions.leaves)if(documentPaneBounds(pane.node->document).contains(point))return pane.node->document;
  return documentPaneBounds(documentPanes_.main).contains(point)?documentPanes_.main:std::string{};
 }
+void Editor::updateDocumentPaneHeaderHover(){
+ if(documentPanes_.floating.empty()&&!documentPanes_.visible()&&!getProperty(PaneHeaderHover::key))return;
+ auto state=std::dynamic_pointer_cast<PaneHeaderHover>(getProperty(PaneHeaderHover::key));
+ gfx::Rect next;
+ const auto press=std::dynamic_pointer_cast<PaneHeaderDrag>(getProperty("moonsprite.pane-header-drag"));
+ const auto damage=[this](gfx::Rect r){
+  if(r.isEmpty())return;
+  for(auto child:children())if(child->isVisible()&&child->getProperty("moonsprite.document-pane-surface")&&child->bounds().contains(r))child->invalidateRect(r);
+  invalidateRect(r);
+ };
+ if(paletteMousePosition_&&!homeOpen_&&!advancedActive()&&pending_==Pending::None){
+  const auto point=*paletteMousePosition_;
+  if(press&&press->action){if(press->actionBounds.contains(point))next=press->actionBounds;}
+  else if(!hasCapture()){
+   bool covered=false;
+   for(bool pinned:{true,false}){
+    for(auto it=documentPanes_.floating.rbegin();it!=documentPanes_.floating.rend();++it){
+     const auto frame=floatingPaneFrame(*it);
+     if(it->pinned!=pinned||!frame.contains(point))continue;
+     covered=true;
+     const auto actions=floatingPaneActions({0,0,frame.w/uiScale,frame.h/uiScale});
+     for(auto action=actions.rbegin();action!=actions.rend();++action){
+      const auto hit=uiPhysical(*action).offset(frame.origin());
+      if(hit.contains(point)){next=hit;break;}
+     }
+     break;
+    }
+    if(covered)break;
+   }
+   if(!covered)for(const auto& region:documentPaneRegions().leaves){
+    const auto& r=region.bounds;
+    if(region.node->document==documentPanes_.main||!workspace::panes::inside({double(point.x),double(point.y)},r))continue;
+    const DockedDocumentChrome chrome({int(std::round(r.left)),int(std::round(r.top)),int(std::round(r.right))-int(std::round(r.left)),int(std::round(r.bottom))-int(std::round(r.top))},true);
+    if(chrome.close.contains(point))next=chrome.close;
+    break;
+   }
+  }
+ }
+ if(!next.isEmpty()&&!press&&frontWidgetAt(*paletteMousePosition_,false)!=this)next={};
+ const auto previous=state?state->action:gfx::Rect{};
+ if(next==previous)return;
+ if(!state){state=std::make_shared<PaneHeaderHover>();setProperty(state);}
+ state->action=next;
+ damage(previous);damage(next);
+}
+
 void Editor::returnFloatingDocumentPane(const std::string& id,std::optional<int> index){
  documentPanes_.returnFloating(id,index);
  if(index)std::stable_sort(projects_.begin(),projects_.end(),[&](const auto& a,const auto& b){const auto rank=[&](const auto& s){return std::find(documentPanes_.open.begin(),documentPanes_.open.end(),std::to_string(s->value->identity()))-documentPanes_.open.begin();};return rank(a)<rank(b);});
@@ -510,6 +579,10 @@ void Editor::layoutDocumentPanes(){
   state->names=std::move(live);if(auto registry=std::dynamic_pointer_cast<ui_motion::EmbeddedGroups>(getProperty(ui_motion::EmbeddedGroups::key)))registry->groups.erase(std::remove_if(registry->groups.begin(),registry->groups.end(),[](const auto& weak){return weak.expired();}),registry->groups.end());
  };
  const auto viewport=bounds();
+ constexpr auto clipKey="moonsprite.floating-document-paint-clip";
+ if(!documentPanes_.floating.empty()&&!advancedActive()&&!homeOpen_){
+  if(!getProperty(clipKey))setProperty(std::make_shared<ui::Property>(clipKey));
+ }else removeProperty(clipKey);
  auto previousViewport=std::dynamic_pointer_cast<PaneViewport>(getProperty("moonsprite.pane-viewport"));
  if(previousViewport&&previousViewport->bounds!=viewport){
   for(auto& floating:documentPanes_.floating){auto frame=floatingPaneFrame(floating);
@@ -530,14 +603,17 @@ void Editor::layoutDocumentPanes(){
   FloatingColumnSurface* surface=nullptr;
   for(auto child:children())if(child->getProperty("moonsprite.document-pane."+f.document)){surface=dynamic_cast<FloatingColumnSurface*>(child);break;}
   if(!surface){surface=new FloatingColumnSurface;surface->setProperty(std::make_shared<ui::Property>("moonsprite.document-pane-surface"));surface->setProperty(std::make_shared<ui::Property>("moonsprite.document-pane."+f.document));addChild(surface);
-   surface->paint=[this,surface,id=f.document](ui::Graphics& child){
+   const auto paintOwner=std::make_shared<PaneSurfacePaint>(f.document);
+   surface->paint=[this,surface,paintOwner](ui::Graphics& child){
     ui::Graphics g(child.display(),base::AddRef(child.getInternalSurface()),bounds().x,bounds().y);
     g.saveClip();g.clipRect(child.getClipBounds().offset(surface->bounds().origin()-bounds().origin()));
-    setProperty(std::make_shared<PaneSurfacePaint>(id));
+    setProperty(paintOwner);
     struct Restore{Editor& editor;~Restore(){editor.removeProperty("moonsprite.pane-surface-paint");}} restore{*this};
     paintDocumentPanes(g);g.restoreClip();
    };
   }
+  // The occluding surface is the document input host, not a dead overlay.
+  surface->pointer=[this](ui::Message* message){if(dynamic_cast<ui::MouseMessage*>(message)){onProcessMessage(message);return true;}return false;};
   surface->setVisible(!advancedActive()&&!homeOpen_&&!getProperty("moonsprite.pane-return-preview."+f.document));const auto frame=floatingPaneFrame(f);if(surface->bounds()!=frame)surface->setBounds(frame);
  }
  if(advancedActive()){syncEntrances();return;}
@@ -553,39 +629,74 @@ void Editor::layoutDocumentPanes(){
 // EditorCanvasHost: render secondary sessions without rebinding global panels,
 // listeners or gesture owners. Restore the active context before returning.
 void Editor::paintDocumentPanes(ui::Graphics& g){
- const auto surfacePaint=std::dynamic_pointer_cast<PaneSurfacePaint>(getProperty("moonsprite.pane-surface-paint"));
- if(advancedActive()){paintCanvas(g);return;}
- if(!surfacePaint)if(const auto motion=std::dynamic_pointer_cast<PaneDockMotion>(getProperty(PaneDockMotion::key)))paintDockBand(g,skin_,motion->gridBand.offset(-bounds().origin()));
- const bool split=bool(documentPanes_.visible())||!documentPanes_.floating.empty();
- if(!split)paintCanvas(g);
- const auto selected=activeSession_;const auto document=activeDocument_;
- const auto repeated=tileRepeatIdentity_;documentPanePainting_=true;
- struct Restore {Editor& e;std::shared_ptr<ProjectSession> session;std::shared_ptr<Document> document;std::uint64_t repeat;~Restore(){e.activeSession_=session;e.activeDocument_=document;e.tileRepeatIdentity_=repeat;e.documentPanePainting_=false;}} restore{*this,selected,document,repeated};
- if(split){auto ordered=projects_;
-  auto rank=[&](const auto& session){return panePaintRank(documentPanes_,std::to_string(session->value->identity()));};
-  std::stable_sort(ordered.begin(),ordered.end(),[&](const auto& a,const auto& b){return rank(a)<rank(b);});
-  for(const auto& session:ordered){
-  if(!session->value)continue;const auto id=session->value->identity();
-  const auto pane=documentPaneBounds(std::to_string(id));if(pane.isEmpty())continue;
-  const auto floating=std::find_if(documentPanes_.floating.begin(),documentPanes_.floating.end(),[&](const auto& f){return f.document==std::to_string(id);});
-  if(surfacePaint){if(surfacePaint->document!=std::to_string(id))continue;}
-  else if(floating!=documentPanes_.floating.end())continue;
-  activeSession_=session;activeDocument_=session->value;tileRepeatIdentity_=id;
-  if(floating!=documentPanes_.floating.end()){
-   const auto frame=floatingPaneFrame(*floating).offset(-bounds().origin());
-   UiPaintScale scale(g,frame.origin());const gfx::Rect local(0,0,frame.w/uiScale,frame.h/uiScale);FloatingColumnChrome::paint(skin_,g,local);
-   auto back=FloatingColumnChrome::closeBounds(local),pin=back;pin.x-=UiSpacing::iconSize+UiSpacing::related;
-   g.saveClip();g.clipRect({0,0,std::max(0,pin.x-UiSpacing::related),FloatingColumnChrome::headerHeight});FloatingColumnChrome::drawTitle(skin_,font_,g,local,session->value->name());g.restoreClip();
-   for(const auto& action:std::array<std::pair<gfx::Rect,const char*>,2>{{{pin,"pin"},{back,"move"}}}){const auto hit=uiPhysical(action.first).offset(floatingPaneFrame(*floating).origin());const auto press=std::dynamic_pointer_cast<PaneHeaderDrag>(getProperty("moonsprite.pane-header-drag"));const bool hover=paletteMousePosition_&&hit.contains(*paletteMousePosition_);const bool held=press&&press->document==std::to_string(id)&&press->actionBounds==hit;skin_.draw(g,held&&hover?"icon_button.pressed":hover?"icon_button.hover":floating->pinned&&action.second==std::string("pin")?"icon_button.selected":"icon_button.normal",action.first);toolIcons_.draw(g,action.second,{action.first.x+2,action.first.y+2,11,11},true);}
+ auto surfacePaint=std::dynamic_pointer_cast<PaneSurfacePaint>(getProperty("moonsprite.pane-surface-paint"));
+ if(!surfacePaint&&!documentPanes_.floating.empty()){
+  const auto damage=gfx::Rect(g.getClipBounds()).offset(bounds().origin());
+  for(bool pinned:{true,false}){
+   for(auto it=documentPanes_.floating.rbegin();it!=documentPanes_.floating.rend();++it)
+    if(it->pinned==pinned&&floatingPaneFrame(*it).contains(damage)){surfacePaint=std::make_shared<PaneSurfacePaint>(it->document);break;}
+   if(surfacePaint)break;
   }
+ }
+ if(advancedActive()){paintCanvas(g);return;}
+ const bool split=bool(documentPanes_.visible())||!documentPanes_.floating.empty();
+ if(!split){
+  if(canvasViewport().intersects(gfx::Rect(g.getClipBounds()).offset(bounds().origin())))paintCanvas(g);
+  return;
+ }
+ const auto selected=activeSession_;const auto document=activeDocument_;
+ const auto repeated=tileRepeatIdentity_;const auto viewport=documentPaneViewport_;documentPanePainting_=true;
+ struct Restore {Editor& e;std::shared_ptr<ProjectSession> session;std::shared_ptr<Document> document;std::uint64_t repeat;std::optional<gfx::Rect> viewport;~Restore(){e.activeSession_=session;e.activeDocument_=document;e.tileRepeatIdentity_=repeat;e.documentPaneViewport_=viewport;e.documentPanePainting_=false;}} restore{*this,selected,document,repeated,viewport};
+ const auto hoverAction=std::dynamic_pointer_cast<PaneHeaderHover>(getProperty(PaneHeaderHover::key));
+ if(split){
+  auto paintPane=[&](const auto& session){
+  if(!session->value)return;
+  const auto id=session->value->identity();const auto key=std::to_string(id);
+  const auto floating=std::find_if(documentPanes_.floating.begin(),documentPanes_.floating.end(),[&](const auto& f){return f.document==key;});
+  if(!surfacePaint&&floating!=documentPanes_.floating.end())return;
+  const auto pane=documentPaneBounds(key);if(pane.isEmpty())return;
+  const auto damage=gfx::Rect(g.getClipBounds()).offset(bounds().origin());
+  if(floating!=documentPanes_.floating.end()){
+   const auto physicalFrame=floatingPaneFrame(*floating);
+   if(!physicalFrame.intersects(damage))return;
+   if(!pane.contains(damage)){
+    const auto frame=gfx::Rect(physicalFrame).offset(-bounds().origin());
+    g.saveClip();gfx::Region shell(frame);shell-=gfx::Region(gfx::Rect(pane).offset(-bounds().origin()));g.clipRegion(shell);
+    {
+     UiPaintScale scale(g,frame.origin());const gfx::Rect local(0,0,frame.w/uiScale,frame.h/uiScale);
+     ColumnChrome::paint(skin_,g,local);
+     skin_.draw(g,"panel_content",ColumnChrome::workspaceBounds(local));
+     const auto actions=floatingPaneActions(local);
+     g.saveClip();g.clipRect({0,0,std::max(0,actions.front().x-UiSpacing::related),ColumnChrome::headerHeight});
+     ColumnChrome::drawTitle(skin_,font_,g,local,session->value->name());g.restoreClip();
+     const auto press=std::dynamic_pointer_cast<PaneHeaderDrag>(getProperty("moonsprite.pane-header-drag"));
+     constexpr std::array icons{"pin","move","close"};
+     for(std::size_t i=0;i<actions.size();++i){
+      const auto& action=actions[i];const auto hit=uiPhysical(action).offset(physicalFrame.origin());
+      const bool hover=hoverAction&&hoverAction->action==hit;
+      const bool held=press&&press->document==key&&press->actionBounds==hit;
+      skin_.draw(g,held&&hover?"icon_button.pressed":hover?"icon_button.hover":floating->pinned&&i==0?"icon_button.selected":"icon_button.normal",action);
+      toolIcons_.draw(g,icons[i],{action.x+2,action.y+2,11,11},true);
+     }
+    }
+    g.restoreClip();
+   }
+  }
+  if(!pane.intersects(damage))return;
+  activeSession_=session;activeDocument_=session->value;tileRepeatIdentity_=id;documentPaneViewport_=pane;
   auto paint=[&]{if(ui_motion::entranceLayers.empty()){paintCanvas(g);return;}ui_motion::EmbeddedEntranceLayer::paintContent(*this,(std::string(paneEntrancePrefix)+std::to_string(id)).c_str(),g,gfx::Rect(pane).offset(-bounds().origin()),[&](ui::Graphics& target){paintCanvas(target);if(const auto owner=ui_motion::EmbeddedEntranceLayer::find(*this,(std::string(paneEntrancePrefix)+std::to_string(id)).c_str());owner&&owner->uiLayer()&&target.getInternalSurface()==owner->surface().get()&&session==selected&&canvasHorizontal_&&canvasHorizontal_->isVisible()&&canvasVertical_->isVisible()){UiPaintScale scale(target);paintScrollbarCorner(target,canvasViewport());}});};
   if(session==selected)paint();
   else{auto& cache=documentPaneViews_[id].renderer;std::swap(renderer_,cache);
    struct RestoreRenderer {CanvasRenderer& a;CanvasRenderer& b;~RestoreRenderer(){std::swap(a,b);}} restoreRenderer{renderer_,cache};
    renderer_.setRelativeLuminance(session->view.relativeLuminance);paint();
   }
- }}
- activeSession_=selected;activeDocument_=document;tileRepeatIdentity_=repeated;
+  };
+  if(surfacePaint){
+   const auto owner=std::find_if(projects_.begin(),projects_.end(),[&](const auto& session){return session->value&&std::to_string(session->value->identity())==surfacePaint->document;});
+   if(owner!=projects_.end())paintPane(*owner);
+  }else for(const auto& session:projects_)paintPane(session);
+ }
+ activeSession_=selected;activeDocument_=document;tileRepeatIdentity_=repeated;documentPaneViewport_=viewport;
  if(surfacePaint)return;
  const auto paintedRegions=documentPaneRegions();
  g.saveClip();
@@ -593,14 +704,22 @@ void Editor::paintDocumentPanes(ui::Graphics& g){
  for(const auto& f:documentPanes_.floating)dockChrome-=gfx::Region(floatingPaneFrame(f).offset(-bounds().origin()));
  g.clipRegion(dockChrome);
  for(const auto& region:paintedRegions.leaves){
-  if(!workspace::panes::has(documentPanes_.paneOnly,region.node->document))continue;
-  const auto it=std::find_if(projects_.begin(),projects_.end(),[&](const auto& session){return std::to_string(session->value->identity())==region.node->document;});if(it==projects_.end())continue;
-  const auto& r=region.bounds;gfx::Rect header(int(std::round(r.left)),int(std::round(r.top)),int(std::round(r.width)),21*uiScale);header.offset(-bounds().origin());
-  g.saveClip();g.clipRect(header);g.fillRect(skin_["background"],header);
-  {UiPaintScale scale(g,header.origin());const gfx::Rect frame(0,0,header.w/uiScale,FloatingColumnChrome::headerHeight);const auto close=FloatingColumnChrome::closeBounds(frame);
-   g.saveClip();g.clipRect({0,0,std::max(0,close.x-UiSpacing::related),frame.h});FloatingColumnChrome::drawTitle(skin_,font_,g,frame,(*it)->value->name());g.restoreClip();toolIcons_.draw(g,"close",close,true);}g.restoreClip();
+  const auto& r=region.bounds;const DockedDocumentChrome chrome({int(std::round(r.left)),int(std::round(r.top)),int(std::round(r.right))-int(std::round(r.left)),int(std::round(r.bottom))-int(std::round(r.top))},region.node->document!=documentPanes_.main);
+  if(!split)continue;
+  const auto frame=gfx::Rect(chrome.frame).offset(-bounds().origin()),body=gfx::Rect(chrome.content).offset(-bounds().origin());
+  gfx::Region shell(frame);shell-=gfx::Region(body);g.saveClip();g.clipRegion(shell);
+  {UiPaintScale scale(g,frame.origin());const gfx::Rect local(0,0,frame.w/uiScale,frame.h/uiScale);
+   ColumnChrome::paint(skin_,g,local,false);
+   const auto content=chrome.titled?ColumnChrome::workspaceBounds(local,false):gfx::Rect(Layout::inset,Layout::inset,std::max(0,local.w-2*Layout::inset),std::max(0,local.h-2*Layout::inset));
+   skin_.draw(g,"panel_content",content);
+   if(chrome.titled){const auto it=std::find_if(projects_.begin(),projects_.end(),[&](const auto& session){return std::to_string(session->value->identity())==region.node->document;});if(it!=projects_.end()){
+    const auto close=ColumnChrome::closeBounds(local,false);g.saveClip();g.clipRect({0,0,std::max(0,close.x-UiSpacing::related),ColumnChrome::headerHeight});ColumnChrome::drawTitle(skin_,font_,g,local,(*it)->value->name(),false);g.restoreClip();
+    const auto drag=std::dynamic_pointer_cast<PaneHeaderDrag>(getProperty("moonsprite.pane-header-drag"));const bool hover=hoverAction&&hoverAction->action==chrome.close,held=drag&&drag->action==3&&drag->document==region.node->document;
+    skin_.draw(g,held&&hover?"icon_button.pressed":hover?"icon_button.hover":"icon_button.normal",close);toolIcons_.draw(g,"close",{close.x+2,close.y+2,11,11},true);
+   }}
+  }g.restoreClip();
  }
- for(const auto& divider:paintedRegions.dividers){const auto& r=divider.bounds;gfx::Rect bar(int(std::round(r.left)),int(std::round(r.top)),int(std::round(r.width)),int(std::round(r.height)));bar.offset(-bounds().origin());g.fillRect(skin_["background"],bar);}
+ for(const auto& divider:paintedRegions.dividers){const auto& r=divider.bounds;gfx::Rect bar(int(std::round(r.left)),int(std::round(r.top)),int(std::round(r.width)),int(std::round(r.height)));bar.offset(-bounds().origin());g.fillRect(skin_["panel"],bar);}
  g.restoreClip();
 }
 
@@ -621,7 +740,10 @@ void Editor::syncDocumentPaneDrag(){
   }else{
    if(!motion){motion=std::make_shared<PaneDockMotion>();setProperty(motion);}
    const auto target=placement->preview.empty()?placement->target:placement->preview;
-   motion->readingRaw=true;const auto source=documentPaneBounds(target);motion->readingRaw=false;
+   motion->readingRaw=true;auto source=documentPaneBounds(target);motion->readingRaw=false;
+   // The cue belongs beside the target outer frame, not inside its canvas.
+   const auto regions=documentPaneRegions();for(const auto& leaf:regions.leaves)if(leaf.node->document==target){const auto& r=leaf.bounds;source={int(std::round(r.left)),int(std::round(r.top)),int(std::round(r.right))-int(std::round(r.left)),int(std::round(r.bottom))-int(std::round(r.top))};break;}
+   if(regions.leaves.empty())source=toDisplay(workspaceLayout(uiLogical(clientBounds())).workspacePanel());
    const bool remount=motion->target!=target;
    const bool directionChanged=remount||motion->direction!=placement->direction;
    const bool axisChanged=remount||((motion->direction==workspace::panes::Direction::Left||motion->direction==workspace::panes::Direction::Right)!=(placement->direction==workspace::panes::Direction::Left||placement->direction==workspace::panes::Direction::Right));
@@ -650,7 +772,7 @@ void Editor::paintDocumentPaneDrag(ui::Graphics& g){
  if(!drag)drag=std::dynamic_pointer_cast<PaneHeaderDrag>(getProperty("moonsprite.tab-dock-drag"));
  if(drag&&drag->moved){
   if(const auto motion=std::dynamic_pointer_cast<PaneDockMotion>(getProperty(PaneDockMotion::key));motion&&!motion->band.isEmpty()){
-   // Original raised-surface/border/inset-surface band, with no blue overlay.
+   // Same translucent accent preview as dockable columns.
    const auto full=motion->fullBand.offset(-bounds().origin());
    const double sx=double(motion->band.w)/std::max(1,full.w),sy=double(motion->band.h)/std::max(1,full.h);
    g.save();g.concat(gfx::Matrix::MakeAll(sx,0,(1-sx)*(full.x+full.w*.5+g.getInternalDeltaX()),0,sy,(1-sy)*(full.y+full.h*.5+g.getInternalDeltaY()),0,0,1));
@@ -686,7 +808,7 @@ void Editor::paintDocumentPaneDrag(ui::Graphics& g){
 }
 
 bool Editor::processDocumentPanes(ui::Message* msg){
- struct SyncDrag{Editor& e;~SyncDrag(){e.syncDocumentPaneDrag();}} syncDrag{*this};
+ struct SyncDrag{Editor& e;bool dragging;~SyncDrag(){if(dragging||e.getProperty("moonsprite.pane-header-drag")||e.getProperty("moonsprite.tab-dock-drag"))e.syncDocumentPaneDrag();}} syncDrag{*this,bool(getProperty("moonsprite.pane-header-drag"))||bool(getProperty("moonsprite.tab-dock-drag"))};
  if(advancedActive()||homeOpen_||pending_!=Pending::None){
   const bool captured=documentPaneResize_.has_value()||bool(getProperty("moonsprite.pane-header-drag"))||bool(getProperty("moonsprite.pane-middle-pan"));
   if(const auto drag=std::dynamic_pointer_cast<PaneHeaderDrag>(getProperty("moonsprite.pane-header-drag")))removeProperty("moonsprite.pane-return-preview."+drag->document);
@@ -696,18 +818,41 @@ bool Editor::processDocumentPanes(ui::Message* msg){
  const auto mouse=dynamic_cast<ui::MouseMessage*>(msg);
  if(const auto pan=std::dynamic_pointer_cast<PaneMiddlePan>(getProperty("moonsprite.pane-middle-pan"))){
   const auto owner=pan->document.lock();
-  if(!owner||!hasCapture()||msg->type()==ui::kFocusLeaveMessage){removeProperty("moonsprite.pane-middle-pan");if(hasCapture())releaseMouse();return true;}
-  if(mouse&&(msg->type()==ui::kMouseMoveMessage||msg->type()==ui::kMouseUpMessage)){
-   const auto delta=mouse->position()-pan->last;pan->last=mouse->position();
-   const auto previousSession=activeSession_;const auto previousDocument=activeDocument_;
-   struct RestorePan {Editor& e;std::shared_ptr<ProjectSession> session;std::shared_ptr<Document> document;~RestorePan(){e.activeSession_=session;e.activeDocument_=document;}} restorePan{*this,previousSession,previousDocument};
-   for(const auto& session:projects_)if(session->value==owner){activeSession_=session;activeDocument_=owner;panCanvasDisplay(delta.x,delta.y);constrainCanvas();if(msg->type()==ui::kMouseUpMessage)saveDocumentView();break;}
-   if(msg->type()==ui::kMouseUpMessage){removeProperty("moonsprite.pane-middle-pan");releaseMouse();}
-   // constrainCanvas lays out scrollbars for the temporary owner. Restore the
-   // active owner's controls before dispatching another pointer message.
-   activeSession_=previousSession;activeDocument_=previousDocument;
-   layoutCanvasScrollBars();
-   invalidateRect(documentPaneBounds(std::to_string(owner->identity())));return true;
+  const bool lostFocus=msg->type()==ui::kFocusLeaveMessage&&!manager()->getFocus();
+  if(!owner||!hasCapture()||lostFocus){
+   NativePointerFrame::cancel(*this);removeProperty("moonsprite.pane-middle-pan");
+   if(hasCapture())releaseMouse();updateDocumentPaneHeaderHover();updateNavigationCursor();return true;
+  }
+  auto apply=[this,pan](gfx::Point point,bool finish){
+   if(!hasCapture()||getProperty("moonsprite.pane-middle-pan")!=pan)return;
+   const auto document=pan->document.lock();
+   const auto owner=std::find_if(projects_.begin(),projects_.end(),[&](const auto& session){return session->value==document;});
+   if(!document||owner==projects_.end())return;
+   const auto previous=(*owner)->view.canvas;
+   {
+    struct RestorePan{
+     Editor& editor;std::shared_ptr<ProjectSession> session;std::shared_ptr<Document> document;
+     ~RestorePan(){editor.activeSession_=session;editor.activeDocument_=document;editor.documentPaneViewport_.reset();}
+    } restore{*this,activeSession_,activeDocument_};
+    activeSession_=*owner;activeDocument_=document;documentPaneViewport_=pan->viewport;
+    const auto target=pan->motion.move({point.x,point.y});
+    currentView().canvas.x=pan->motion.origin.x;currentView().canvas.y=pan->motion.origin.y;
+    panCanvasDisplay(target.x-pan->motion.origin.x,target.y-pan->motion.origin.y);
+    constrainCanvas(false);
+    if(finish)saveDocumentView();
+   }
+   if(previous!=(*owner)->view.canvas){layoutCanvasScrollBars();invalidateRect(pan->viewport);}
+  };
+  if(mouse&&msg->type()==ui::kMouseMoveMessage){
+   const auto point=mouse->position();
+   if(mouse->display())NativePointerFrame::queue(*this,[apply,point]{apply(point,false);});
+   else apply(point,false);
+   return true;
+  }
+  if(mouse&&msg->type()==ui::kMouseUpMessage){
+   if(mouse->button()!=ui::kButtonMiddle&&mouse->button()!=ui::kButtonNone)return true;
+   NativePointerFrame::cancel(*this);apply(mouse->position(),true);
+   removeProperty("moonsprite.pane-middle-pan");releaseMouse();updateDocumentPaneHeaderHover();updateNavigationCursor();return true;
   }
   return false;
  }
@@ -716,7 +861,7 @@ bool Editor::processDocumentPanes(ui::Message* msg){
   if(cancel){removeProperty("moonsprite.pane-return-preview."+drag->document);removeProperty("moonsprite.pane-header-drag");if(hasCapture())releaseMouse();layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();invalidate();return true;}
   if(mouse&&msg->type()==ui::kMouseMoveMessage){
    const auto p=mouse->position();const auto previous=drag->last;drag->last=p;paletteMousePosition_=p;
-   if(drag->action){invalidateRect(drag->initialFrame);return true;}
+   if(drag->action){updateDocumentPaneHeaderHover();return true;}
    drag->moved=drag->moved||std::hypot(double(p.x-drag->start.x),double(p.y-drag->start.y))>=5*uiScale;
    if(!drag->moved)return true;
    drag->placement.reset();drag->returnIndex.reset();
@@ -730,19 +875,28 @@ bool Editor::processDocumentPanes(ui::Message* msg){
    }
    if(drag->floating){
     const auto previewKey="moonsprite.pane-return-preview."+drag->document;
-    if(drag->returnIndex&&!drag->resizeEdges)setProperty(std::make_shared<ui::Property>(previewKey));else removeProperty(previewKey);
+    removeProperty(previewKey); // The return cue must not hide/reflow a captured floating frame.
     auto it=std::find_if(documentPanes_.floating.begin(),documentPanes_.floating.end(),[&](const auto& f){return f.document==drag->document;});
     if(it!=documentPanes_.floating.end()){
      const auto viewport=bounds();const auto delta=p-drag->start;auto next=drag->initialFrame;
      if(drag->resizeEdges)next=resizedPanel(next,delta,drag->resizeEdges,viewport,{280*uiScale,200*uiScale});
-     else {next.x=std::clamp(next.x+delta.x,viewport.x-next.w+160*uiScale,std::max(viewport.x-next.w+160*uiScale,viewport.x2()-120*uiScale));next.y=std::clamp(next.y+delta.y,viewport.y,std::max(viewport.y,viewport.y2()-FloatingColumnChrome::headerHeight*uiScale));}
-     it->initial=paneRect(next);layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();raiseDockWidgets();
+     else {next.x=std::clamp(next.x+delta.x,viewport.x-next.w+160*uiScale,std::max(viewport.x-next.w+160*uiScale,viewport.x2()-120*uiScale));next.y=std::clamp(next.y+delta.y,viewport.y,std::max(viewport.y,viewport.y2()-ColumnChrome::headerHeight*uiScale));}
+     NativePointerFrame::queue(*this,[this,drag,next]{
+      if(!hasCapture()||getProperty("moonsprite.pane-header-drag")!=drag)return;
+      auto floating=std::find_if(documentPanes_.floating.begin(),documentPanes_.floating.end(),[&](const auto& f){return f.document==drag->document;});
+      if(floating==documentPanes_.floating.end())return;
+      const auto previous=floatingPaneFrame(*floating);if(previous==next)return;
+      floating->initial=paneRect(next);layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();
+      invalidateRect(previous);invalidateRect(next);
+     });
+     return true;
     }
    }
    invalidate();return true;
   }
   if(mouse&&msg->type()==ui::kMouseUpMessage){
-   removeProperty("moonsprite.pane-return-preview."+drag->document);removeProperty("moonsprite.pane-header-drag");releaseMouse();
+   if(drag->floating&&!drag->action)NativePointerFrame::flush(*this);
+   removeProperty("moonsprite.pane-return-preview."+drag->document);removeProperty("moonsprite.pane-header-drag");releaseMouse();updateDocumentPaneHeaderHover();
    if(drag->action){if(drag->actionBounds.contains(mouse->position())){
     if(drag->action==3){for(std::size_t i=0;i<projects_.size();++i)if(std::to_string(projectDocument(i).identity())==drag->document){activateProject(i);ask(Pending::CloseDocument);break;}}
     else if(drag->action==2)returnFloatingDocumentPane(drag->document);
@@ -772,34 +926,45 @@ bool Editor::processDocumentPanes(ui::Message* msg){
  if(!mouse||hasCapture()||projectTabDragging_)return false;
  if(msg->type()!=ui::kMouseDownMessage&&msg->type()!=ui::kMouseWheelMessage)return false;
  if(frontWidgetAt(mouse->position(),false)!=this)return false;
+ const auto startMiddlePan=[this,mouse](const std::string& id){
+  if(!mouse->middle()||mouse->type()!=ui::kMouseDownMessage)return false;
+  const auto at=mouse->position();const auto viewport=documentPaneBounds(id);
+  if(!viewport.contains(at))return false;
+  for(const auto& session:projects_)if(session!=activeSession_&&std::to_string(session->value->identity())==id){
+   auto pan=std::make_shared<PaneMiddlePan>();pan->document=session->value;pan->viewport=viewport;
+   pan->motion.begin({at.x,at.y},{session->view.canvas.x,session->view.canvas.y});
+   setProperty(pan);captureMouse();updateDocumentPaneHeaderHover();updateNavigationCursor();return true;
+  }
+  return false;
+ };
  // FloatingDocumentWindow activates on pointer down except middle-button pan.
  // Pin groups precede unpinned groups; each group's last activation is on top.
  const auto floatingSnapshot=documentPanes_.floating;
  for(bool pinned:{true,false})for(auto it=floatingSnapshot.rbegin();it!=floatingSnapshot.rend();++it){
   if(it->pinned!=pinned)continue;const auto frame=floatingPaneFrame(*it);if(!frame.contains(mouse->position()))continue;
   const auto id=it->document;const auto at=mouse->position();const int edges=panelResizeEdges(frame,at);
-  const bool header=at.y<frame.y+FloatingColumnChrome::headerHeight*uiScale;
+  const bool header=at.y<frame.y+ColumnChrome::headerHeight*uiScale;
   if(nativeCanvasColorCursor(*this))return false;
   if(msg->type()==ui::kMouseDownMessage&&!mouse->middle()){
-   documentPanes_.activateFloating(id);for(std::size_t i=0;i<projects_.size();++i)if(std::to_string(projectDocument(i).identity())==id){activateProject(i);break;}
+   documentPanes_.activateFloating(id);if(id!=std::to_string(currentDocument().identity()))for(std::size_t i=0;i<projects_.size();++i)if(std::to_string(projectDocument(i).identity())==id){activateProject(i);break;}
    if(mouse->right()&&header){showDocumentPaneMenu(id,at,true);return true;}
    if(mouse->left()&&(header||edges)){
-    auto back=uiPhysical(FloatingColumnChrome::closeBounds({0,0,frame.w/uiScale,frame.h/uiScale}));back.offset(frame.origin());auto pin=back;pin.x-=(UiSpacing::iconSize+UiSpacing::related)*uiScale;
-    if(!edges&&(back.contains(at)||pin.contains(at))){
-     auto press=std::make_shared<PaneHeaderDrag>();press->document=id;press->floating=true;press->action=back.contains(at)?2:1;press->actionBounds=back.contains(at)?back:pin;press->initialFrame=frame;press->start=press->last=at;setProperty(press);captureMouse();invalidateRect(frame);return true;
+    const auto slots=floatingPaneActions({0,0,frame.w/uiScale,frame.h/uiScale});
+    const auto pin=uiPhysical(slots[0]).offset(frame.origin()),back=uiPhysical(slots[1]).offset(frame.origin()),close=uiPhysical(slots[2]).offset(frame.origin());
+    if(!edges&&(close.contains(at)||back.contains(at)||pin.contains(at))){
+     auto press=std::make_shared<PaneHeaderDrag>();press->document=id;press->floating=true;press->action=close.contains(at)?3:back.contains(at)?2:1;press->actionBounds=close.contains(at)?close:back.contains(at)?back:pin;press->initialFrame=frame;press->start=press->last=at;setProperty(press);captureMouse();invalidateRect(frame);return true;
     }
     auto drag=std::make_shared<PaneHeaderDrag>();drag->document=id;drag->start=drag->last=at;drag->floating=true;drag->resizeEdges=edges;drag->initialFrame=frame;setProperty(drag);captureMouse();return true;
    }
   }
-  if(mouse->middle()&&msg->type()==ui::kMouseDownMessage)for(const auto& session:projects_)if(session!=activeSession_&&std::to_string(session->value->identity())==id){auto pan=std::make_shared<PaneMiddlePan>();pan->document=session->value;pan->last=at;setProperty(pan);captureMouse();return true;}
+  if(!header&&!edges&&startMiddlePan(id))return true;
   return header||edges;
  }
  if(!documentPanes_.visible()){
   const auto id=documentPaneAt(mouse->position());
   if(!id.empty()&&id!=std::to_string(currentDocument().identity())&&!nativeCanvasColorCursor(*this)){
-   if(mouse->middle()&&msg->type()==ui::kMouseDownMessage){
-    for(const auto& session:projects_)if(std::to_string(session->value->identity())==id){auto pan=std::make_shared<PaneMiddlePan>();pan->document=session->value;pan->last=mouse->position();setProperty(pan);captureMouse();return true;}
-   }else if(msg->type()==ui::kMouseDownMessage)for(std::size_t i=0;i<projects_.size();++i)if(std::to_string(projectDocument(i).identity())==id){activateProject(i);break;}
+   if(startMiddlePan(id))return true;
+   if(!mouse->middle()&&msg->type()==ui::kMouseDownMessage)for(std::size_t i=0;i<projects_.size();++i)if(std::to_string(projectDocument(i).identity())==id){activateProject(i);break;}
   }
   return false;
  }
@@ -809,22 +974,19 @@ bool Editor::processDocumentPanes(ui::Message* msg){
   const bool horizontal=bar.node->orientation==workspace::panes::Orientation::Horizontal;
   const auto subtree=workspace::panes::leafIds(bar.node);double low=std::numeric_limits<double>::infinity(),high=-low;
   for(const auto& leaf:regions.leaves)if(workspace::panes::has(subtree,leaf.node->document)){low=std::min(low,horizontal?leaf.bounds.left:leaf.bounds.top);high=std::max(high,horizontal?leaf.bounds.right:leaf.bounds.bottom);}
-  documentPaneResize_.emplace(bar.node->orientation,bar.node->ratio,hit,std::max(0.,high-low-6*uiScale));documentPaneResizeId_=bar.node->id;captureMouse();return true;
+  documentPaneResize_.emplace(bar.node->orientation,bar.node->ratio,hit,std::max(0.,high-low-3*uiScale));documentPaneResizeId_=bar.node->id;captureMouse();return true;
  }
  const auto leaf=workspace::panes::regionAt(regions.leaves,hit);if(!leaf)return false;
- if(mouse->middle()){
-  if(msg->type()==ui::kMouseDownMessage)for(const auto& session:projects_)if(session!=activeSession_&&std::to_string(session->value->identity())==leaf->node->document){
-   auto pan=std::make_shared<PaneMiddlePan>();pan->document=session->value;pan->last=point;setProperty(pan);captureMouse();return true;
-  }
-  return false;
- }
+ const auto& leafRect=leaf->bounds;const DockedDocumentChrome paneChrome({int(std::round(leafRect.left)),int(std::round(leafRect.top)),int(std::round(leafRect.right))-int(std::round(leafRect.left)),int(std::round(leafRect.bottom))-int(std::round(leafRect.top))},leaf->node->document!=documentPanes_.main);
+
+ if(mouse->middle())return startMiddlePan(leaf->node->document)||!paneChrome.content.contains(point);
  if(nativeCanvasColorCursor(*this))return false;
  for(std::size_t i=0;i<projects_.size();++i)if(std::to_string(projectDocument(i).identity())==leaf->node->document){
   activateProject(i);
-  if(msg->type()==ui::kMouseDownMessage&&mouse->right()&&workspace::panes::has(documentPanes_.paneOnly,leaf->node->document)&&point.y<leaf->bounds.top+21*uiScale){showDocumentPaneMenu(leaf->node->document,point,false);return true;}
-  if(msg->type()==ui::kMouseDownMessage&&workspace::panes::has(documentPanes_.paneOnly,leaf->node->document)&&point.y<leaf->bounds.top+21*uiScale){if(mouse->left()){
-    const auto& r=leaf->bounds;const gfx::Rect frame(int(std::round(r.left)),int(std::round(r.top)),int(std::round(r.right))-int(std::round(r.left)),FloatingColumnChrome::headerHeight*uiScale);
-    auto close=FloatingColumnChrome::closeBounds({0,0,frame.w/uiScale,FloatingColumnChrome::headerHeight});close=uiPhysical(close);close.offset(frame.origin());
+  if(msg->type()==ui::kMouseDownMessage&&mouse->right()&&paneChrome.titled&&point.y>=paneChrome.frame.y&&point.y<paneChrome.content.y){showDocumentPaneMenu(leaf->node->document,point,false);return true;}
+  if(msg->type()==ui::kMouseDownMessage&&paneChrome.titled&&point.y>=paneChrome.frame.y&&point.y<paneChrome.content.y){if(mouse->left()){
+    const auto frame=paneChrome.frame;
+    auto close=ColumnChrome::closeBounds({0,0,frame.w/uiScale,ColumnChrome::headerHeight});close=uiPhysical(close);close.offset(frame.origin());
     if(close.contains(point)){auto press=std::make_shared<PaneHeaderDrag>();press->document=leaf->node->document;press->action=3;press->actionBounds=close;press->initialFrame=frame;press->start=press->last=point;setProperty(press);captureMouse();}
     else{auto drag=std::make_shared<PaneHeaderDrag>();drag->document=leaf->node->document;drag->start=drag->last=point;drag->initialFrame=frame;setProperty(drag);captureMouse();}
    }return true;}
@@ -848,17 +1010,17 @@ void Editor::layoutDocumentTab() {
 
       const auto index=projectCloseButtons_.size();auto close=index==0?documentTabClose_:button(U"",[this,index]{activateProject(index);ask(Pending::CloseDocument);});
 
-      close->iconSkin=&toolIcons_;close->icon="close";close->bareTabIcon=true;projectCloseButtons_.push_back(close);
+      close->iconSkin=&toolIcons_;close->icon="close";close->bareTabIcon=true;close->setTransparent(true);projectCloseButtons_.push_back(close);
 
     }
 
     projectTabRects_.clear();int x=rc.x-projectTabScroll_;
 
-    for(std::size_t i=0;i<projects_.size();++i){if(documentPanes_.hidden(std::to_string(projectDocument(i).identity()))){projectTabRects_.push_back({});projectCloseButtons_[i]->setVisible(false);continue;}const int w=projectWidth(projectDocument(i));const gfx::Rect tab(x,rc.y+Layout::documentY,w,Layout::projectTabHeight);projectTabRects_.push_back(uiPhysical(tab));auto close=projectCloseButtons_[i];close->setBounds(uiPhysical(gfx::Rect(tab.x2()-Layout::inset-11,tab.y+2,11,11)));close->setVisible(tab.x>=rc.x && tab.x2()<=rc.x+available);close->setEnabled(pending_==Pending::None);x+=w-1;}
+    for(std::size_t i=0;i<projects_.size();++i){if(documentPanes_.hidden(std::to_string(projectDocument(i).identity()))){projectTabRects_.push_back({});projectCloseButtons_[i]->setVisible(false);continue;}const int w=projectWidth(projectDocument(i));const gfx::Rect tab(x,rc.y+Layout::documentY,w,Layout::projectTabHeight);projectTabRects_.push_back(uiPhysical(tab));auto close=projectCloseButtons_[i];close->setBounds(uiPhysical(gfx::Rect(tab.x2()-Layout::inset-11+uiGap,tab.y+1,11,tab.h-2)));close->setVisible(tab.x>=rc.x && tab.x2()<=rc.x+available);close->setEnabled(pending_==Pending::None);x+=w-1;}
 
     for(std::size_t i=projects_.size();i<projectCloseButtons_.size();++i)projectCloseButtons_[i]->setVisible(false);
 
-    documentTabNew_->setBounds(uiPhysical(gfx::Rect(std::min(rc.x+available,x),rc.y+Layout::documentY,17,Layout::projectTabHeight)));documentTabNew_->setEnabled(pending_==Pending::None);documentTabNew_->setVisible(true);
+    documentTabNew_->setBounds(uiPhysical(gfx::Rect(std::min(rc.x+available,x),rc.y+Layout::documentY,17,Layout::projectTabHeight)));documentTabNew_->setEnabled(pending_==Pending::None);documentTabNew_->setVisible(total>0);
 
   }
 
@@ -919,7 +1081,7 @@ void Editor::closeDocumentTab() {
   }
 
 bool Editor::processProjectTabs(ui::Message* msg){
- struct SyncDrag{Editor& e;~SyncDrag(){e.syncDocumentPaneDrag();}} syncDrag{*this};
+ struct SyncDrag{Editor& e;bool dragging;~SyncDrag(){if(dragging||e.getProperty("moonsprite.pane-header-drag")||e.getProperty("moonsprite.tab-dock-drag"))e.syncDocumentPaneDrag();}} syncDrag{*this,bool(getProperty("moonsprite.pane-header-drag"))||bool(getProperty("moonsprite.tab-dock-drag"))};
 
     if(pending_!=Pending::None)return false;
 
@@ -949,7 +1111,7 @@ bool Editor::processProjectTabs(ui::Message* msg){
         if(point.x>drag->last.x+.5*uiScale)drag->direction=1;else if(point.x<drag->last.x-.5*uiScale)drag->direction=-1;drag->last=point;
         const auto rc=uiLogical(bounds());const auto strip=uiPhysical(gfx::Rect(rc.x,rc.y+Layout::documentY,rc.w,Layout::projectTabHeight));
         if(!strip.contains(point)){
-          auto regions=documentPaneRegions();if(regions.leaves.empty())regions=workspace::panes::regions(workspace::panes::create(documentPanes_.main),workspace::panes::rectangle(documentWorkspaceViewport().x,documentWorkspaceViewport().y,documentWorkspaceViewport().w,documentWorkspaceViewport().h),6*uiScale);
+          auto regions=documentPaneRegions();if(regions.leaves.empty())regions=workspace::panes::regions(workspace::panes::create(documentPanes_.main),workspace::panes::rectangle(documentWorkspaceViewport().x,documentWorkspaceViewport().y,documentWorkspaceViewport().w,documentWorkspaceViewport().h),3*uiScale);
           if(!drag->captured){drag->captured.emplace();for(const auto& leaf:regions.leaves)drag->captured->push_back({leaf.node->document,leaf.bounds});}
           workspace::panes::DockOptions options;options.strict=true;options.current=drag->dockTarget;options.captured=drag->captured;
           const auto hit=workspace::panes::dockTargetAt(*drag->captured,{double(point.x),double(point.y)},options);
@@ -1570,12 +1732,31 @@ std::filesystem::path Editor::recoveryDirectory() {
   }
 
 void Editor::recoveryTick(bool force) {
-    activeRecoveryTick(force);
-    if(projects_.size()<2 || pending_==Pending::Saving || (smoke_ && !force))return;
-    const auto count=force?projects_.size():std::size_t(1);
-    for(std::size_t n=0;n<count;++n){const auto index=recoveryProject_++%projects_.size();if(index==activeProject_)continue;auto& slot=*projects_[index];
+    if(projects_.size()<2||pending_==Pending::Saving||(smoke_&&!force)){activeRecoveryTick(force);return;}
+    auto pollBackground=[&](std::size_t index){
+      if(index==activeProject_)return;
+      auto& slot=*projects_[index];
       const auto result=slot.recovery.tick(projectDocument(index),recoveryPreferences_,recoveryDirectory(),force);
       if(!result.error.empty()){status_=(result.cleanupFailure?U"工程已保存；恢复清理失败：":U"自动恢复保存失败：")+unicodeText(result.error);invalidate();}
+    };
+    if(force){
+      activeRecoveryTick(true);
+      for(std::size_t index=0;index<projects_.size();++index)pollBackground(index);
+      return;
+    }
+    // A foreground and background snapshot can each consume a full slice.
+    // Alternate which gets first admission so sustained edits in one tab
+    // leave a chance to persist the others. Explicit flushes still visit all.
+    const auto turn=recoveryProject_++;
+    const auto index=(turn/2)%projects_.size();
+    if(index==activeProject_){activeRecoveryTick(false);return;}
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(2);
+    if(turn%2){
+      pollBackground(index);
+      if(std::chrono::steady_clock::now()<deadline)activeRecoveryTick(false);
+    }else{
+      activeRecoveryTick(false);
+      if(std::chrono::steady_clock::now()<deadline)pollBackground(index);
     }
 }
 void Editor::activeRecoveryTick(bool force) {
@@ -1704,21 +1885,32 @@ void Editor::chooseProject() {
 
   }
 
+void openShadedDialog(Editor& owner, ui::Window& dialog);
+
 void Editor::showNewDocument(bool verify) {
 
+    // The project changes only after the foreground window has finished dispatching.
+    if(getProperty("moonsprite.new-document-open"))return;
+    struct ModalGuard {
+      Editor& editor;
+      explicit ModalGuard(Editor& owner):editor(owner){editor.setProperty(std::make_shared<ui::Property>("moonsprite.new-document-open"));}
+      ~ModalGuard(){editor.removeProperty("moonsprite.new-document-open");}
+    } guard(*this);
     ++newDocumentDialogCount_;
-
-    NewDocumentDialog popup(font_,skin_,toolIcons_,verify?assets_.parent_path()/"new-document-test-owned"/"presets-v1.txt":palettePreferencePath().parent_path()/"new-document-presets-v1.txt",[this](std::u32string name,int width,int height){
-
-      try{auto created=Document::withBuiltinPalette(width,height,std::move(name));created.setImportedPixelFormat(color_mode::PixelFormat(runtimePreferences_.index("colorLayers.pixelFormat.Select")));addProject(std::move(created));usageStatistics_.recordEvent("newProject");return true;}catch(const std::exception& e){status_=unicodeText(e.what());return false;}
-
-    });
-
-    popup.setLanguage(verify?0:runtimePreferences_.index("general.language.Select"));
+    std::optional<Document> created;
+    const int locale=runtimePreferences_.index("general.language.Select");
+    if(!verify)configurePreferencesLanguage(*this,assets_,locale);
+    NewDocumentDialog popup(font_,skin_,toolIcons_,verify?assets_.parent_path()/"new-document-test-owned"/"presets-v1.txt":palettePreferencePath().parent_path()/"new-document-presets-v1.txt",{},verify?nullptr:preferencesLanguage(*this));
     popup.setSizePresets(verify?preferences::RuntimeSettings::defaultDocumentSizes():runtimePreferences_.documentSizes);
     popup.setRecordingDefault(verify?false:runtimePreferences_.flag("general.timelapseRecordingEnabled"));
-    popup.createWithMode=[this](std::u32string name,int width,int height,bool record,color_mode::Mode mode){
-      try{auto created=Document::withBuiltinPalette(width,height,std::move(name),mode);created.setImportedPixelFormat(color_mode::PixelFormat(runtimePreferences_.index("colorLayers.pixelFormat.Select")));created.mutableTimelapseSettings().enabled=record;addProject(std::move(created));usageStatistics_.recordEvent("newProject");return true;}catch(const std::exception& e){status_=unicodeText(e.what());return false;}
+    popup.createWithMode=[this,&created](std::u32string name,int width,int height,bool record,color_mode::Mode mode){
+      try{
+        auto next=Document::withBuiltinPalette(width,height,std::move(name),mode);
+        next.setImportedPixelFormat(color_mode::PixelFormat(runtimePreferences_.index("colorLayers.pixelFormat.Select")));
+        next.mutableTimelapseSettings().enabled=record;
+        created.emplace(std::move(next));
+        return true;
+      }catch(const std::exception& e){status_=unicodeText(e.what());return false;}
     };
     popup.setDisplay(display(),false);const auto area=bounds();const int width=std::max(210*uiScale,popup.minimumDialogSize(210*uiScale).w);popup.setBounds({area.center().x-width/2,area.center().y-125*uiScale,width,popup.preferredHeight(width/uiScale)*uiScale});
     popup.probeClipboard(verify?new_document::SizeReader([]{return std::optional<new_document::Size>{{23,17}};}):smoke_?new_document::SizeReader([]{return std::optional<new_document::Size>{};}):pixelClipboard_.newDocumentSizeReader(layerClipboardSnapshot_.has_value()));
@@ -1733,7 +1925,17 @@ void Editor::showNewDocument(bool verify) {
 
       if(geometryPhase<18){const int phase=geometryPhase++%3;
 
-        if(phase==0){popup.smokeGeometryStep((geometryPhase-1)/3);return;}
+        if(phase==0){
+          const int step=(geometryPhase-1)/3;
+          popup.smokeGeometryStep(step);
+          // Present the actual damage before returning to the nested event loop.
+          const auto paintStart=std::chrono::steady_clock::now();
+          popup.manager()->flushRedraw();popup.manager()->dispatchMessages();popup.manager()->flipAllDisplays();
+          std::ofstream report("popup-geometry-paint.txt",step==0?std::ios::trunc:std::ios::app);
+          report<<"step="<<step<<" draw_and_present_ms="
+            <<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-paintStart).count()<<'\n';
+          return;
+        }
 
         if(phase==1){
           // Geometry equivalence compares one settled visual state. focusName /
@@ -1758,7 +1960,13 @@ void Editor::showNewDocument(bool verify) {
 
     });timer->start();}
 
-    popup.openWindowInForeground();popup.stopClipboardProbe();requestFocus();refresh();
+    openShadedDialog(*this, popup);
+    popup.stopClipboardProbe();
+    requestFocus();
+    if(created){
+      try{addProject(std::move(*created));usageStatistics_.recordEvent("newProject");}
+      catch(const std::exception& e){status_=unicodeText(e.what());refresh();}
+    }
 
   }
 

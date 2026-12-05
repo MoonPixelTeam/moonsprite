@@ -12,6 +12,21 @@
 #include "legacy_data_handoff.h"
 
 namespace moon::editor {
+namespace {
+struct RefreshProfile {
+ struct Sample {unsigned calls=0;double total=0,maximum=0;};
+ std::map<std::string,Sample> samples;std::filesystem::path path;
+ RefreshProfile(){if(const auto p=_wgetenv(L"MOONSPRITE_INTERACTION_PROFILE")){path=p;path+=L".refresh.tsv";}}
+ ~RefreshProfile(){if(path.empty())return;std::ofstream out(path);out<<"stage\tcalls\ttotal_ms\tmax_ms\n";for(const auto& [name,s]:samples)out<<name<<'\t'<<s.calls<<'\t'<<s.total<<'\t'<<s.maximum<<'\n';}
+ static RefreshProfile& get(){static RefreshProfile p;return p;}
+};
+struct RefreshStages {
+ RefreshProfile& profile=RefreshProfile::get();std::chrono::steady_clock::time_point previous;
+ RefreshStages(){if(!profile.path.empty())previous=std::chrono::steady_clock::now();}
+ void mark(const char* name){if(profile.path.empty())return;const auto now=std::chrono::steady_clock::now();const auto ms=std::chrono::duration<double,std::milli>(now-previous).count();auto& s=profile.samples[name];++s.calls;s.total+=ms;s.maximum=std::max(s.maximum,ms);previous=now;}
+};
+}
+
 void Editor::applyDocumentPreferences(Document& target,bool initializeSymmetry){
   target.setHistoryEntryLimit(runtimePreferences_.flag("undo.historyLimitEnabled")?std::size_t(runtimePreferences_.index("undo.historyLimit.Number")):std::numeric_limits<std::size_t>::max());
   target.setPaletteColorSynchronization(syncPaletteColors_);
@@ -25,6 +40,7 @@ void Editor::applyDocumentPreferences(Document& target,bool initializeSymmetry){
   auto recording=timelapse::ensureRecordingSession(target,smoke_?assets_.parent_path()/("timelapse-smoke-owned-"+std::to_string(GetCurrentProcessId())):timelapse::executableLibraryRoot(),smoke_?std::filesystem::path{}:timelapse::legacyLibraryRoot(),std::move(oldRecordingLibrary));recording->playback=&target==&currentDocument()&&currentPlayback().playing;
 }
 void Editor::applyWorkspacePreferences(){
+  setUiBodyFontScale(1);
   syncDiagnostics();
   applyDocumentPreferences(currentDocument());
   for(auto& project:projects_)if(project->value&&project->value!=activeDocument_)applyDocumentPreferences(*project->value);
@@ -57,11 +73,10 @@ void Editor::updateCommandStates(){
     const bool railEnabled=documentOpen_ && pending_==Pending::None && !shapeDragging_ && !gradientPending_ && !gradientDragging_;
     if(auto grip=toolRailGrip(*this)){const bool enabled=documentOpen_&&pending_==Pending::None;grip->setEnabled(enabled);if(!enabled)grip->cancel();}
 
+    const auto active=activeRailTool();
     for(std::size_t i=0;i<toolRail_.size();++i) {
 
       const auto& group=legacyToolGroups()[i];
-
-      const auto active=activeRailTool();
 
       toolRail_[i]->active=std::any_of(group.begin(),group.end(),[&](const auto& tool){return active==tool.id;});
 
@@ -95,14 +110,15 @@ void Editor::updateControlVisibility(){
 
     }
 
-    for(int i=0;i<5;++i)if(topActions_[i]){topActions_[i]->setVisible(true);topActions_[i]->setEnabled(pending_==Pending::None && (i<2 || documentOpen_));}
+    for(int i=0;i<5;++i)if(topActions_[i]){topActions_[i]->setVisible(true);topActions_[i]->setEnabled(pending_==Pending::None && (i<2 || i==3 || documentOpen_));}
 
 }
 void Editor::refresh(RefreshScope scope){
-    initializeRuntimeTheme(*this);
+    RefreshStages stages;
+    initializeRuntimeTheme(*this);stages.mark("theme");
   InteractionScope interactionScope(2,"refresh");
-  syncLayerPropertiesSelection();
-  publishExtensionState();
+  syncLayerPropertiesSelection();stages.mark("layer-selection");
+  publishExtensionState();stages.mark("extensions");
   const auto needs=[scope](RefreshScope part){return (unsigned(scope)&unsigned(part))!=0;};
   // Ordinary layout changes do not emit ResizeEvent. Publish their motion
   // targets at this existing boundary before any child or hit geometry reads.
@@ -116,42 +132,45 @@ void Editor::refresh(RefreshScope scope){
   // Canvas damage does not rebuild panel models or launch resource scans.
   const bool structure=needs(RefreshScope::Timeline)||needs(RefreshScope::Layout);
   const bool controls=structure||needs(RefreshScope::Tools)||needs(RefreshScope::Commands);
-  if(structure){++refreshWorkCounts_[0];syncFreeTileInstancePanel();}
-  if(needs(RefreshScope::Reference)||needs(RefreshScope::Tools)||needs(RefreshScope::Palette)||needs(RefreshScope::Layout)){++refreshWorkCounts_[1];syncReferencePanels();}
-  if(structure||needs(RefreshScope::Commands)){++refreshWorkCounts_[2];syncHistoryPanel();}
-  if(controls){++refreshWorkCounts_[3];syncTabletPanel();}
-  if(structure||needs(RefreshScope::Commands)){++refreshWorkCounts_[4];syncTilesetPanel();}
-  if(needs(RefreshScope::Resources)||needs(RefreshScope::Palette)||needs(RefreshScope::Layout)){++refreshWorkCounts_[5];syncBrushLibraryPanel();}
-  if(scope!=RefreshScope::None&&scope!=RefreshScope::Canvas)syncDocumentViewState();
+  if(structure){++refreshWorkCounts_[0];syncFreeTileInstancePanel();}stages.mark("instance-panel");
+  if(needs(RefreshScope::Reference)||needs(RefreshScope::Tools)||needs(RefreshScope::Palette)||needs(RefreshScope::Layout)){++refreshWorkCounts_[1];syncReferencePanels();}stages.mark("references");
+  if((structure||needs(RefreshScope::Commands))&&columnShown(8)&&documentOpen_&&!homeOpen_){++refreshWorkCounts_[2];syncHistoryPanel();}stages.mark("history");
+  if(controls){++refreshWorkCounts_[3];syncTabletPanel();}stages.mark("tablet");
+  if((structure||needs(RefreshScope::Commands))&&(columnShown(11)||!currentDocument().timeline().state().tilesets.empty())){
+    ++refreshWorkCounts_[4];syncTilesetPanel();
+  }
+  if(needs(RefreshScope::Resources)||needs(RefreshScope::Palette)||needs(RefreshScope::Layout)){++refreshWorkCounts_[5];syncBrushLibraryPanel();}stages.mark("resources");
+  if(scope!=RefreshScope::None&&scope!=RefreshScope::Canvas)syncDocumentViewState();stages.mark("view-state");
   if(needs(RefreshScope::Layout)){
     ++panelFullRefreshes_;
     if(!homeOpen_ && !homeVisibility_.empty()){for(auto state:homeVisibility_)state.first->setVisible(state.second);homeVisibility_.clear();}
     if(documentOpen_ && !closedControlStates_.empty()){for(auto state:closedControlStates_)state.first->setEnabled(state.second);closedControlStates_.clear();}
-    layoutDocumentTab();layoutModal();
+    layoutDocumentTab();layoutModal();stages.mark("modal-layout");
   }
-  if(needs(RefreshScope::Palette))syncPaletteButtons();
-  if(needs(RefreshScope::Palette)||needs(RefreshScope::Layout))ColorEditorPopup::refreshActivePalettes();
-  if(needs(RefreshScope::Layout))layoutPanelTabs();
-  if(needs(RefreshScope::Palette))layoutPalette();
-  if(needs(RefreshScope::Tools))layoutToolOptions();
-  if(needs(RefreshScope::Timeline))layoutLayers();
-  if(controls){++refreshWorkCounts_[6];syncQuickCommands();}
-  if(needs(RefreshScope::Layout))raiseDockWidgets();
-  if(needs(RefreshScope::Commands))updateCommandStates();
+  if(needs(RefreshScope::Palette))syncPaletteButtons();stages.mark("palette-sync");
+  if(needs(RefreshScope::Palette)||needs(RefreshScope::Layout))ColorEditorPopup::refreshActivePalettes();stages.mark("palette-popups");
+  if(needs(RefreshScope::Layout))layoutPanelTabs();stages.mark("tabs");
+  if(needs(RefreshScope::Palette))layoutPalette();stages.mark("palette-layout");
+  if(needs(RefreshScope::Tools))layoutToolOptions();stages.mark("tool-layout");
+  if(needs(RefreshScope::Timeline))layoutLayers();stages.mark("timeline-layout");
+  if(controls){++refreshWorkCounts_[6];syncQuickCommands();}stages.mark("quick-commands");
+  if(needs(RefreshScope::Layout))raiseDockWidgets();stages.mark("stacking");
+  if(needs(RefreshScope::Commands))updateCommandStates();stages.mark("command-states");
   if(needs(RefreshScope::Layout)){
     updateControlVisibility();applyHomeVisibility();applyAdvancedVisibility();
   }
   updateNavigationCursor();
-  syncCrossCanvasIntent();
+  syncCrossCanvasIntent();stages.mark("navigation");
   if(needs(RefreshScope::Layout))invalidate();
   else {
     if(needs(RefreshScope::Canvas)){
       invalidateRect(canvasViewport());
-      if(previewPanel_){previewPanel_->syncRelativeLuminance(currentView().relativeLuminance,app_luminance::enabled());if(previewPanel_->isVisible())previewPanel_->invalidate();}
+      if(previewPanel_&&previewPanel_->isVisible())previewPanel_->invalidate();
     }
     if(needs(RefreshScope::Timeline))invalidateTimelineGrid();
     if(needs(RefreshScope::Tools))invalidateRect(toDisplay(gfx::Rect(0,optionsTop(),uiLogical(clientBounds()).w,Layout::optionsHeight)));
     if(needs(RefreshScope::Commands)){layoutDocumentTab();invalidateRect(toDisplay(gfx::Rect(0,Layout::documentY,uiLogical(clientBounds()).w,Layout::projectTabHeight+Layout::frame)));}
   }
+  stages.mark("damage");
 }
 }

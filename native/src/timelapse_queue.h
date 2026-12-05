@@ -20,7 +20,22 @@ public:
  bool failed()const{return blocked_;}
  bool empty()const{return queue_.empty()&&!task_.valid();}
  std::string error;
- bool enqueue(Prepared p,std::string id){if(!p.pixels)throw std::invalid_argument("Missing prepared recording pixels");if(!safeId(id))throw std::invalid_argument("Invalid recording frame ID");const auto size=std::uint64_t(p.pixels->width)*p.pixels->height*4;if(size>64ULL*1024*1024||pendingBytes_>64ULL*1024*1024-size){error="Recording backlog reached 64 MiB; pause recording and preserve existing frames";return false;}pendingBytes_+=std::size_t(size);queue_.push_back({std::move(p),std::move(id),std::size_t(size)});start();return true;}
+ bool canPrepare(int width,int height){
+  if(width<1||height<1)throw std::invalid_argument("Invalid recording frame size");
+  constexpr std::uint64_t limit=64ULL*1024*1024;
+  const auto pixels=std::uint64_t(width)*height;
+  if(pixels<=limit/4&&pendingBytes_<=limit-pixels*4)return true;
+  error="Recording backlog reached 64 MiB; pause recording and preserve existing frames";
+  return false;
+ }
+ bool enqueue(Prepared p,std::string id){
+  if(!p.pixels)throw std::invalid_argument("Missing prepared recording pixels");
+  if(!safeId(id))throw std::invalid_argument("Invalid recording frame ID");
+  if(!canPrepare(p.pixels->width,p.pixels->height))return false;
+  const auto size=std::size_t(p.pixels->width)*p.pixels->height*4;
+  queue_.push_back({std::move(p),std::move(id),size});
+  pendingBytes_+=size;start();return true;
+ }
  // Errors retain queue front and its immutable pixels. No later frame overtakes.
  // Valid is evaluated on UI thread for separate capture/undo generations.
  void poll(const Valid& valid,const Commit& commit){

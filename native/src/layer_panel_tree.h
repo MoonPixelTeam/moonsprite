@@ -22,12 +22,49 @@ inline std::vector<std::string> layerPanelDescendantGroupIds(const std::vector<L
 inline std::vector<LayerPanelNode> buildLayerPanelTree(const std::vector<LayerPanelLayerRef>& layers,const std::vector<LayerPanelGroupRef>& groups,const std::vector<std::string>& collapsed={}){
  std::map<std::string,const LayerPanelGroupRef*> byId;std::map<std::string,int> layerOrder,groupOrder;for(std::size_t i=0;i<groups.size();++i){byId[groups[i].id]=&groups[i];groupOrder[groups[i].id]=int(i);}for(std::size_t i=0;i<layers.size();++i)layerOrder[layers[i].id]=int(i);
  auto parent=[&](const LayerPanelGroupRef& g)->std::optional<std::string>{return g.parentGroupId&&byId.count(*g.parentGroupId)&&*g.parentGroupId!=g.id?g.parentGroupId:std::nullopt;};
+ // LayerTreeRows indexes children by owner before traversing the hierarchy.
+ // Keep the source order within each owner for legacy sort ties.
+ std::map<std::optional<std::string>,std::vector<const LayerPanelLayerRef*>> layersByParent;
+ std::map<std::optional<std::string>,std::vector<const LayerPanelGroupRef*>> groupsByParent;
+ for(const auto& layer:layers){
+  const auto owner=layer.groupId&&byId.count(*layer.groupId)?layer.groupId:std::nullopt;
+  layersByParent[owner].push_back(&layer);
+ }
+ for(const auto& group:groups)groupsByParent[parent(group)].push_back(&group);
+ // Anchor calculation only queries real group IDs. Raw membership is equal
+ // to the normalized membership for those IDs, including duplicate entries.
  std::map<std::string,double> cache;const double neg=-std::numeric_limits<double>::infinity(),pos=std::numeric_limits<double>::infinity();
  std::function<double(const std::string&,std::set<std::string>)> anchor;
- anchor=[&](const std::string& id,std::set<std::string> visiting)->double{auto saved=cache.find(id);if(saved!=cache.end())return saved->second;const auto g=byId.at(id);if(g->panelOrder&&std::isfinite(*g->panelOrder))return cache[id]=*g->panelOrder;if(!visiting.insert(id).second)return neg;double order=neg;for(const auto& l:layers)if(l.groupId==std::optional<std::string>(id))order=std::max(order,double(layerOrder[l.id]));for(const auto& child:groups)if(parent(child)==std::optional<std::string>(id))order=std::max(order,anchor(child.id,visiting));if(order==neg)order=pos;return cache[id]=order;};
+ anchor=[&](const std::string& id,std::set<std::string> visiting)->double{
+  const auto saved=cache.find(id);if(saved!=cache.end())return saved->second;
+  const auto g=byId.at(id);
+  if(g->panelOrder&&std::isfinite(*g->panelOrder))return cache[id]=*g->panelOrder;
+  if(!visiting.insert(id).second)return neg;
+  double order=neg;
+  if(const auto found=layersByParent.find(id);found!=layersByParent.end())
+   for(const auto* layer:found->second)order=std::max(order,double(layerOrder.at(layer->id)));
+  if(const auto found=groupsByParent.find(id);found!=groupsByParent.end())
+   for(const auto* child:found->second)order=std::max(order,anchor(child->id,visiting));
+  return cache[id]=order==neg?pos:order;
+ };
  std::set<std::string> rendered,hidden(collapsed.begin(),collapsed.end());std::vector<LayerPanelNode> result;struct Item{LayerPanelKind kind;std::string id;double order;int tie;};
  std::function<void(std::optional<std::string>,int,std::set<std::string>)> append;
- append=[&](std::optional<std::string> container,int depth,std::set<std::string> visiting){std::vector<Item> items;for(const auto& l:layers){const auto owner=l.groupId&&byId.count(*l.groupId)?l.groupId:std::nullopt;if(owner==container)items.push_back({LayerPanelKind::Layer,l.id,double(layerOrder[l.id]),0});}for(const auto& g:groups)if(parent(g)==container)items.push_back({LayerPanelKind::Group,g.id,anchor(g.id,{}),groupOrder[g.id]});std::stable_sort(items.begin(),items.end(),[](const Item& a,const Item& b){if(a.order!=b.order)return a.order>b.order;return a.tie>b.tie;});for(const auto& item:items){if(item.kind==LayerPanelKind::Layer){result.push_back({item.kind,item.id,depth});continue;}if(rendered.count(item.id)||visiting.count(item.id))continue;rendered.insert(item.id);result.push_back({item.kind,item.id,depth});if(!hidden.count(item.id)){auto path=visiting;path.insert(item.id);append(item.id,depth+1,std::move(path));}}};append(std::nullopt,0,{});return result;
+ append=[&](std::optional<std::string> container,int depth,std::set<std::string> visiting){
+  std::vector<Item> items;
+  if(const auto found=layersByParent.find(container);found!=layersByParent.end())
+   for(const auto* layer:found->second)items.push_back({LayerPanelKind::Layer,layer->id,double(layerOrder.at(layer->id)),0});
+  if(const auto found=groupsByParent.find(container);found!=groupsByParent.end())
+   for(const auto* group:found->second)items.push_back({LayerPanelKind::Group,group->id,anchor(group->id,{}),groupOrder.at(group->id)});
+  std::stable_sort(items.begin(),items.end(),[](const Item& a,const Item& b){if(a.order!=b.order)return a.order>b.order;return a.tie>b.tie;});
+  for(const auto& item:items){
+   if(item.kind==LayerPanelKind::Layer){result.push_back({item.kind,item.id,depth});continue;}
+   if(rendered.count(item.id)||visiting.count(item.id))continue;
+   rendered.insert(item.id);result.push_back({item.kind,item.id,depth});
+   if(!hidden.count(item.id)){auto path=visiting;path.insert(item.id);append(item.id,depth+1,std::move(path));}
+  }
+ };
+ append(std::nullopt,0,{});
+ return result;
 }
 inline std::vector<std::string> layerIdsInVisualStackOrder(const std::vector<LayerPanelLayerRef>& layers,const std::vector<LayerPanelGroupRef>& groups){std::vector<std::string> result;for(const auto& n:buildLayerPanelTree(layers,groups))if(n.kind==LayerPanelKind::Layer)result.push_back(n.id);return result;}
 struct LayerPanelSelection {std::vector<std::string> layers,groups;std::optional<std::string> singleGroup,anchor;std::string activeLayer;};

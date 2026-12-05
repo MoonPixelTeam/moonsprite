@@ -60,7 +60,10 @@ int main(){try{
  editor::TimelineRows nested(state,{});check(nested.ancestorColors(nested.index("bottom"))==std::vector<std::optional<timeline::Pixel>>{0xff123456,std::nullopt},"Every nested level retains outer-to-inner color strip, including no color");check(nested.ancestorColors(nested.index("b"))==std::vector<std::optional<timeline::Pixel>>{0xff123456},"Nested group uses parent strip, not its own color");
  state.groups[0].displayColor.reset();state.groups[1].parentGroupId.reset();
  editor::TimelineRows rows(state,{});check(rows.size()==5&&rows.index("a")==0&&rows.index("top")==1&&rows.index("middle")==2&&rows.index("b")==3&&rows.index("bottom")==4,"Visible row identity includes ordinary groups");check(!rows.layerIndex(0)&&!rows.cel(0,0)&&rows.cel(1,0)->id=="top/f0"&&rows.layerIndex(2)==std::optional<std::size_t>(1),"Group row is never raw layer/cel index");auto range=rows.rectangle(0,0,2,1);check(range.size()==6&&range[0]==editor::TimelineSlot{"a","f0"}&&range[5]==editor::TimelineSlot{"middle","f1"},"Visual rectangle retains group decoration separately");
- const auto anchor=rows.mixedAnchor({"a","f0"},{"middle/f0","top/f0"});check(anchor&&anchor->id=="top/f0","Mixed group grab uses nearest selected real same-frame cel");check(!rows.mixedAnchor({"a","f1"},{"top/f0"}),"Virtual group slot does not invent a content anchor");auto target=rows.mixedTarget(*anchor,{"a","f0"},3,1);check(target&&target->id=="bottom/f1","Mixed visual pointer resolves nearest real row");auto groups=rows.movedGroups({{"a","f0"}},*anchor,*target);check(groups==std::vector<editor::TimelineSlot>{{"b","f1"}},"Virtual decoration translates only onto group destination");editor::TimelineRows collapsed(state,{"a"});check(collapsed.index("top")==-1&&collapsed.size()==4&&!collapsed.cel(0,0)&&collapsed.cel(1,0)->id=="middle/f0","Collapse keeps identity without raw index aliasing");auto flat=state;flat.groups.clear();for(auto& l:flat.layers)l.groupId.reset();editor::TimelineRows noGroups(flat,{});check(noGroups.size()==3&&noGroups.cel(0,0)->id=="top/f0"&&noGroups.cel(2,1)->id=="bottom/f1","No-group frame cells preserve top-first order");
+ const auto anchor=rows.mixedAnchor({"a","f0"},{"middle/f0","top/f0"});check(anchor&&anchor->id=="top/f0","Mixed group grab uses nearest selected real same-frame cel");check(!rows.mixedAnchor({"a","f1"},{"top/f0"}),"Virtual group slot does not invent a content anchor");auto target=rows.mixedTarget(*anchor,{"a","f0"},3,1);check(target&&target->id=="bottom/f1","Mixed visual pointer resolves nearest real row");auto groups=rows.movedGroups({{"a","f0"}},*anchor,*target);check(groups==std::vector<editor::TimelineSlot>{{"b","f1"}},"Virtual decoration translates only onto group destination");
+ const auto* tie=rows.mixedTarget(*anchor,{"a","f0"},2,1);
+ check(tie&&tie->id=="middle/f1","Equidistant mixed drag candidates select the upper row");
+ editor::TimelineRows collapsed(state,{"a"});check(collapsed.index("top")==-1&&collapsed.size()==4&&!collapsed.cel(0,0)&&collapsed.cel(1,0)->id=="middle/f0","Collapse keeps identity without raw index aliasing");auto flat=state;flat.groups.clear();for(auto& l:flat.layers)l.groupId.reset();editor::TimelineRows noGroups(flat,{});check(noGroups.size()==3&&noGroups.cel(0,0)->id=="top/f0"&&noGroups.cel(2,1)->id=="bottom/f1","No-group frame cells preserve top-first order");
  }
 
  const auto L=LayerPanelKind::Layer,G=LayerPanelKind::Group;
@@ -70,6 +73,25 @@ int main(){try{
  check(buildLayerPanelTree(layers,groups)==expected,"Legacy nested group display order");
  check(buildLayerPanelTree(layers,groups,{"characters"})==std::vector<LayerPanelNode>{{G,"characters",0},{L,"background",0}},"Collapsed group hides descendants");
  check(buildLayerPanelTree(std::vector<LayerPanelLayerRef>{{"background",{}}},{{"older",{},{}},{"newer",{},{}}})==std::vector<LayerPanelNode>{{G,"newer",0},{G,"older",0},{L,"background",0}},"Empty groups stay above container layers");
+ {
+  std::vector<LayerPanelLayerRef> wideLayers;
+  std::vector<LayerPanelGroupRef> wideGroups;
+  std::vector<std::string> collapsedBranches;
+  constexpr int count=512;
+  for(int i=0;i<count;++i){
+   const auto id=std::to_string(i),root="root/"+id,child="child/"+id;
+   wideLayers.push_back({"leaf/"+id,child});
+   wideGroups.push_back({root,{},{}});wideGroups.push_back({child,root,{}});
+   if(i%3==0)collapsedBranches.push_back(root);
+  }
+  std::vector<LayerPanelNode> wideExpected;
+  for(int i=count-1;i>=0;--i){
+   const auto id=std::to_string(i);
+   wideExpected.push_back({G,"root/"+id,0});
+   if(i%3!=0){wideExpected.push_back({G,"child/"+id,1});wideExpected.push_back({L,"leaf/"+id,2});}
+  }
+  check(buildLayerPanelTree(wideLayers,wideGroups,collapsedBranches)==wideExpected,"Large grouped tree changed legacy order or collapse");
+ }
  check(buildLayerPanelTree(std::vector<LayerPanelLayerRef>{{"bottom",{}},{"member","moved"},{"top",{}}},{{"moved",{},.25}})==std::vector<LayerPanelNode>{{L,"top",0},{G,"moved",0},{L,"member",1},{L,"bottom",0}},"Persisted anchor orders nonempty group");
  check(layerPanelAncestorGroupIds(groups,"face")==std::vector<std::string>{"face","characters"},"Immediate-to-root ancestors");check(layerPanelDescendantGroupIds(groups,"characters")==std::vector<std::string>{"face"},"Breadth-first descendants");
  check(layerPanelAncestorGroupIds({{"first","second",{}},{"second","first",{}}},"first")==std::vector<std::string>{"first","second"},"Damaged ancestor cycle terminates");

@@ -7,7 +7,7 @@ struct PaletteSelectionEdge {gfx::Rect border,clip;std::vector<gfx::Rect> pieces
 // Extracted from Editor::layoutPalette: original legacy boundary edge merging,
 // native shared selection material, concave miter and exact paint/hit ownership.
 inline std::vector<PaletteSelectionEdge> paletteSelectionContour(const Skin& skin_,
-    const std::vector<bool>& flags,int columns,gfx::Rect first,int step,int cell,bool compareEdges=false){
+    const std::vector<bool>& flags,int columns,gfx::Rect first,int step,int cell,bool compareEdges=false,int inset=0){
   std::vector<PaletteSelectionEdge> result;gfx::Rect bounds;
   auto selected=[&](int i){return i>=0&&i<int(flags.size())&&flags[i];};
   for(int i=0;i<int(flags.size());++i)if(selected(i)){
@@ -15,6 +15,14 @@ inline std::vector<PaletteSelectionEdge> paletteSelectionContour(const Skin& ski
     bounds=bounds.isEmpty()?rect:(bounds|rect);
   }
   if(bounds.isEmpty())return result;
+  const int insetPixels=std::max(0,inset)*uiScale;
+  bounds.shrink(insetPixels);
+  // One swatch uses the complete frame in both states. There are no
+  // neighboring selected cells to exclude from the outline.
+  if(std::count(flags.begin(),flags.end(),true)==1){
+    const auto material=skin_.selectionMaterialBounds(bounds);
+    return {{bounds,material,{material},0}};
+  }
       struct Edge {int side,line,first,last;};std::vector<Edge> edges;
       for(int i=0;i<int(flags.size());++i)if(selected(i)){
         const int x=i%columns,y=i/columns;
@@ -30,6 +38,7 @@ inline std::vector<PaletteSelectionEdge> paletteSelectionContour(const Skin& ski
         const bool horizontal=e.side==0 || e.side==2;gfx::Rect b;
         if(horizontal)b={first.x+e.first*pitch,first.y+(e.line-(e.side==2?1:0))*pitch,(e.last-e.first)*pitch+uiScale,cell*uiScale};
         else b={first.x+(e.line-(e.side==1?1:0))*pitch,first.y+e.first*pitch,cell*uiScale,(e.last-e.first)*pitch+uiScale};
+        b.shrink(insetPixels);
         auto clip=skin_.selectionMaterialBounds(b);
         if(e.side==0)clip.h=b.y+uiScale-clip.y;
         if(e.side==2){const int end=clip.y2();clip.y=b.y2()-uiScale;clip.h=end-clip.y;}
@@ -62,7 +71,7 @@ inline std::vector<PaletteSelectionEdge> paletteSelectionContour(const Skin& ski
           if(xx<columns && selected(yy*columns+xx) && px>=first.x+xx*pitch && px<first.x+xx*pitch+cell*uiScale && py>=first.y+yy*pitch && py<first.y+yy*pitch+cell*uiScale)return true;
         return false;
       };
-      auto interior=[&](int x,int y){for(int dy=-uiScale;dy<=uiScale;dy+=uiScale)for(int dx=-uiScale;dx<=uiScale;dx+=uiScale)if(!occupied(x+dx,y+dy))return false;return true;};
+      auto interior=[&](int x,int y){for(int dy=-(inset+1)*uiScale;dy<=(inset+1)*uiScale;dy+=uiScale)for(int dx=-(inset+1)*uiScale;dx<=(inset+1)*uiScale;dx+=uiScale)if(!occupied(x+dx,y+dy))return false;return true;};
       // Preserve edge order for equal-distance ownership, but only inspect
       // strips intersecting this scanline. Material/hit testing remains exact.
       std::vector<int> rowEdges;rowEdges.reserve(result.size());

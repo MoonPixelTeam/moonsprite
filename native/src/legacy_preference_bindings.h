@@ -9,7 +9,6 @@ inline const std::vector<PreferenceBinding>& preferenceBindings(){static const s
  {"moonsprite.preference.language","general.language.Select","language","Select","zh-CN",{"zh-CN","en-US","ja-JP","ko-KR","fr-FR","de-DE","es-ES","pt-BR","ru-RU"}},
  {"moonsprite.preference.ui-scale","general.uiScale.Select","uiScale","Select","1",{"0.75","1","1.25","1.5","2"}},
  {"moonsprite.preference.tool-icon-scale","general.toolIconScale.Select","toolIconScale","Select","1",{"1","2"}},
- {"moonsprite.preference.ui-motion-level","general.uiMotionLevel.Select","uiMotionLevel","Select","subtle",{"off","subtle","normal","full"}},
  {"moonsprite.preference.tooltips-enabled","general.tooltipsEnabled","tooltipsEnabled","Toggle","true",{}},
  {"moonsprite.preference.key-display-enabled","general.keyDisplayEnabled","keyDisplayEnabled","Toggle","false",{}},
  {"moonsprite.preference.key-display-function","general.keyDisplayFunction","keyDisplayFunction","Toggle","false",{}},

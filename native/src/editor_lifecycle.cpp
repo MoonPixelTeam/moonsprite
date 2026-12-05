@@ -1,4 +1,6 @@
 #include "editor.h"
+#include "native_repaint_profile.h"
+#include "native_selection_interaction.h"
 #include "document_slice_names.h"
 #include "brush_dynamics_range.h"
 #include "history_label_language.h"
@@ -58,11 +60,15 @@ public:
 
 Editor::~Editor() {clearSliceNameFormatter(this);clearHistoryLabelTranslator(this);if(pending_==Pending::LayerOpacity)resolve(false);refreshCursor_={};disposeRuntimeTheme(*this);disposeTouchInput(*this);CanvasReferenceController::dispose(*this);endNativeCanvasColorSampling(*this);unregisterNativeCanvasColorSurface(*this);clearGlobalColorDragEnvironment(this);ColorEditorPopup::clearPaletteProvider(this);ColorEditorPopup::clearLanguageProvider(this);panelStateTimer_.stop();flushColorRoles();colorRolesTimer_.stop();stopScripts();imageResizeTimer_.stop();imageResizeTask_.reset();importSheetTimer_.stop();importSheetTask_.reset();saveLayerPanelState(true);closeParameterRange();if(dynamicsPopup_){dynamicsPopup_->closeWindow(nullptr);dynamicsPopup_.reset();}if(auto telemetry=std::dynamic_pointer_cast<BrushDynamicsTelemetry>(getProperty("moonsprite.dynamics-telemetry")))telemetry->dispose();workspacePresetTimer_.stop();flushWorkspacePresetSave();diagnosticTimer_.stop();if(diagnostics_){diagnostics_->record("session","native.stopped");diagnostics_->flush();diagnostics_.reset();}saveDocumentView();usageStatistics_.flush();persistUsageStatistics();advancedNoticeTimer_.stop();thumbnailQueue_.reset();thumbnailTimer_.stop();if(colorEditorPopup_){colorEditorPopup_->closeWindow(nullptr);colorEditorPopup_.reset();}flushBrushSizePreferences();if(framePngProgress_)framePngProgress_.cancel();floatingViewportSaveTimer_.stop();cancelGradientMapJob();stopAntiAlias();stopConvolution();if(propertyRangePopup_){propertyRangePopup_->closeWindow(nullptr);propertyRangePopup_.reset();}celNavigationTimer_.stop();if(toolFlyout_){toolFlyout_->closeWindow(nullptr);toolFlyout_.reset();}antsTimer_.stop();sizeTimer_.stop();if(recoveryTimer_){recoveryTimer_->stop();delete recoveryTimer_;}if(currentRecovery().worker.valid())currentRecovery().worker.wait();}
 
+bool playExportWave(const std::filesystem::path&,std::function<void(MMRESULT)>);
 Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std::function<void()> refreshCursor,std::filesystem::path recoveryRoot,bool skipWorkspaceRestore)
 
     : ui::Widget(ui::kGenericWidget),font_(font),skin_(skin),assets_(std::move(assets)),refreshCursor_(std::move(refreshCursor)),skipWorkspaceRestore_(skipWorkspaceRestore) {
 
+    if(!std::getenv("MOONSPRITE_CHILD_HOLES_REFERENCE"))setProperty(std::make_shared<ui::Property>("moonsprite.retain-child-underlay"));
+    playExportSound_=[](const auto& path){return playExportWave(path,{});};
     bindProjectDocument(activeDocument_);
+    bindSelectionCursor(*this,[this](gfx::Point){return hasCapture()&&timelineGesture_.kind&&timelineGesture_.canMove;});
     setHistoryLabelTranslator(this,[this](const std::u32string& label){if(smoke_)return label;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));const auto key=historyLabelTranslationKey(label);if(key.empty())return label;const auto translated=preferenceMessage(*this,key);return translated==key?label:translated;});
     setSliceNameFormatter(this,[this](std::size_t index){if(smoke_)return std::u32string{};configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));const std::u32string key=U"workspace.slice.defaultName";auto value=preferenceMessage(*this,key);if(value==key)return std::u32string{};const auto number=std::to_string(index);const std::u32string digits(number.begin(),number.end()),token=U"{index}";std::size_t at=0;while((at=value.find(token,at))!=std::u32string::npos){value.replace(at,token.size(),digits);at+=digits.size();}return value;});
     ColorEditorPopup::setLanguageProvider(this,[this](const std::u32string& key){configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));return preferenceMessage(*this,key);});
@@ -168,11 +174,11 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     paletteSelectionOverlay_=new FloatingColumnSurface;paletteSelectionOverlay_->setTransparent(true);addChild(paletteSelectionOverlay_);
 
-    paletteSelectionOverlay_->paint=[this](ui::Graphics& g){UiPaintScale scale(g);const auto offset=-paletteSelectionOverlay_->bounds().origin();const bool hover=paletteMousePosition_ && paletteOutlineContains(*paletteMousePosition_);for(auto edge:paletteSelectionEdges_){edge.border.offset(offset);for(auto piece:edge.pieces){piece.offset(offset);g.saveClip();g.clipRect(uiLogical(piece));skin_.drawSelectionBorder(g,edge.border,hover);g.restoreClip();}}};
+    paletteSelectionOverlay_->paint=[this](ui::Graphics& g){const bool hover=paletteMousePosition_ && paletteOutlineContains(*paletteMousePosition_);paintPaletteContour(skin_,paletteSelectionEdges_,g,paletteSelectionOverlay_->bounds().origin(),paletteViewportBounds(),hover);};
 
     paletteSelectionOverlay_->pointer=[this](ui::Message* msg){if(pending_!=Pending::None)return false;if(msg->type()==ui::kMouseDownMessage){const auto mouse=static_cast<ui::MouseMessage*>(msg);beginPalettePointer(paletteManual_?paletteSlotAt(mouse->position()):std::min(paletteSlotAt(mouse->position()),paletteButtonIds_.size()-1),*mouse);return true;}return false;};
 
-    auto pollSchedule=std::make_shared<const workspace::TaskPollSchedule>(
+    auto pollSchedule=std::make_shared<workspace::TaskPollSchedule>(
       workspace::TaskPollSchedule::Catalog{{[this]{galleryTick();}},
        {[this]{homeFolderTick();}},
        {[this]{homeRecoveryTick();},[this]{return std::size_t(recoveryCatalogWorker_.valid())+std::size_t(recoveryDiscardWorker_.valid());}}},
@@ -225,7 +231,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     // Recent colors belong to this project session; do not import prior runs.
 
-    for(const auto icon:{"up","down","restore","paletteCenter","moreLines","paletteLocal","extractColors","autoSlice","rotateClockwise90","selectionFlipHorizontal","selectionFlipVertical","properties","workspace","aspectLink","selectionOutline","lock","unlock","undo","redo","dither","image","checkboxUnchecked","checkboxChecked","more","brush-round","brush-square","brush-line","liquify-mode-push","liquify-mode-inflate","liquify-mode-deflate","liquify-mode-twist-clockwise","liquify-mode-twist-counter-clockwise","ink-simple","ink-copy-alpha-color","ink-lock-alpha","pressure-dynamics","symmetry-horizontal","symmetry-vertical","symmetry-diagonal-up","symmetry-diagonal-down","symmetry-rotational","close","plus","minus","follow","canvasTopLeft","canvasTop","canvasTopRight","canvasLeft","canvasAnchorCenter","canvasRight","canvasBottomLeft","canvasBottom","canvasBottomRight","eye","eyeOff","delete","playback-first","playback-previous","playback-play","playback-pause","playback-next","playback-last","left","right","check","copy","link","onion","animation-auto-link-off","animation-auto-link-on","newFolder","ungroupFolder","gradientMap","tileModeEdit","tileModeCreate","tileModeHybrid","tilemap","freeTile","linkedLayer","convertTo","mergeDown","mergeVisible","clippingMask","layerMask","layerStyle","paste","clearRecords","info","swap","move","home","folder","folderOpen","save","import","export","refresh","selection-pivot","draw-with-anchor","anchor-preset-nw","anchor-preset-n","anchor-preset-ne","anchor-preset-w","anchor-preset-center","anchor-preset-e","anchor-preset-sw","anchor-preset-s","anchor-preset-se","gradient-linear","gradient-radial","gradient-stop","about-git-fork","about-external-link","pin","project-pencil","project-drawing-time","project-layer-count"}) for(const auto suffix:{"","-disabled"}) {
+    for(const auto icon:{"up","down","restore","paletteCenter","moreLines","paletteLocal","extractColors","autoSlice","rotateClockwise90","selectionFlipHorizontal","selectionFlipVertical","properties","workspace","aspectLink","selectionOutline","lock","unlock","undo","redo","dither","image","checkboxUnchecked","checkboxChecked","more","brush-round","brush-square","brush-line","liquify-mode-push","liquify-mode-inflate","liquify-mode-deflate","liquify-mode-twist-clockwise","liquify-mode-twist-counter-clockwise","ink-simple","ink-copy-alpha-color","ink-lock-alpha","pressure-dynamics","symmetry-horizontal","symmetry-vertical","symmetry-diagonal-up","symmetry-diagonal-down","symmetry-rotational","close","plus","minus","follow","canvasTopLeft","canvasTop","canvasTopRight","canvasLeft","canvasAnchorCenter","canvasRight","canvasBottomLeft","canvasBottom","canvasBottomRight","eye","eyeOff","delete","playback-first","playback-previous","playback-play","playback-pause","playback-next","playback-last","left","right","check","copy","link","onion","animation-auto-link-off","animation-auto-link-on","newFolder","ungroupFolder","gradientMap","tileModeEdit","tileModeCreate","tileModeHybrid","tilePaint","tilemap","freeTile","linkedLayer","convertTo","mergeDown","mergeVisible","clippingMask","layerMask","layerStyle","paste","clearRecords","info","swap","move","home","folder","folderOpen","save","import","export","refresh","selection-pivot","draw-with-anchor","anchor-preset-nw","anchor-preset-n","anchor-preset-ne","anchor-preset-w","anchor-preset-center","anchor-preset-e","anchor-preset-sw","anchor-preset-s","anchor-preset-se","gradient-linear","gradient-radial","gradient-stop","about-git-fork","about-external-link","pin","project-pencil","project-drawing-time","project-layer-count"}) for(const auto suffix:{"","-disabled"}) {
 
       const auto name=std::string(icon)+suffix;const auto atlas=skin_.assets.patches.find("icon."+name);toolIcons_.assets.patches[name]=atlas==skin_.assets.patches.end()?importSkinPng(assets_/"utility-icons"/(name+".png"),32):atlas->second;
 
@@ -233,7 +239,9 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     for(const auto icon:{"selection-replace","selection-add","selection-subtract","selection-intersect","selection-shrink","selection-pivot-preset-0","selection-pivot-preset-1","selection-pivot-preset-2","selection-pivot-preset-3","selection-pivot-preset-4","selection-pivot-preset-5","selection-pivot-preset-6","selection-pivot-preset-7","selection-pivot-preset-8"})for(const auto suffix:{"","-disabled"}){const auto name=std::string(icon)+suffix;toolIcons_.assets.patches[name]=importSkinPng(assets_/"utility-icons"/(name+".png"),32);}
 
-    for(const auto icon:{"playback-first","playback-previous","playback-play","playback-next","playback-last","onion","plus","delete","plus","newFolder","lock","link"}){const auto index=timelineInactive_.size();auto b=timelineButton(U"",[this,index]{switch(index){case 0:toolbarSelectFrame(0);break;case 1:toolbarStepFrame(-1);break;case 2:togglePlayback();break;case 3:toolbarStepFrame(1);break;case 4:toolbarSelectFrame(currentDocument().timeline().state().frames.size()-1);break;case 5:toggleOnion();break;case 6:frameAction(1);break;case 7:deleteTimelineItems();break;case 8:createLayer();break;}});b->iconSkin=&toolIcons_;b->icon=icon;b->skinStyle=index<10?"icon_button":"timeline-row";if(index<10){b->iconGroupIndex=int(index<5?index:index<8?index-5:index-8);b->iconGroupCount=index<5?5:3;}timelineInactive_.push_back(b);if(index==5)b->context=[this]{showOnionMenu();};if(index==2)b->context=[this]{showPlaybackMenu();};}
+    toolIcons_.assets.patches["frame-move"]=importSkinPng(assets_/"utility-icons"/"frame-move.png",32);
+    toolIcons_.assets.patches["frame-disabled"]=importSkinPng(assets_/"utility-icons"/"frame-disabled.png",32);
+    for(const auto icon:{"playback-first","playback-previous","playback-play","playback-next","playback-last","onion","plus","delete","plus","newFolder","eye","lock","animation-auto-link-off"}){const auto index=timelineInactive_.size();auto b=timelineButton(U"",[this,index]{switch(index){case 0:toolbarSelectFrame(0);break;case 1:toolbarStepFrame(-1);break;case 2:togglePlayback();break;case 3:toolbarStepFrame(1);break;case 4:toolbarSelectFrame(currentDocument().timeline().state().frames.size()-1);break;case 5:toggleOnion();break;case 6:frameAction(0);break;case 7:deleteTimelineItems();break;case 8:createLayer();break;case 10:{const auto& state=currentDocument().timeline().state();std::vector<std::string> ids;for(const auto& group:state.groups)if(!group.parentGroupId)ids.push_back(group.id);for(const auto& layer:state.layers)if(!layer.groupId)ids.push_back(layer.id);const bool value=!std::all_of(ids.begin(),ids.end(),[this](const auto& id){return visibilityValue(id);});currentDocument().beginVisibilityGesture();for(const auto& id:ids)currentDocument().previewVisibilityGesture(id,value);currentDocument().commitVisibilityGesture();refresh();break;}case 11:{const auto& state=currentDocument().timeline().state();std::vector<std::string> ids;for(const auto& group:state.groups)if(!group.parentGroupId)ids.push_back(group.id);for(const auto& layer:state.layers)if(!layer.groupId)ids.push_back(layer.id);const bool value=std::all_of(ids.begin(),ids.end(),[this](const auto& id){return !lockValue(id);});currentDocument().beginLockGesture();for(const auto& id:ids)currentDocument().previewLockGesture(id,value);currentDocument().commitLockGesture();refresh();break;}case 12:{const auto ids=autoLinkVisibleTargets();const bool value=!std::all_of(ids.begin(),ids.end(),[this](const auto& id){return autoLinkValue(id);});currentDocument().beginAutoLinkGesture();for(const auto& id:ids)currentDocument().previewAutoLinkGesture(id,value);currentDocument().commitAutoLinkGesture();refresh();break;}}});b->iconSkin=&toolIcons_;b->icon=icon;b->skinStyle=index<10?"icon_button":"timeline-row";if(index<10){b->iconGroupIndex=int(index<5?index:index<8?index-5:index-8);b->iconGroupCount=index<5?5:3;}timelineInactive_.push_back(b);if(index==5)b->context=[this]{showOnionMenu();};if(index==2)b->context=[this]{showPlaybackMenu();};}
 
     layerEye_=timelineButton(U"",[this]{const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);const auto* node=rows.at(currentView().layers);if(!node)return;const auto id=node->id;currentDocument().beginVisibilityGesture();currentDocument().previewVisibilityGesture(id,!visibilityValue(id));currentDocument().commitVisibilityGesture();refresh();});layerEye_->iconSkin=&toolIcons_;layerEye_->skinStyle="timeline-row";
 
@@ -248,9 +256,9 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     try{layerQuickActions_=layerquick::load(palettePreferencePath().parent_path()/"layer-quick-actions.json");auto path=palettePreferencePath().parent_path()/"layer-quick-actions-layout-v1.txt";std::ifstream in(path);int x,y,w,h;if(in>>x>>y>>w>>h)layerQuickDialogGeometry_={x,y,std::clamp(w,340,640),std::clamp(h,360,760)};}catch(const std::exception& e){status_=U"快捷操作偏好读取失败："+unicodeText(e.what());}
 
-    layerQuickSettings_=button(U"",[this]{showLayerQuickActions();});layerQuickSettings_->iconSkin=&toolIcons_;layerQuickSettings_->icon="properties";layerQuickSettings_->skinStyle="icon_button";layerQuickSettings_->hover=[this]{status_=U"图层设置";invalidate();};
+    layerQuickSettings_=button(U"",[this]{showLayerQuickActions();});layerQuickSettings_->iconSkin=&toolIcons_;layerQuickSettings_->icon="properties";layerQuickSettings_->skinStyle="icon_button";layerQuickSettings_->hover=[this]{status_=U"图层设置";invalidateRect(statusBounds());};
 
-    for(int i=0;i<layerquick::limit;++i){auto b=button(U"",[this,i]{const auto quick=layerquick::visible(layerQuickActions_,[this](const std::string& id){return menuCommands_.connected(id);});if(i<int(quick.size()))menuCommands_.invoke(quick[i].id);});b->iconSkin=&toolIcons_;b->skinStyle="icon_button";b->hover=[this,i]{const auto quick=layerquick::visible(layerQuickActions_,[this](const std::string& id){return menuCommands_.connected(id);});if(i<int(quick.size()))status_=layerquick::find(quick[i].id)->label;invalidate();};layerQuickButtons_.push_back(b);}
+    for(int i=0;i<layerquick::limit;++i){auto b=button(U"",[this,i]{const auto quick=layerquick::visible(layerQuickActions_,[this](const std::string& id){return menuCommands_.connected(id);});if(i<int(quick.size()))menuCommands_.invoke(quick[i].id);});b->iconSkin=&toolIcons_;b->skinStyle="icon_button";b->hover=[this,i]{const auto quick=layerquick::visible(layerQuickActions_,[this](const std::string& id){return menuCommands_.connected(id);});if(i<int(quick.size()))status_=layerquick::find(quick[i].id)->label;invalidateRect(statusBounds());};layerQuickButtons_.push_back(b);}
 
     layerProperties_=button(U"",[this]{openSelectedLayerProperties();});layerProperties_->iconSkin=&toolIcons_;layerProperties_->icon="properties";layerProperties_->skinStyle="icon_button";layerProperties_->iconGroupIndex=2;layerProperties_->iconGroupCount=3;
 
@@ -278,13 +286,13 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     paletteLibrary_->iconGroupCount=2;paletteLibrary_->iconGroupIndex=0;paletteLibrary_->setEnabled(true);
 
-    paletteLibrary_->hover=[this]{status_=U"选择本地色板";invalidate();};
+    paletteLibrary_->hover=[this]{status_=U"选择本地色板";invalidateRect(statusBounds());};
 
-    paletteActions_->hover=[this]{status_=U"颜色尺寸 · Ctrl + 滚轮调整";invalidate();};
+    paletteActions_->hover=[this]{status_=U"颜色尺寸 · Ctrl + 滚轮调整";invalidateRect(statusBounds());};
 
     paletteLock_=button(U"",[this]{togglePaletteLock();});paletteLock_->iconSkin=&toolIcons_;
 
-    paletteLock_->hover=[this]{status_=paletteLocked_?U"锁定：改变角色颜色不修改色卡":U"解锁：改变已绑定的角色颜色会修改色卡";invalidate();};
+    paletteLock_->hover=[this]{status_=paletteLocked_?U"锁定：改变角色颜色不修改色卡":U"解锁：改变已绑定的角色颜色会修改色卡";invalidateRect(statusBounds());};
 
     primaryRole_=button(U"",[this]{showRoleColorEditor(false);});
 
@@ -292,9 +300,9 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
     bindGlobalColorDrag(*primaryRole_,[this](Pixel c){setSharedColor(c,false);refresh();});
     bindGlobalColorDrag(*secondaryRole_,[this](Pixel c){setSharedColor(c,true);refresh();});
 
-    primaryRole_->hover=[this]{status_=U"前景色 · 点击编辑 HEX";invalidate();};
+    primaryRole_->hover=[this]{status_=U"前景色 · 点击编辑 HEX";invalidateRect(statusBounds());};
 
-    secondaryRole_->hover=[this]{status_=U"背景色 · 点击编辑 HEX";invalidate();};
+    secondaryRole_->hover=[this]{status_=U"背景色 · 点击编辑 HEX";invalidateRect(statusBounds());};
 
     extractNameInput_=new PixelEntry(font_,skin_);addChild(extractNameInput_);extractNameInput_->setVisible(false);extractNameInput_->accept=[this]{resolve(true);};extractNameInput_->cancel=[this]{resolve(false);};
 
@@ -304,7 +312,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     createGradientMapControls();createAntiAliasControls();createConvolutionControls();createPreferencesControls();createReplaceControls();createResizeControls();createStaticExportControls();createSpriteSheetControls();createGifExportControls();createExportFormatControl();createExportScalePresets();createExportComponents();createSheetImportControls();
 
-    paletteInput_=new FrameDurationPaletteEntry(font_,skin_);static_cast<FrameDurationPaletteEntry*>(paletteInput_)->durationCommit=[this]{commitFrameDurationDraft();};static_cast<FrameDurationPaletteEntry*>(paletteInput_)->durationWheel=[this](int delta){if(pending_!=Pending::FrameDuration)return;const int duration=std::clamp(currentDocument().frame().duration+delta*10,1,60000);currentDocument().previewFrameDuration(duration);paletteInput_->setText(std::to_string(duration));refresh();};addChild(paletteInput_);paletteInput_->setVisible(false);
+    paletteInput_=new FrameDurationPaletteEntry(font_,skin_);static_cast<FrameDurationPaletteEntry*>(paletteInput_)->durationCommit=[this]{commitFrameDurationDraft();};static_cast<FrameDurationPaletteEntry*>(paletteInput_)->durationWheel=[this](int delta){if(pending_!=Pending::FrameDuration)return;const int duration=std::clamp(currentDocument().frame().duration+delta*10,1,60000);currentDocument().previewFrameDuration(duration);paletteInput_->setText(std::to_string(duration));};addChild(paletteInput_);paletteInput_->setVisible(false);
 
     for(int i=0;i<4;++i){auto& input=loopInputs_[i];input=i==0?new PixelEntry(font_,skin_):new LoopNumberEntry(font_,skin_);input->numeric=i!=0;addChild(input);input->setVisible(false);input->accept=[this]{resolve(true);};input->cancel=[this]{resolve(false);};if(i){auto number=static_cast<LoopNumberEntry*>(input);number->scrubLabel();number->committed=[this]{invalidate();};input->Change.connect([number]{number->updateLiveValue();});}else input->Change.connect([this]{invalidate();});}
 
@@ -342,6 +350,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     for(int id=0;id<3;++id){columnClose_[id]=button(U"",[this,command=std::string(closeCommands[id])]{cancelStroke();menuCommands_.invoke(command);saveWorkspaceSizes();});columnClose_[id]->iconSkin=&toolIcons_;columnClose_[id]->icon="close";columnClose_[id]->skinStyle="icon_button";columnClose_[id]->setVisible(false);}
 
+    panelDockTimer_.setInterval(8);
     panelDockTimer_.Tick.connect([this]{tickPanelGesture();});
 
     auto hostClip=std::make_shared<ui_motion::HostPaintClip>();
@@ -350,7 +359,21 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
       if(modalControl(direct)||direct==modalSurface_)return region;
       if(pending_!=Pending::None&&modalSurface_&&modalSurface_->isVisible())
         region-=gfx::Region(modalSurface_->bounds());
-      if(region.isEmpty())return region;
+      // Home hides all workspace columns; their stored floating rectangles must
+      // not punch holes in independently repainted home controls.
+      if(region.isEmpty()||homeOpen_)return region;
+      // The child order is also the pointer hit order. Clip only earlier
+      // siblings, including independently painted controls inside a panel.
+      if(getProperty("moonsprite.floating-document-paint-clip")&&direct->parent()==this){
+        const auto& ordered=children();
+        const auto damage=region.bounds();
+        for(auto it=ordered.rbegin();it!=ordered.rend()&&*it!=direct;++it){
+          auto above=*it;
+          if(above->bounds().intersects(damage)&&above->isVisible()&&above->getProperty("moonsprite.document-pane-surface"))
+            region-=gfx::Region(above->bounds());
+        }
+        if(region.isEmpty())return region;
+      }
       const int own=widgetColumn(direct);const auto geometry=columnGeometry(uiLogical(clientBounds()));
       for(const auto& pane:documentPanes_.floating)if(pane.pinned&&(direct->getProperty("moonsprite.document-pane."+pane.document)||direct->getProperty("moonsprite.document-controls."+pane.document)))return region;
       for(int id=0;id<panels::columnCount;++id)if(geometry.shown[id]&&columnFloating(id)){
@@ -363,7 +386,31 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
     };setProperty(hostClip);
     modalSurface_=new FloatingColumnSurface;addChild(modalSurface_);
 
-    modalSurface_->paint=[this](ui::Graphics& child){const auto clip=child.getClipBounds().offset(modalSurface_->bounds().origin()-bounds().origin());ui::Graphics g(child.display(),base::AddRef(child.getInternalSurface()),bounds().x,bounds().y);g.saveClip();g.clipRect(clip);paintDialog(g);g.restoreClip();};
+    modalSurface_->paint=[this](ui::Graphics& child){
+      const auto frame=modalSurface_->bounds();const auto clip=child.getClipBounds().offset(frame.origin()-bounds().origin());
+      ui::Graphics g(child.display(),base::AddRef(child.getInternalSurface()),bounds().x,bounds().y);g.saveClip();g.clipRect(clip);
+      // The sheet's border contains alpha. Rebuild its underlay, not its opaque
+      // body, so repeated partial paints cannot accumulate the shadow.
+      const auto edges=dialogFrameUnderlay(skin_,frame,gfx::Region(gfx::Rect(clip).offset(bounds().origin())));
+      if(!edges.isEmpty()){
+          struct HiddenForm {std::vector<ui::Widget*> items;~HiddenForm(){for(auto w:items)w->disableFlags(ui::HIDDEN);}} hidden;
+          for(auto w:children())if((w==modalSurface_||modalControl(w))&&!w->hasFlags(ui::HIDDEN)){hidden.items.push_back(w);w->enableFlags(ui::HIDDEN);}
+          // Widget::paint is private in the MIT UI API. Send the existing
+          // paint messages in its breadth-first order onto the same back layer.
+          std::vector<ui::Widget*> queue{this};
+          for(std::size_t i=0;i<queue.size();++i){auto w=queue[i];if(!w->isVisible())continue;
+            queue.insert(queue.end(),w->children().begin(),w->children().end());
+            if(!w->bounds().intersects(edges.bounds())||ui_motion::parentPainted(*w))continue;
+            gfx::Region visible;w->getDrawableRegion(visible,ui::Widget::kCutTopWindows);visible&=edges;
+            for(const auto& rect:visible){
+              g.saveClip();g.clipRect(gfx::Rect(rect).offset(-bounds().origin()));
+              ui::PaintMessage message(0,rect);message.setDisplay(display());message.setRecipient(w);w->sendMessage(&message);
+              g.restoreClip();
+            }
+          }
+      }
+      paintDialog(g);g.restoreClip();
+    };
 
     modalSurface_->pointer=[this](ui::Message* msg){return pending_!=Pending::None&&processSizeDrag(msg);};
 
@@ -379,9 +426,9 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     };}
 
-    const char* topIcons[]{"plus","folderOpen","save","copy","image"};
+    const char* topIcons[]{"plus","folderOpen","save","workspace","image"};
 
-    for(int i=0;i<5;++i){topActions_[i]=button(i==4?U"导出":U"",[this,i]{switch(i){case 0:ask(Pending::New);break;case 1:chooseProject();break;case 2:menuCommands_.invoke("save");break;case 3:menuCommands_.invoke("saveAs");break;case 4:openDocumentExport();break;}});topActions_[i]->iconSkin=&toolIcons_;topActions_[i]->icon=topIcons[i];topActions_[i]->iconWithCaption=i==4;topActions_[i]->iconGroupCount=i<4?4:0;topActions_[i]->iconGroupIndex=i;}
+    for(int i=0;i<5;++i){topActions_[i]=button(i==4?U"导出":U"",[this,i]{switch(i){case 0:ask(Pending::New);break;case 1:chooseProject();break;case 2:menuCommands_.invoke("save");break;case 3:showWorkspacePresetMenu();break;case 4:openDocumentExport();break;}});topActions_[i]->iconSkin=&toolIcons_;topActions_[i]->icon=topIcons[i];topActions_[i]->iconWithCaption=i==4;topActions_[i]->iconGroupCount=i<4?4:0;topActions_[i]->iconGroupIndex=i;}
 
     auto picker=new DialogBackground<NativeColorPicker>(font_,skin_,assets_/"color-picker");configureDialogBackground(picker);colorPicker_=picker;addChild(colorPicker_);colorPicker_->setVisible(false);
 
@@ -437,7 +484,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     layerDescription_=new PixelTextArea(font_,skin_);addChild(layerDescription_);layerDescription_->setVisible(false);
 
-    layerDisplayColor_=button(U"",[this]{if(pending_!=Pending::LayerOpacity)return;if(!colorEditorPopup_)colorEditorPopup_=std::make_unique<ColorEditorPopup>(font_,skin_,toolIcons_,smoke_?assets_.parent_path()/"color-editor-smoke-size.txt":palettePreferencePath().parent_path()/"color-editor-role-size.txt");std::vector<Pixel> colors;for(const auto& c:currentDocument().palette().entries)if(c.id)colors.push_back(c.color);std::vector<Pixel> presets{0};presets.insert(presets.end(),runtimePreferences_.layerDisplayColors.begin(),runtimePreferences_.layerDisplayColors.end());colorEditorPopup_->setQuickPresets(presets);colorEditorPopup_->open(layerDisplayColor_->bounds(),bounds(),layerDisplayColor_->swatch,preferenceMessage(*this,U"layers.colorControl"),colors,[this](Pixel color){if(pending_==Pending::LayerOpacity){if(color==0){layerNoColor_->Click();layerDisplayColor_->swatch=0;}else{previewLayerProperty(*this,LayerPropertyField::Color,[this,color]{currentDocument().previewLayerDisplayColor(color);});layerDisplayColor_->swatch=color;layerNoColor_->active=false;}invalidateRect(dialogDisplayBounds());}},{});});layerDisplayColor_->colorRole=true;layerDisplayColor_->setVisible(false);
+    layerDisplayColor_=button(U"",[this]{if(pending_!=Pending::LayerOpacity)return;if(!colorEditorPopup_)colorEditorPopup_=std::make_unique<ColorEditorPopup>(font_,skin_,toolIcons_,smoke_?assets_.parent_path()/"color-editor-smoke-size.txt":palettePreferencePath().parent_path()/"color-editor-role-size.txt");std::vector<Pixel> colors;for(const auto& c:currentDocument().palette().entries)if(c.id)colors.push_back(c.color);colorEditorPopup_->setLayerDisplayPresets(runtimePreferences_.layerDisplayColors);colorEditorPopup_->open(layerDisplayColor_->bounds(),bounds(),layerDisplayColor_->swatch,preferenceMessage(*this,U"layers.colorControl"),colors,[this](Pixel color){if(pending_==Pending::LayerOpacity){if(color==0){layerNoColor_->Click();layerDisplayColor_->swatch=0;}else{previewLayerProperty(*this,LayerPropertyField::Color,[this,color]{currentDocument().previewLayerDisplayColor(color);});layerDisplayColor_->swatch=color;layerNoColor_->active=false;}invalidateRect(dialogDisplayBounds());}},{});});ColorEditorPopup::configureLayerDisplayTrigger(*layerDisplayColor_,toolIcons_);layerDisplayColor_->setVisible(false);
     bindGlobalColorDrag(*layerDisplayColor_,[this](Pixel c){if(pending_==Pending::LayerOpacity){previewLayerProperty(*this,LayerPropertyField::Color,[this,c]{currentDocument().previewLayerDisplayColor(c);});layerDisplayColor_->swatch=c;layerNoColor_->active=false;invalidateRect(dialogDisplayBounds());}});
 
     layerNoColor_=button(U"无色",[this]{previewLayerProperty(*this,LayerPropertyField::Color,[this]{currentDocument().previewLayerDisplayColor({});});layerDisplayColor_->swatch=0xffff7929u;layerNoColor_->active=true;invalidateRect(dialogDisplayBounds());});layerNoColor_->setVisible(false);
@@ -455,17 +502,23 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     brushRange_->changed=[this](int value){
 
-      auto& profile=currentTools().brushProfiles[currentTools().eraser?1:0];(brushRangeOpacity_?profile.opacity:profile.size)=value;
+      auto& profile=currentTools().brushProfiles[currentTools().eraser?1:0];
+      auto& parameter=brushRangeOpacity_?profile.opacity:profile.size;
+      if(parameter==value)return;
+      const auto previousPreview=brushPreviewDamage(paletteMousePosition_);
+      parameter=value;
 
       updatingBrushFields_=true;(brushRangeOpacity_?brushOpacityInput_:brushSizeInput_)->setText(std::to_string(value));updatingBrushFields_=false;
 
-      saveBrushPreferences();invalidate();
+      saveBrushPreferences();
+      const auto preview=previousPreview|brushPreviewDamage(paletteMousePosition_);
+      if(!preview.isEmpty())invalidateRect(preview);
 
     };
 
     menuBar_=new ui::MenuBar(ui::MenuBar::ProcessTopLevelShortcuts::kNo);
 
-    auto root=new PixelMenu(skin_);root->setBorder(gfx::Border(0));
+    auto root=new PixelMenu(skin_);root->setBorder(gfx::Border(0));root->setChildSpacing(uiGap*uiScale);
 
     menuBar_->setMenu(root);addChild(menuBar_);
 
@@ -493,7 +546,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
       entry->menuMarks=&toolIcons_;
 
-      entry->available=[this,enabled,id]{return pending_==Pending::None && (documentOpen_ && !homeOpen_ || id=="openScriptFolder" || id=="diagnostics" || id=="userGuide" || id=="tips" || id=="openComponentLibrary" || id=="usageStatistics" || id=="openShortcutSettings" || id=="newDocument" || id=="openDocument" || id=="importSpriteSheet" || id=="pasteAsNewDocument" || id=="openAbout" || id=="openLatestRelease" || id=="closeWindow" || id.find("toggle")==0) && (!enabled || enabled());};
+      entry->available=[this,enabled,id]{return pending_==Pending::None && (documentOpen_ && !homeOpen_ || id=="openScriptFolder" || id=="diagnostics" || id=="userGuide" || id=="tips" || id=="openComponentLibrary" || id=="usageStatistics" || id=="openShortcutSettings" || id=="openPreferences" || id=="newDocument" || id=="openDocument" || id=="importSpriteSheet" || id=="pasteAsNewDocument" || id=="openAbout" || id=="openLatestRelease" || id=="closeWindow" || id.find("toggle")==0) && (!enabled || enabled());};
 
       entry->checked=std::move(checked);
 
@@ -746,6 +799,7 @@ for(const auto& e:menus::catalog())if(!*e.parent){auto branch=group(e.title);bra
 
     menuItems_["new"]=menuItems_.at("newDocument");menuItems_["open"]=menuItems_.at("openDocument");
 
+    sizeTimer_.setInterval(8);
     sizeTimer_.Tick.connect([this]{flushSizeGeometry();});
 
     auto preview=new DialogBackground<PreviewPanel>(font_,skin_,toolIcons_,currentDocument());configureDialogBackground(preview);configureDialogBackground(preview->closeButton());for(auto child:preview->children())if(auto action=dynamic_cast<DialogBackground<PixelButton>*>(child))configureDialogBackground(action);previewPanel_=preview;columnClose_[3]=preview->closeButton();addChild(previewPanel_);

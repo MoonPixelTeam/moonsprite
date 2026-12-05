@@ -118,7 +118,8 @@ class ColorEditorPopup final : public PixelDialog {
   PixelEntry* hex_=nullptr;PixelButton *previousButton_=nullptr,*currentButton_=nullptr,*close_=nullptr,*sample_=nullptr;
   std::vector<PixelButton*> paletteButtons_;
   std::vector<PixelButton*> quickPresets_;
-  int presetHeight()const{return quickPresets_.empty()?0:17;}
+  static constexpr int contentInset=2+UiSpacing::related, bottomInset=4+UiSpacing::related, contentTop=FloatingColumnChrome::headerHeight+UiSpacing::related;
+  int presetHeight()const{return quickPresets_.empty()?0:13+UiSpacing::related;}
   std::filesystem::path storage_;std::u32string role_;
   std::function<void(std::uint32_t)> changed_,committed_;
   std::uint32_t committedColor_=0;
@@ -183,18 +184,59 @@ class ColorEditorPopup final : public PixelDialog {
     else if(cell.y2()>paletteViewport_.y2())paletteScroll_+=cell.y2()-paletteViewport_.y2();
     layout();invalidate();
   }
+  void syncValues(bool derive){
+    if(derive)values_=colorToValues(current_,mode_);
+    updating_=true;
+    const auto& fields=colorValueFields(mode_);
+    for(int i=0;i<int(fields.size());++i){
+      const int value=int(std::floor(values_[i]+.5));
+      std::array<std::uint32_t,5> stops;
+      auto channel=values_;
+      for(int j=0;j<int(stops.size());++j){
+        channel[i]=fields[i].minimum+(j/4.)*(fields[i].maximum-fields[i].minimum);
+        stops[j]=colorFromValues(mode_,channel,current_);
+      }
+      sliders_[i]->setColorTrack(value,stops);
+      if(!entries_[i]->hasFocus()){
+        const auto text=std::to_string(value);
+        if(entries_[i]->text()!=text)entries_[i]->setText(text);
+      }
+    }
+    bool paletteSelectionChanged=false;
+    for(auto b:paletteButtons_){
+      const bool active=b->swatch==current_;
+      paletteSelectionChanged|=b->active!=active;
+      b->active=active;
+    }
+    for(auto b:quickPresets_){
+      const bool active=b->swatch==current_;
+      if(b->active!=active){b->active=active;b->invalidate();}
+    }
+    if(!hex_->hasFocus()){
+      const auto text=colorValueHex(current_);
+      if(hex_->text()!=text)hex_->setText(text);
+    }
+    updating_=false;
+    if(paletteSelectionChanged&&mode_==ColorValueMode::Palette){layout();invalidate();}
+  }
   void sync(bool derive){
     if(derive)values_=colorToValues(current_,mode_);
-    updating_=true;const auto fields=colorValueFields(mode_);
-    for(int i=0;i<5;++i){const bool show=i<int(fields.size());entries_[i]->setVisible(show);sliders_[i]->setVisible(show);if(show){entries_[i]->numericMinimum=fields[i].minimum;entries_[i]->numericMaximum=fields[i].maximum;sliders_[i]->minimum=fields[i].minimum;sliders_[i]->maximum=fields[i].maximum;sliders_[i]->percentage=fields[i].percentage;sliders_[i]->value=int(std::floor(values_[i]+.5));if(!entries_[i]->hasFocus())entries_[i]->setText(std::to_string(int(std::floor(values_[i]+.5))));sliders_[i]->invalidate();}}
+    updating_=true;
+    const auto& fields=colorValueFields(mode_);
+    for(int i=0;i<5;++i){
+      const bool show=i<int(fields.size());
+      entries_[i]->setVisible(show);sliders_[i]->setVisible(show);
+      if(!show)continue;
+      entries_[i]->numericMinimum=fields[i].minimum;entries_[i]->numericMaximum=fields[i].maximum;
+      sliders_[i]->minimum=fields[i].minimum;sliders_[i]->maximum=fields[i].maximum;
+      sliders_[i]->percentage=fields[i].percentage;
+    }
     for(int i=0;i<7;++i){tabs_[i]->setVisible(color_editor::enabled(sharedModes_,i));tabs_[i]->active=mode_==modes_[i];tabs_[i]->invalidate();}
-    for(auto b:paletteButtons_){b->active=b->swatch==current_;b->invalidate();}
-    for(auto b:quickPresets_){b->active=b->swatch==current_;b->invalidate();}
-    if(!hex_->hasFocus())hex_->setText(colorValueHex(current_));
-    previousButton_->swatch=previous_;currentButton_->swatch=committedColor_;updating_=false;refreshLanguage();if(!bounds().isEmpty())setBounds(bounds());layout();refreshCopyFeedback();
+    syncValues(false);
+    previousButton_->swatch=previous_;currentButton_->swatch=committedColor_;refreshLanguage();if(!bounds().isEmpty())setBounds(bounds());layout();refreshCopyFeedback();
   }
-  void commitColor(){if(current_==committedColor_)return;committedColor_=current_;currentButton_->swatch=committedColor_;refreshCopyFeedback();if(committed_)committed_(current_);}
-  void apply(std::uint32_t color,bool derive=true){if(!editingEnabled_)return;current_=color;sync(derive);if(changed_)changed_(color);}
+  void commitColor(){if(current_==committedColor_)return;committedColor_=current_;currentButton_->swatch=committedColor_;if(copiedSwatch_==2)refreshCopyFeedback();else currentButton_->invalidate();if(committed_)committed_(current_);}
+  void apply(std::uint32_t color,bool derive=true){if(!editingEnabled_)return;current_=color;syncValues(derive);if(changed_)changed_(color);}
   void updateField(int i,double value){const auto fields=colorValueFields(mode_);if(i>=int(fields.size())||!std::isfinite(value))return;values_[i]=std::clamp(value,double(fields[i].minimum),double(fields[i].maximum));apply(colorFromValues(mode_,values_,current_),false);}
   void commitHex(bool explicitAction=false){if(updating_||!editingEnabled_)return;std::uint32_t next;if(pickerParseRgbaHex(unicodeText(hex_->text()),next,int(current_>>24))&&(explicitAction||next!=current_))apply(next);hex_->setText(colorValueHex(current_));commitColor();}
   bool samplingFilters_=false;
@@ -208,7 +250,7 @@ class ColorEditorPopup final : public PixelDialog {
   }
   void setSampling(bool sampling){samplingFilters(sampling&&bool(canvasSamplingInput));sampling_=sampling;setClickBehavior(sampling||resident_?ClickBehavior::DoNothingOnClick:ClickBehavior::CloseOnClickInOtherWindow);sample_->active=sampling;sample_->invalidate();if(samplingChanged_)samplingChanged_(sampling);}
   void layout(){
-    const auto origin=bounds().origin();const auto r=uiLogical(gfx::Rect(bounds().size()));const int x=6,y=DialogLayout::bodyTop+presetHeight(),w=r.w-12;
+    const auto origin=bounds().origin();const auto r=uiLogical(gfx::Rect(bounds().size()));const int x=contentInset,y=contentTop+presetHeight(),w=r.w-2*x;
     auto place=[origin](ui::Widget* child,gfx::Rect rect){child->setBounds(uiDisplayRect(rect,origin));};
     close_->icon="close";layoutHeaderButton(close_);
     const int gap=2,hexWidth=hex_->widthForValue(U"#FFFFFFFF");
@@ -216,13 +258,17 @@ class ColorEditorPopup final : public PixelDialog {
     const auto visible=availableModes();const int count=int(visible.size());
     int base=1-count;for(int i:visible)base+=font_.measure(tabs_[i]->caption)+8;
     const int extra=modeWidth-base;
-    for(int i=0;i<int(quickPresets_.size());++i)place(quickPresets_[i],{x+i*16,DialogLayout::bodyTop,13,13});
+    for(int i=0;i<int(quickPresets_.size());++i)place(quickPresets_[i],{x+i*(13+UiSpacing::related),contentTop,13,13});
     int at=x;for(int n=0;n<count;++n){auto tab=tabs_[visible[n]];const int width=font_.measure(tab->caption)+8+extra*(n+1)/count-extra*n/count;place(tab,{at,y,width,textControlHeight});at+=width-1;}
     at=x+modeWidth+gap;hex_->setFixedContentWidth(hexWidth);place(hex_,{at,y,hexWidth,textControlHeight});
     at+=hexWidth+gap;place(previousButton_,{at,y,20,textControlHeight});place(currentButton_,{at+20,y,20,textControlHeight});
     place(sample_,{at+40+gap,y,22,textControlHeight});
-    const auto fields=colorValueFields(mode_);for(int i=0;i<int(fields.size());++i){const int width=std::max(entries_[i]->widthForValue(unicodeText(std::to_string(fields[i].minimum))),entries_[i]->widthForValue(unicodeText(std::to_string(fields[i].maximum))));entries_[i]->setFixedContentWidth(width);place(sliders_[i],{x+27,y+22+i*22,w-27-width-2,textControlHeight});place(entries_[i],{x+w-width,y+22+i*22,width,textControlHeight});}
-    const auto body=uiDisplayRect({x,y+22,w,std::max(16,r.h-6-y-22)},origin);
+    const auto fields=colorValueFields(mode_);
+    int labelWidth=0;
+    for(const auto& field:fields)labelWidth=std::max(labelWidth,font_.measure(unicodeText(field.label)));
+    const int sliderLeft=labelWidth+gap;
+    for(int i=0;i<int(fields.size());++i){const int width=std::max(entries_[i]->widthForValue(unicodeText(std::to_string(fields[i].minimum))),entries_[i]->widthForValue(unicodeText(std::to_string(fields[i].maximum))));entries_[i]->setFixedContentWidth(width);place(sliders_[i],{x+sliderLeft,y+22+i*22,w-sliderLeft-width-gap,textControlHeight});place(entries_[i],{x+w-width,y+22+i*22,width,textControlHeight});}
+    const auto body=uiDisplayRect({x,y+22,w,std::max(16,r.h-bottomInset-y-22)},origin);
     paletteViewport_=body;
     auto columns=[&]{return std::max(1,(paletteViewport_.w-uiScale)/(15*uiScale));};
     auto total=[&]{const int rows=(int(paletteButtons_.size())+columns()-1)/columns();return rows?((rows-1)*15+16)*uiScale:0;};
@@ -260,7 +306,6 @@ public:
     paletteBar_=new StatusToastControl<PixelScrollBar>(copyToast_,skin_,true);addChild(paletteBar_);paletteBar_->wheelStep=15*uiScale;paletteBar_->changed=[this](int value){paletteScroll_=value;layout();invalidate();};
     copyFeedback_.Tick.connect([this]{copyFeedback_.stop();copiedSwatch_=0;refreshCopyFeedback();});
     for(int i=0;i<5;++i){auto slider=new StatusToastControl<PixelSlider>(copyToast_,font_,skin_);addChild(slider);sliders_[i]=slider;slider->colorEditorInteraction=true;slider->numberSuffix=U"";slider->changed=[this,i](int v){updateField(i,v);};slider->interactionCommit=[this]{commitColor();};
-      slider->colorGradient=[this,i](double t){auto next=values_;const auto fields=colorValueFields(mode_);if(i>=int(fields.size()))return current_;next[i]=fields[i].minimum+t*(fields[i].maximum-fields[i].minimum);return colorFromValues(mode_,next,current_);};
       auto entry=new StatusToastControl<PixelEntry>(copyToast_,font_,skin_);addChild(entry);entries_[i]=entry;entry->numeric=true;entry->numericSteppers=true;entry->numericExpressionFilter=true;entry->deferredNumeric=true;entry->numericValue=[this,i]{return std::floor(values_[i]+.5);};entry->deferredCommit=[this,i,entry]{if(updating_)return;try{std::size_t used=0;const double v=std::stod(entry->text(),&used);if(used==entry->text().size()&&std::isfinite(v)&&v!=std::floor(values_[i]+.5)){updateField(i,v);commitColor();}}catch(...){}};entry->wheel=[this,i,entry](int delta){const auto fields=colorValueFields(mode_);if(i>=int(fields.size()))return;const auto next=std::clamp(std::floor(values_[i]+.5)+delta,double(fields[i].minimum),double(fields[i].maximum));if(next!=std::floor(values_[i]+.5)){updateField(i,next);commitColor();}entry->restoreNumericDraft();};entry->blur=[this]{sync(false);};entry->accept=[entry]{entry->releaseFocus();};entry->cancel=[this]{commitHex();closeWindow(nullptr);};}
     Close.connect([this](ui::CloseEvent&){static_cast<HexEntry*>(hex_)->cancelContextGesture();commitHex(true);if(sampling_)setSampling(false);paletteFilters(false);changed_={};committed_={};samplingChanged_={};try{std::filesystem::create_directories(storage_.parent_path());std::ofstream out(storage_);out<<bounds().w/uiScale<<' '<<bounds().h/uiScale;}catch(const std::exception&){ /* A read-only preference directory must not prevent closing. */ }});
     controlTips_=new ui::TooltipManager;addChild(controlTips_);mode_=modes_[availableModes().front()];instances_.push_back(this);refreshLanguage();
@@ -289,11 +334,21 @@ public:
   int preferredHeight()const{
     const int rows=std::max(1,int(colorValueFields(mode_).size()));
     const int rowHeight=mode_==ColorValueMode::Palette?16:textControlHeight;
-    return presetHeight()+DialogLayout::bodyTop+textControlHeight+2+rows*rowHeight+(rows-1)*2+6;
+    return presetHeight()+contentTop+textControlHeight+2+rows*rowHeight+(rows-1)*2+bottomInset;
   }
   void setQuickPresets(const std::vector<std::uint32_t>& colors){
     for(auto b:quickPresets_){removeChild(b);delete b;}quickPresets_.clear();
     for(auto color:colors){auto b=button(U"",[this,color]{apply(color);commitColor();});b->colorRole=true;b->swatch=color;b->setProperty(std::make_shared<ui::Property>("moonsprite.color-swatch-only"));quickPresets_.push_back(b);}
+  }
+  static void configureLayerDisplayTrigger(PixelButton& button,const Skin& icons){
+    button.colorRole=true;
+    button.iconSkin=&icons;
+    button.icon="properties";
+  }
+  void setLayerDisplayPresets(const std::vector<std::uint32_t>& colors){
+    std::vector<std::uint32_t> presets{0};
+    presets.insert(presets.end(),colors.begin(),colors.end());
+    setQuickPresets(presets);
   }
   void open(gfx::Rect trigger,gfx::Rect viewport,std::uint32_t color,std::u32string role,const std::vector<std::uint32_t>& palette,std::function<void(std::uint32_t)> changed,std::function<void(bool)> samplingChanged,std::function<void(std::uint32_t)> committed={},bool allowResident=false){
     if(isVisible()){
@@ -305,7 +360,7 @@ public:
     finishSampling();
     setEditingEnabled(true);committedColor_=color;committed_=std::move(committed);previous_=current_=color;role_=std::move(role);changed_=std::move(changed);samplingChanged_=std::move(samplingChanged);sample_->setEnabled(bool(samplingChanged_));resident_=sampling_=false;setClickBehavior(ClickBehavior::CloseOnClickInOtherWindow);
     paletteScroll_=0;if(paletteProvider_)updatePalette(paletteProvider_());else replacePalette(palette);
-    int w=320,h=preferredHeight();std::ifstream in(storage_);in>>w>>h;w=std::clamp(w,1,640);h=std::clamp(h,1,500);const auto floor=minimumDialogSize(w*uiScale);w=std::max(floor.w,std::min(w*uiScale,viewport.w));h=std::max(floor.h,std::min(h*uiScale,viewport.h));
+    int w=320,h=preferredHeight();std::ifstream in(storage_);in>>w>>h;if(mode_!=ColorValueMode::Palette)h=preferredHeight();w=std::clamp(w,1,640);h=std::clamp(h,1,500);const auto floor=minimumDialogSize(w*uiScale);w=std::max(floor.w,std::min(w*uiScale,viewport.w));h=std::max(floor.h,std::min(h*uiScale,viewport.h));
     const int x=std::clamp(trigger.x,viewport.x,std::max(viewport.x,viewport.x2()-w)),y=trigger.y2()+h<=viewport.y2()?trigger.y2():std::max(viewport.y,trigger.y-h);
     setBounds({x,y,w,h});sync(true);openWindow();paletteFilters(true);
   }
@@ -328,9 +383,9 @@ public:
   void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());if(hex_)layout();}
   gfx::Size minimumDialogSize(int)const override {
     const auto visible=availableModes();int tabs=1-int(visible.size());for(int i:visible)tabs+=font_.measure(tabs_[i]->caption)+8;
-    return {std::max(12+tabs+hex_->widthForValue(U"#FFFFFFFF")+40+22+6,font_.measure(title())+38)*uiScale,preferredHeight()*uiScale};
+    return {std::max(2*contentInset+tabs+hex_->widthForValue(U"#FFFFFFFF")+40+22+6,font_.measure(title())+38)*uiScale,preferredHeight()*uiScale};
   }
-  void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();{UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,title());const auto fields=colorValueFields(mode_);for(int i=0;i<int(fields.size());++i)font_.draw(g,unicodeText(fields[i].label),r.x+6,r.y+presetHeight()+DialogLayout::bodyTop+DialogLayout::rowStep+i*DialogLayout::rowStep+5,skin_["text"]);if(mode_==ColorValueMode::Palette&&paletteButtons_.empty())font_.draw(g,message(U"colorEditor.paletteEmpty",U"当前项目的颜色板为空"),r.x+6,r.y+49,skin_["muted"]);}paintPaletteSelection(g,bounds().origin());copyToast_.paint(g,bounds().origin());}
+  void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();{UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,title());const auto fields=colorValueFields(mode_);for(int i=0;i<int(fields.size());++i)font_.draw(g,unicodeText(fields[i].label),r.x+contentInset,r.y+presetHeight()+contentTop+DialogLayout::rowStep+i*DialogLayout::rowStep+5,skin_["text"]);if(mode_==ColorValueMode::Palette&&paletteButtons_.empty())font_.draw(g,message(U"colorEditor.paletteEmpty",U"当前项目的颜色板为空"),r.x+contentInset,r.y+contentTop+DialogLayout::rowStep,skin_["muted"]);}paintPaletteSelection(g,bounds().origin());copyToast_.paint(g,bounds().origin());}
   bool onProcessMessage(ui::Message* msg)override{
     if(msg->type()==ui::kMouseDownMessage&&msg->fromFilter()&&isVisible()&&mode_==ColorValueMode::Palette){
       const auto mouse=static_cast<ui::MouseMessage*>(msg);const auto recipient=msg->recipient();
@@ -433,7 +488,13 @@ public:
       ui::MouseMessage wheel(ui::kMouseWheelMessage,os::PointerType::Mouse,ui::kButtonNone,ui::kKeyNoneModifier,slider->bounds().center(),{0,-1});slider->onProcessMessage(&wheel);if((current_&255)!=18||commits!=1||currentButton_->swatch!=current_)throw std::runtime_error("Color wheel must confirm pending keyboard draft immediately");
       key(ui::kKeyDownMessage);key(ui::kKeyUpMessage);if(commits!=1)throw std::runtime_error("Color key release confirmed early");slider->releaseFocus();manager()->dispatchMessages();if(commits!=2||currentButton_->swatch!=current_)throw std::runtime_error("Color keyboard blur confirmation missing");
       auto pointer=[&](ui::MessageType type,int numerator,bool shift=false){const auto r=slider->bounds();ui::MouseMessage message(type,os::PointerType::Mouse,ui::kButtonLeft,shift?ui::kKeyShiftModifier:ui::kKeyNoneModifier,{r.x+r.w*numerator/4,r.center().y});slider->onProcessMessage(&message);};
-      pointer(ui::kMouseDownMessage,1);manager()->dispatchMessages();pointer(ui::kMouseMoveMessage,2);const auto preview=current_;if(commits!=2||currentButton_->swatch==preview||!slider->hasCapture())throw std::runtime_error("Color pointer preview confirmed early");pointer(ui::kMouseUpMessage,4,true);manager()->dispatchMessages();if(current_!=preview||commits!=3||slider->hasCapture()||slider->hasFocus()||currentButton_->swatch!=preview)throw std::runtime_error("Color pointer release must retain preview, confirm and blur");
+      pointer(ui::kMouseDownMessage,1);manager()->dispatchMessages();
+      pointer(ui::kMouseMoveMessage,3);pointer(ui::kMouseMoveMessage,2);
+      const int span=std::max(1,slider->bounds().w-2*uiScale-1);
+      const int expected=int(std::floor(255.*(slider->bounds().w/2-uiScale)/span+.5));
+      if(commits!=2||!slider->hasCapture())throw std::runtime_error("Color pointer preview confirmed early");
+      pointer(ui::kMouseUpMessage,4,true);manager()->dispatchMessages();
+      if(int(current_&255)!=expected||commits!=3||slider->hasCapture()||slider->hasFocus()||currentButton_->swatch!=current_)throw std::runtime_error("Color pointer release must confirm the last move sample and blur");
       copyFeedback_.stop();copiedSwatch_=0;mode_=savedMode;current_=savedColor;committedColor_=savedAccepted;previous_=savedPrevious;changed_=savedChanged;committed_=savedCommitted;clipboard_=savedClipboard;sync(true);
     }
     {const auto savedChanged=changed_,savedCommitted=committed_;const auto savedColor=current_,savedAccepted=committedColor_;int drafts=0,commits=0;changed_=[&](auto){++drafts;};committed_=[&](auto){++commits;};committedColor_=current_;apply(current_^1u);if(drafts!=1||commits)throw std::runtime_error("Color draft committed early");commitColor();commitColor();if(commits!=1)throw std::runtime_error("Color duplicate commit");hex_->setText(colorValueHex(current_^2u));commitHex();if(commits!=2||drafts!=2)throw std::runtime_error("Color HEX commit missing");commitHex(true);if(commits!=2||drafts!=3)throw std::runtime_error("Equal HEX must notify change without duplicate commit");commitHex();if(drafts!=3)throw std::runtime_error("Passive HEX flush duplicated change");current_=savedColor;committedColor_=savedAccepted;changed_=savedChanged;committed_=savedCommitted;sync(true);}
@@ -449,8 +510,8 @@ public:
       setBounds({original.x,original.y,width*uiScale,preferredHeight()*uiScale});
       check(bounds().h==preferredHeight()*uiScale,"Editor preferred content height");
       check(hex_->bounds().x-tabs_[availableModes().back()]->bounds().x2()==2*uiScale && previousButton_->bounds().x-hex_->bounds().x2()==2*uiScale && sample_->bounds().x-currentButton_->bounds().x2()==2*uiScale,"Editor toolbar group spacing");
-      check(sample_->bounds().x2()==bounds().x2()-6*uiScale,"Editor toolbar fills width");
-      check(bounds().y2()-entries_[3]->bounds().y2()==6*uiScale,"Editor bottom content padding");
+      check(sample_->bounds().x2()==bounds().x2()-contentInset*uiScale,"Editor toolbar fills width");
+      check(bounds().y2()-entries_[3]->bounds().y2()==bottomInset*uiScale,"Editor bottom content padding");
     }
     setBounds({original.x,original.y,40*uiScale,40*uiScale});
     tabs_[3]->Click();tabs_[0]->Click();
@@ -466,7 +527,7 @@ public:
       setBounds({original.x+1,original.y+1,40*uiScale,40*uiScale});
       const auto fields=colorValueFields(mode_);check(bounds().w>=minimumDialogSize(bounds().w).w,"Seven-mode minimum width");
       for(int field=0;field<5;++field)check(entries_[field]->isVisible()==(field<int(fields.size())),"Mode field visibility");
-      if(!fields.empty())check(bounds().y2()-entries_[fields.size()-1]->bounds().y2()==6*uiScale,"Mode minimum bottom padding");
+      if(!fields.empty())check(bounds().y2()-entries_[fields.size()-1]->bounds().y2()==bottomInset*uiScale,"Mode minimum bottom padding");
       for(auto child:children())if(child->isVisible())check(bounds().contains(child->bounds()),"Seven-mode minimum content overflow");
     }
     tabs_[6]->Click();entries_[4]->setText("91");entries_[4]->Change();entries_[4]->commitExpression();check(current_>>24==91&&notifications==1,"CMYK alpha field binding");

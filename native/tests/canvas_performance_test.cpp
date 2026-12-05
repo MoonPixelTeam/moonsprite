@@ -50,10 +50,42 @@ static void absentStrokeRenderOracle(){
  }
 }
 static void absentEffectRenderOracle(){
- for(int mode=0;mode<6;++mode)for(bool onion:{false,true}){
-  auto doc=fixture(8,2,onion?2:1);RasterHistoryFixture::effects(doc,mode);RasterHistoryFixture::emptyActiveSlot(doc);CanvasRenderer renderer;OnionSkinSettings settings;settings.enabled=onion;renderer.setOnionSkin(settings,false);
-  auto displayed=[&](CanvasRenderer& cache){cache.sync(doc);auto output=os::instance()->makeRgbaSurface(8,8);ui::Graphics graphics(output);cache.draw(graphics,{0,0,8,8},1,gfx::rgba(0,0,0),gfx::rgba(0,0,0));std::vector<Pixel> pixels;for(int y=0;y<8;++y)for(int x=0;x<8;++x)pixels.push_back(output->getPixel(x,y));return pixels;};
-  const auto before=displayed(renderer);doc.beginStroke({2,3},0xff123456);doc.updateStroke({5,4});renderer.noteChange(doc);const auto preview=displayed(renderer);require(preview!=before,"Effects hid absent stroke");require(doc.commitStroke(),"Effects stroke commit failed");CanvasRenderer fresh;fresh.setOnionSkin(settings,false);require(displayed(fresh)==preview,"Absent effects preview differs from committed composition");doc.undo();renderer.noteChange(doc);require(displayed(renderer)==before,"Effects undo differs from empty composition");
+ for(int size:{8,192})for(int mode=0;mode<6;++mode)for(bool onion:{false,true}){
+  auto doc=fixture(size,2,onion?2:1);
+  RasterHistoryFixture::effects(doc,mode);
+  RasterHistoryFixture::emptyActiveSlot(doc);
+  CanvasRenderer renderer;
+  OnionSkinSettings settings;
+  settings.enabled=onion;
+  renderer.setOnionSkin(settings,false);
+  auto displayed=[&](CanvasRenderer& cache){
+   cache.sync(doc);
+   auto output=os::instance()->makeRgbaSurface(size,size);
+   ui::Graphics graphics(output);
+   cache.draw(graphics,{0,0,double(size),double(size)},1,gfx::rgba(0,0,0),gfx::rgba(0,0,0));
+   std::vector<Pixel> pixels;
+   pixels.reserve(std::size_t(size)*size);
+   for(int y=0;y<size;++y)for(int x=0;x<size;++x)pixels.push_back(output->getPixel(x,y));
+   return pixels;
+  };
+  const auto before=displayed(renderer);
+  const auto x=size==8?2:110,y=size==8?3:90;
+  doc.beginStroke({x,y},0xff123456);
+  doc.updateStroke({x+3,y+1});
+  renderer.noteChange(doc);
+  if(size>8){
+   const auto& raster=doc.activeSurface();
+   require(raster.offsetX>0&&raster.offsetY>0,"Large absent preview lost its local origin");
+  }
+  const auto preview=displayed(renderer);
+  require(preview!=before,"Effects hid absent stroke");
+  require(doc.commitStroke(),"Effects stroke commit failed");
+  CanvasRenderer fresh;
+  fresh.setOnionSkin(settings,false);
+  require(displayed(fresh)==preview,"Absent effects preview differs from committed composition");
+  doc.undo();
+  renderer.noteChange(doc);
+  require(displayed(renderer)==before,"Effects undo differs from empty composition");
  }
 }
 static void absentPasteRenderOracle(){
@@ -70,12 +102,82 @@ static void absentGradientRenderOracle(){
   const auto before=pixels(cache);GradientSpec spec;spec.start={1,1};spec.end={6,5};spec.first=0xff123456;spec.last=0x80776655;require(doc.beginGradient({2,2})&&doc.updateGradient(spec,{}),"Empty gradient preview failed");const auto preview=pixels(cache);require(preview!=before&&!doc.timeline().findCel(doc.layer().id,doc.frame().id),"Gradient preview missing or created Cel");doc.cancelGradient();require(pixels(cache)==before,"Gradient cancel retained effect");require(doc.beginGradient({2,2})&&doc.updateGradient(spec,{}),"Second empty gradient failed");require(pixels(cache)==preview,"Repeated gradient changed preview");require(doc.commitGradient(),"Empty gradient commit failed");CanvasRenderer fresh;fresh.setOnionSkin(settings,false);require(pixels(fresh)==preview&&pixels(cache)==preview,"Empty gradient preview differs from committed render");doc.undo();cache.noteChange(doc);require(pixels(cache)==before,"Empty gradient undo residual");doc.redo();cache.noteChange(doc);require(pixels(cache)==preview,"Empty gradient redo mismatch");
  }
 }
+static void strokeScreenDamageOracle(){
+ Document doc(32,32);timeline::ColorOverlayStyle style;style.stroke.enabled=true;style.stroke.size=3;style.stroke.position=1;style.stroke.color=0xff000000;require(doc.beginLayerStyle()&&doc.commitLayerStyle(style),"Stroke fixture");CanvasRenderer renderer;
+ auto paint=[&](CanvasRenderer& cache){cache.sync(doc);auto image=os::instance()->makeRgbaSurface(32,32);ui::Graphics g(image);cache.draw(g,{0,0,32,32},1,gfx::rgba(111,111,111),gfx::rgba(111,111,111));std::vector<gfx::Color> out;for(int y=0;y<32;++y)for(int x=0;x<32;++x)out.push_back(image->getPixel(x,y));return out;};
+ doc.beginStroke({8,8},0xff0033ff);auto before=paint(renderer);
+ for(Point point:std::vector<Point>{{8,8},{12,8},{12,12},{7,17},{24,24}}){doc.updateStroke(point);const auto dirty=layerStyleDamageBounds(doc.displayTimeline().state(),doc.lastContentChange(),32,32);renderer.noteChange(doc);auto after=paint(renderer);CanvasRenderer fresh;require(after==paint(fresh),"Incremental outline differs from full composition");for(int y=0;y<32;++y)for(int x=0;x<32;++x)if(after[y*32+x]!=before[y*32+x])require(x>=dirty.x&&x<dirty.x+dirty.w&&y>=dirty.y&&y<dirty.y+dirty.h,"Screen damage misses outline pixels");before=std::move(after);}
+ doc.cancelStroke();
+}
 static void spatialDirtyOracle(){
  for(int dx:{-3,3})for(int dy:{-2,2})for(bool nested:{false,true}){
   Document doc(32,32);if(nested)RasterHistoryFixture::nestedShadow(doc);else RasterHistoryFixture::shadow(doc,dx,dy);CanvasRenderer cache;cache.sync(doc);const auto initial=cache.uploadedPixels();doc.beginStroke({16,16},0xff123456);cache.noteChange(doc);cache.sync(doc);
   require(cache.uploadedPixels()-initial==(nested?std::uint64_t(9*7):std::uint64_t((std::abs(dx)+2)*(std::abs(dy)+2))),"Shadow dirty rectangle did not match legacy affected union");
   auto pixels=[&](CanvasRenderer& renderer){renderer.sync(doc);auto output=os::instance()->makeRgbaSurface(32,32);ui::Graphics g(output);renderer.draw(g,{0,0,32,32},1,gfx::rgba(0,0,0),gfx::rgba(0,0,0));std::vector<gfx::Color> out;for(int y=0;y<32;++y)for(int x=0;x<32;++x)out.push_back(output->getPixel(x,y));return out;};
   CanvasRenderer fresh;require(pixels(cache)==pixels(fresh),"Local shadow upload differs from full renderer");doc.cancelStroke();cache.noteChange(doc);CanvasRenderer cancelled;require(pixels(cache)==pixels(cancelled),"Local shadow cancel left residual pixels");
+ }
+}
+static void disjointStyledDirtyOracle(){
+ for(bool nested:{false,true})for(bool onion:{false,true}){
+  constexpr int size=256;
+  Document doc(size,size);
+  if(onion){
+   doc.beginStroke({16,16},0xffabc321);
+   require(doc.commitStroke(),"Onion source stroke failed");
+   doc.addFrame();
+  }
+  if(nested)RasterHistoryFixture::nestedShadow(doc);
+  else RasterHistoryFixture::shadow(doc,-3,2);
+  OnionSkinSettings settings;
+  settings.enabled=onion;
+  CanvasRenderer cache;
+  cache.setOnionSkin(settings);
+  cache.sync(doc);
+  const auto initial=cache.uploadedPixels();
+  for(Point point:std::vector<Point>{{16,16},{240,240}}){
+   doc.beginStroke(point,0xff123456);
+   cache.noteChange(doc);
+   require(doc.commitStroke(),"Styled dirty stroke failed");
+   cache.noteChange(doc);
+  }
+  const auto start=Clock::now();
+  cache.sync(doc);
+  const double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+  const auto pixels=cache.uploadedPixels()-initial;
+  if(!std::getenv("MOONSPRITE_DIRTY_UNION_REFERENCE"))
+   require(pixels==(nested?126u:40u),"Distant styled strokes merged into one upload");
+  auto paint=[&](CanvasRenderer& renderer){
+   auto output=os::instance()->makeRgbaSurface(size,size);
+   ui::Graphics graphics(output);
+   renderer.draw(graphics,{0,0,double(size),double(size)},1,gfx::rgba(0,0,0),gfx::rgba(0,0,0));
+   return output;
+  };
+  auto compare=[&]{
+   CanvasRenderer full;
+   full.setOnionSkin(settings);
+   full.sync(doc);
+   const auto actual=paint(cache),expected=paint(full);
+   const auto& a=static_cast<os::SkiaSurface*>(actual.get())->bitmap();
+   const auto& b=static_cast<os::SkiaSurface*>(expected.get())->bitmap();
+   for(int y=0;y<size;++y)
+    require(std::memcmp(a.getAddr32(0,y),b.getAddr32(0,y),size*sizeof(Pixel))==0,
+            "Disjoint styled repair differs from full canvas");
+  };
+  compare();
+  doc.undo();
+  cache.noteChange(doc);
+  doc.redo();
+  cache.noteChange(doc);
+  doc.beginStroke({18,17},0xffabcdef);
+  cache.noteChange(doc);
+  doc.updateStroke({21,18});
+  cache.noteChange(doc);
+  doc.cancelStroke();
+  cache.noteChange(doc);
+  cache.sync(doc);
+  compare();
+  std::cout<<"styled_dirty nested="<<nested<<" onion="<<onion
+           <<" sync_ms="<<ms<<" uploaded_pixels="<<pixels<<'\n';
  }
 }
 static void floatingEffectDirtyOracle(){
@@ -294,8 +396,24 @@ static void stylePerformanceOracle(){
  for(int effect=0;effect<8;++effect)for(int variant=0;variant<3;++variant){timeline::ColorOverlayStyle style;style.overlayEnabled=effect==0||effect==7;style.gradientEnabled=effect==1||effect==7;style.gradientMapEnabled=effect==2;style.shadow.enabled=effect==3||effect==7;style.innerGlow.enabled=effect==4||effect==7;style.stroke.enabled=effect==5||effect==6||effect==7;style.gradientAngle=37+variant*51;style.gradientDither=variant;style.shadow.blur=8+variant*4;style.shadow.offsetX=3;style.shadow.offsetY=-2;style.shadow.smart=variant==2;style.innerGlow.size=5+variant;style.stroke.size=4;style.stroke.smartHue=variant==1;style.stroke.followOpacity=variant==2;style.stroke.position=variant;LayerStyleSampler sampler(style);for(int y=0;y<size;++y)for(int x=0;x<size;++x){LayerStyleParts parts;const auto p=sampler.sample(read(x,y),x,y,0,0,size,size,read,&parts);hash=(hash^p)*1099511628211ull;for(auto part:parts)hash=(hash^part)*1099511628211ull;}}
  std::cout<<"styles_all_parts_hash="<<hash<<" elapsed_ms="<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()<<"\n";
 }
+static void styledBrushFeedbackOracle(){
+ for(int effect=0;effect<4;++effect){
+  Document doc(16,16);BrushOptions block;block.size=7;doc.beginStroke({8,8},0xffffffff,block);doc.commitStroke();
+  timeline::ColorOverlayStyle style;style.stroke.enabled=effect<2;style.stroke.position=effect;style.stroke.size=2;style.stroke.color=0xff000000;style.shadow.enabled=effect==2;style.shadow.offsetX=2;style.shadow.offsetY=1;style.shadow.blur=2;style.innerGlow.enabled=effect==3;style.innerGlow.size=3;
+  require(doc.beginLayerStyle()&&doc.commitLayerStyle(style),"Styled brush fixture");
+  const auto history=doc.historySize(),revision=doc.contentRevision();const auto before=doc.canvasPixels();
+  const auto replacements=doc.brushPreview({8,8},{8,8},0xff3366cc,{});const auto feedback=brushFeedbackComposite(doc,{8,8,1,1},replacements);
+  require(doc.historySize()==history&&doc.contentRevision()==revision&&doc.canvasPixels()==before,"Brush feedback mutated document");
+  doc.beginStroke({8,8},0xff3366cc);doc.commitStroke();const auto expected=compositeNormalRegion(doc.timeline(),doc.frame().id,{8,8,1,1});
+  require(feedback==expected,"Styled brush preview lost neighboring source pixels");
+ }
+ std::cout<<"styled_brush_feedback=pass\n";
+}
 int main(int argc,char* argv[]){try{
   auto system=os::System::make();system->setAppMode(os::AppMode::GUI);
+  if(argc>1&&std::string(argv[1])=="--styled-brush"){styledBrushFeedbackOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--styled-dirty"){disjointStyledDirtyOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--ui-repair"){strokeScreenDamageOracle();spatialDirtyOracle();disjointStyledDirtyOracle();absentGradientRenderOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--blend-performance"){blendPerformanceOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--style-performance"){stylePerformanceOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--rotated-interaction"){rotatedInteractionOracle();return 0;}

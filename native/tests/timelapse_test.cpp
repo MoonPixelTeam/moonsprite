@@ -72,7 +72,36 @@ void indexedCapture(){
   Document d(width,2);d.beginStroke({1,0},d.palette().entries.front().color);d.commitStroke();d.beginStroke({width-1,1},d.palette().entries.back().color);d.commitStroke();if(layered){d.addLayer();d.beginStroke({1,0},d.palette().entries.back().color);d.commitStroke();d.setLayerOpacity(.5);}d.addLinkedFrame(true);CHECK(d.convertColorMode(color_mode::Mode::Indexed));const auto raw=d.timeline().resolveSurface(d.cel().id).surface->pixels;const auto revision=d.revision(),history=d.historyPosition();PixelPreparation capture(d,Quality::Low);CHECK(capture.advance(d,std::chrono::steady_clock::now()+std::chrono::seconds(10)));auto frozen=capture.finish();auto pixels=materialize(*frozen);Prepared prepared;prepared.pixels=frozen;CHECK(decodeRecordingPng(encodePreparedPng(prepared)).pixels==pixels);CHECK(d.revision()==revision&&d.historyPosition()==history&&d.timeline().resolveSurface(d.cel().id).surface->pixels==raw);CHECK(d.convertColorMode(color_mode::Mode::Rgba));CHECK(!capture.matches(d));PixelPreparation reference(d,Quality::Low);CHECK(reference.advance(d,std::chrono::steady_clock::now()+std::chrono::seconds(10)));CHECK(pixels==materialize(*reference.finish()));d.undo();CHECK(d.colorMode()==color_mode::Mode::Indexed&&d.timeline().resolveSurface(d.cel().id).surface->pixels==raw);
  }
 }
-int main(){try{indexedCapture();linkedFrameRecording();localRecordingReadContract();
+void partialTileCapture(){
+ using namespace timelapse;
+ for(const int width:{192,641}){
+  Document d(width,96);
+  d.beginStroke({23,20},0xff337799);CHECK(d.commitStroke());
+  timeline::ColorOverlayStyle style;
+  style.shadow.enabled=true;style.shadow.offsetX=4;style.shadow.offsetY=0;
+  style.shadow.blur=1;style.shadow.color=0xff006633;
+  CHECK(d.beginLayerStyle());CHECK(d.commitLayerStyle(style));
+  auto finish=[&](PixelPreparation& capture){
+   while(!capture.advance(d,std::chrono::steady_clock::now()))CHECK(capture.matches(d));
+   return capture.finish();
+  };
+  PixelPreparation initial(d,Quality::Low);const auto before=finish(initial);
+  d.acknowledgeRecordingCapture();const auto revision=d.contentRevision();
+  d.beginStroke({63,20},0xffaabbcc);CHECK(d.commitStroke());
+  const auto damage=d.recordingDirtySince(revision);CHECK(damage&&!damage->empty());
+  PixelPreparation delta(d,Quality::Low,before,damage);const auto after=finish(delta);
+  PixelPreparation reference(d,Quality::Low);const auto complete=finish(reference);
+  CHECK(materialize(*after)==materialize(*complete));
+  CHECK(before->tiles[0]!=after->tiles[0]&&before->tiles[1]!=after->tiles[1]);
+  CHECK(before->tiles[2]==after->tiles[2]);
+  CHECK(before->tiles[1]->pixels!=after->tiles[1]->pixels);
+  d.acknowledgeRecordingCapture();const auto painted=d.contentRevision();
+  d.undo();
+  PixelPreparation undone(d,Quality::Low,after,d.recordingDirtySince(painted));
+  CHECK(materialize(*finish(undone))==materialize(*before));
+ }
+}
+int main(){try{indexedCapture();partialTileCapture();linkedFrameRecording();localRecordingReadContract();
  using namespace timelapse;Settings s;CHECK(!s.enabled&&!s.recordUndoSteps&&s.fps==12&&s.speed==8&&s.mode==Mode::Smart);CHECK(captureDimensions(1024,512,Quality::Low).width==640);
  s.enabled=true;SmartState smart;for(int i=0;i<181;++i){Frame f;f.id="frame-"+std::to_string(i);f.capturedAt=i;f.width=f.height=1;f.changeScore=i%3==0?.9:.1;append(s,smart,std::move(f),Mode::Smart);}CHECK(s.snapshots.size()==121);CHECK(s.snapshots[60].capturedAt==120&&s.snapshots.back().capturedAt==180);
  auto p=videoPlan(s,.1);CHECK(p.size()==1&&p[0].snapshotIndex==120);

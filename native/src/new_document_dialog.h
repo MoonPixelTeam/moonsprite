@@ -16,7 +16,7 @@
 #include "ui/resize_event.h"
 #include <fstream>
 #include <iomanip>
-#include <regex>
+#include <charconv>
 
 namespace moon {
 // NewDocumentDialog.tsx / new-document-presets.ts: native controls and storage.
@@ -64,9 +64,18 @@ class NewDocumentDialog final : public PixelDialog {
   void relayout(){if(!bounds().isEmpty()){setBounds(bounds());onLayout();}invalidate();}
   PixelButton* button(std::u32string text,std::function<void()> click){auto b=new PixelButton(font_,skin_,std::move(text),std::move(click));addChild(b);return b;}
   PixelEntry* entry(){auto e=new PixelEntry(font_,skin_);addChild(e);return e;}
-  int number(PixelEntry* e)const {try{const std::string text=e->text();if(!std::regex_match(text,std::regex("[0-9]+")))return 0;const int n=std::stoi(text);return n>=1&&n<=importedImageMaxSide?n:0;}catch(...){return 0;}}
+  int number(PixelEntry* entry)const {
+    const auto& text=entry->text();
+    unsigned value=0;
+    const auto end=text.data()+text.size();
+    const auto result=std::from_chars(text.data(),end,value);
+    return result.ec==std::errc{}&&result.ptr==end&&value>=1&&value<=importedImageMaxSide?int(value):0;
+  }
   void setSize(std::int64_t w,std::int64_t h){width_->setText(std::to_string(w));height_->setText(std::to_string(h));sync();}
-  void sync(){for(std::size_t i=0;i<sizes_.size();++i){sizes_[i]->active=number(width_)==dimensions_[i][0]&&number(height_)==dimensions_[i][1];sizes_[i]->invalidate();}remove_->setEnabled(readable_&&std::any_of(saved_.begin(),saved_.end(),[&](auto& p){return p.name==presetName_->text();}));}
+  void sync(){const int width=number(width_),height=number(height_);for(std::size_t i=0;i<sizes_.size();++i){
+    const bool active=width==dimensions_[i][0]&&height==dimensions_[i][1];
+    if(sizes_[i]->active!=active){sizes_[i]->active=active;sizes_[i]->invalidate();}
+  }remove_->setEnabled(readable_&&std::any_of(saved_.begin(),saved_.end(),[&](auto& p){return p.name==presetName_->text();}));}
   void updateOptions(){std::vector<std::u32string> options{t("app.export.choosePreset")};for(auto& p:saved_)options.push_back(unicodeText(p.name+" · "+std::to_string(p.width)+"×"+std::to_string(p.height)));presets_->setOptions(std::move(options));presets_->setSelectedIndex(0);sync();}
   bool persist(const std::vector<Preset>& next){try{std::ostringstream out;writeNewDocumentPresets(out,next);auto text=out.str();std::filesystem::create_directories(storage_.parent_path());writeExportBytesAtomic(storage_,std::vector<std::uint8_t>(text.begin(),text.end()));return true;}catch(...){error_=U"预设保存失败，请重试";invalidate();return false;}}
   void savePreset(){nameError_=false;auto name=utf8Text(std::u32string(javascriptTrim(unicodeText(presetName_->text()))));if(name.empty()){error_=U"请输入预设名称";relayout();return;}const auto w=newDocumentPresetDimension(width_->text()),h=newDocumentPresetDimension(height_->text());if(!w||!h){error_=U"画布尺寸或像素预算超限";relayout();return;}auto next=saved_;next.erase(std::remove_if(next.begin(),next.end(),[&](auto& p){return p.name==name;}),next.end());next.push_back({name,w,h,recording_->checked(),mode_});if(persist(next)){saved_=std::move(next);presetName_->setText(name);error_=U"预设已保存";updateOptions();relayout();}}
@@ -74,7 +83,7 @@ class NewDocumentDialog final : public PixelDialog {
   std::u32string fileNameError(const std::u32string& name)const{
     if(javascriptTrim(name).empty())return t("newDocument.error.required");std::size_t units=0;for(auto c:name)units+=c>0xffff?2:1;if(units>255)return t("newDocument.error.tooLong");
     for(auto c:name)if(c<32||std::u32string(U"<>:\"/\\|?*").find(c)!=std::u32string::npos)return message("newDocument.error.invalidCharacter",U"{character}",std::u32string(1,c));
-    if(name.back()==U'.'||name.back()==U' ')return t("newDocument.error.trailing");auto stem=utf8Text(name.substr(0,name.find(U'.')));std::transform(stem.begin(),stem.end(),stem.begin(),[](unsigned char c){return char(std::toupper(c));});if(std::regex_match(stem,std::regex("CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]")))return t("newDocument.error.reserved");return {};
+    if(name.back()==U'.'||name.back()==U' ')return t("newDocument.error.trailing");auto stem=utf8Text(name.substr(0,name.find(U'.')));std::transform(stem.begin(),stem.end(),stem.begin(),[](unsigned char c){return char(std::toupper(c));});if(stem=="CON"||stem=="PRN"||stem=="AUX"||stem=="NUL"||(stem.size()==4&&(stem.compare(0,3,"COM")==0||stem.compare(0,3,"LPT")==0)&&stem[3]>='1'&&stem[3]<='9'))return t("newDocument.error.reserved");return {};
   }
   void submit(){auto name=name_->text();if(name.empty())name=utf8Text(t("newDocument.untitled"));const auto u=unicodeText(name);if(auto invalid=fileNameError(u);!invalid.empty()){nameError_=true;error_=std::move(invalid);relayout();return;}nameError_=false;
     const int w=number(width_),h=number(height_);if(!editableImageDimensions(w,h)){error_=U"画布尺寸或像素预算超限";relayout();return;}
@@ -90,15 +99,18 @@ public:
   std::function<bool(std::u32string,int,int,bool,color_mode::Mode)> createWithMode;
   void setSizePresets(const std::vector<std::array<int,2>>& values){
     if(values.empty())throw std::invalid_argument("Size presets cannot be empty");
+    if(values==dimensions_)return;
     for(auto button:sizes_){removeChild(button);delete button;}sizes_.clear();dimensions_=values;sizeScroll_=0;
     for(const auto d:dimensions_){auto button=new Segment(font_,skin_,unicodeText(std::to_string(d[0])+"x"+std::to_string(d[1])),"",[this,d]{manualSizeChanged_=true;setSize(d[0],d[1]);});button->paletteViewport=[this]{return sizeViewport();};sizes_.push_back(button);addChild(button);}
     if(width_)sync();relayout();
   }
   void setRecordingDefault(bool value){recording_->setChecked(value);}
   bool recordingEnabled()const{return recording_->checked();}
-  NewDocumentDialog(const PixelFont& f,const Skin& s,const Skin& icons,std::filesystem::path storage,std::function<bool(std::u32string,int,int)> create)
+  NewDocumentDialog(const PixelFont& f,const Skin& s,const Skin& icons,std::filesystem::path storage,std::function<bool(std::u32string,int,int)> create,std::shared_ptr<PreferencesLanguage> language={})
     :PixelDialog(s,"",ClickBehavior::DoNothingOnClick,EnterBehavior::DoNothingOnEnter),font_(f),skin_(s),icons_(icons),storage_(std::move(storage)),createDocument_(std::move(create)) {
-    configurePreferencesLanguage(*this,script::executableDirectory()/"assets",0);setAutoRemap(false);setWantFocus(true);name_=entry();width_=entry();height_=entry();name_->setText(utf8Text(U"未命名作品"));
+    if(language)setProperty(language);
+    else configurePreferencesLanguage(*this,script::executableDirectory()/"assets",0);
+    setAutoRemap(false);setWantFocus(true);name_=entry();width_=entry();height_=entry();name_->setText(utf8Text(U"未命名作品"));
     close_=button(U"",[this]{closeWindow(nullptr);});close_->iconSkin=&icons_;close_->icon="close";close_->skinStyle="icon_button";
     cancel_=button(U"取消",[this]{closeWindow(nullptr);});create_=button(U"创建画布",[this]{submit();});
     presetControls_=PixelPresetControls::create([this]{return entry();},[this](std::u32string label,std::function<void()> action){return button(std::move(label),std::move(action));},
@@ -117,7 +129,7 @@ public:
     for(auto e:{width_,height_}){e->numeric=true;e->Change.connect([this]{manualSizeChanged_=true;sync();});}
     presetName_->Change.connect([this]{sync();});for(auto e:{name_,width_,height_})e->accept=[this]{submit();};setSize(64,64);
     try{if(std::filesystem::exists(storage_)){std::ifstream in(storage_,std::ios::binary);saved_=readNewDocumentPresets(in);}}catch(...){saved_.clear();readable_=false;error_=U"预设文件损坏，保存已禁用";}
-    save_->setEnabled(readable_);updateOptions();setLanguage(0);name_->Change.connect([this]{error_=fileNameError(unicodeText(name_->text()));nameError_=!error_.empty();relayout();});
+    save_->setEnabled(readable_);setLanguage(language?language->locale:0);name_->Change.connect([this]{error_=fileNameError(unicodeText(name_->text()));nameError_=!error_.empty();relayout();});
   }
   void setLanguage(int locale){configurePreferencesLanguage(*this,script::executableDirectory()/"assets",locale);auto language=preferencesLanguage(*this);const auto old=unicodeText(name_->text());if(auto found=language->text.find(U"newDocument.untitled");found!=language->text.end()&&std::find(found->second.begin(),found->second.end(),old)!=found->second.end())name_->setText(utf8Text(t("newDocument.untitled")));cancel_->caption=t("common.cancel");create_->caption=t("newDocument.create");save_->caption=t("app.export.savePreset");presetName_->setPlaceholder(utf8Text(t("app.export.presetName")));recording_->caption=t("newDocument.recordDrawing");const char* kinds[]{"rgba","indexed","grayscale"};for(int i=0;i<3;++i){modes_[i]->caption=t((std::string("colorMode.")+kinds[i]).c_str());tips_.addTooltipFor(modes_[i],utf8Text(t((std::string("colorMode.")+kinds[i]+"Description").c_str())));}tips_.addTooltipFor(recording_,utf8Text(t("newDocument.recordDrawingHint")));tips_.addTooltipFor(remove_,utf8Text(t("app.export.deletePreset")));tips_.addTooltipFor(close_,utf8Text(t("common.close")));if(nameError_)error_=fileNameError(unicodeText(name_->text()));updateOptions();relayout();}
   std::u32string displayedError()const{if(error_==U"预设保存失败，请重试")return t("app.export.presetSaveFailed");if(error_==U"请输入预设名称")return t("app.export.presetNameRequired");if(error_==U"预设已保存")return message("app.export.presetSaved",U"{name}",unicodeText(presetName_->text()));if(error_==U"画布尺寸或像素预算超限")return t("native.newDocument.sizeError");if(error_==U"创建画布失败")return t("native.newDocument.failed");if(error_==U"预设文件损坏，保存已禁用")return t("native.newDocument.corruptPresets");return error_;}

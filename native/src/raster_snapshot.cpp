@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <tuple>
-#include <map>
+#include <unordered_map>
 namespace moon {
 RasterSnapshot::RasterSnapshot(const timeline::State& source){
   state_.canvasWidth=source.canvasWidth;state_.canvasHeight=source.canvasHeight;state_.layers=source.layers;state_.frames=source.frames;state_.loopSections=source.loopSections;state_.groups=source.groups;
@@ -10,7 +10,8 @@ RasterSnapshot::RasterSnapshot(const timeline::State& source){
   for(const auto& original:source.tilesets){tiles::Tileset header;header.id=original.id;header.name=original.name;header.tileWidth=original.tileWidth;header.tileHeight=original.tileHeight;header.columns=original.columns;header.rows=original.rows;header.tileIds=original.tileIds;header.tileSlots=original.tileSlots;state_.tilesets.push_back(std::move(header));}
   state_.cels.reserve(source.cels.size());
   sourcePixelCounts_.reserve(source.cels.size());
-  std::map<const void*,std::size_t> owners;
+  sourcePixelOwners_.reserve(source.cels.size());
+  std::unordered_map<const void*,std::size_t> owners;
   for(const auto& c:source.cels){
     const auto index=state_.cels.size();sourcePixelOwners_.push_back(c.surface?owners.emplace(c.surface->pixels.identity(),index).first->second:index);
     sourcePixelCounts_.push_back(c.surface?c.surface->pixels.size():0);
@@ -21,9 +22,9 @@ RasterSnapshot::RasterSnapshot(const timeline::State& source){
   }
 }
 bool RasterSnapshot::matches(const timeline::State& source)const{if(state_.canvasWidth!=source.canvasWidth||state_.canvasHeight!=source.canvasHeight)return false;
+  if(source.layers.size()!=state_.layers.size()||source.frames.size()!=state_.frames.size()||source.cels.size()!=state_.cels.size()||source.loopSections.size()!=state_.loopSections.size()||source.groups.size()!=state_.groups.size())return false;
   if(source.tilesets.size()!=state_.tilesets.size())return false;for(std::size_t i=0;i<state_.tilesets.size();++i){const auto& a=state_.tilesets[i];const auto& b=source.tilesets[i];if(std::tie(a.id,a.name,a.tileWidth,a.tileHeight,a.columns,a.rows,a.tileIds,a.tileSlots)!=std::tie(b.id,b.name,b.tileWidth,b.tileHeight,b.columns,b.rows,b.tileIds,b.tileSlots)||b.pixels.size()!=std::size_t(b.columns)*b.rows*b.tileWidth*b.tileHeight)return false;}
   if(source.masks.size()!=state_.masks.size())return false;for(std::size_t i=0;i<source.masks.size();++i){const auto& a=source.masks[i];const auto& b=state_.masks[i];const auto& x=a.mask;const auto& y=b.mask;if(std::tie(a.ownerId,a.frameId,a.group,x.id,x.linkedMaskId,x.visible,x.locked,x.autoLinkAnimationCels,x.moveWithOwner,x.surface.width,x.surface.height,x.surface.offsetX,x.surface.offsetY,x.surface.storageOriginX,x.surface.storageOriginY,x.surface.format)!=std::tie(b.ownerId,b.frameId,b.group,y.id,y.linkedMaskId,y.visible,y.locked,y.autoLinkAnimationCels,y.moveWithOwner,y.surface.width,y.surface.height,y.surface.offsetX,y.surface.offsetY,y.surface.storageOriginX,y.surface.storageOriginY,y.surface.format))return false;}
-  if(source.layers.size()!=state_.layers.size() || source.frames.size()!=state_.frames.size() || source.cels.size()!=state_.cels.size() || source.loopSections.size()!=state_.loopSections.size() || source.groups.size()!=state_.groups.size())return false;
   for(std::size_t i=0;i<state_.layers.size();++i){const auto& a=state_.layers[i];const auto& b=source.layers[i];
     if(timeline::styleSignature(a.layerStyles)!=timeline::styleSignature(b.layerStyles))return false;
     if(a.freeTiles!=b.freeTiles)return false;

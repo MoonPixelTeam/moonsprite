@@ -4,6 +4,8 @@
 #include "layer_blend.h"
 #include <array>
 #include <cstdlib>
+#include <string_view>
+#include <unordered_map>
 namespace moon {
 // Port of legacy layer-styles.ts strokeKernels/outsideStrokeSample/
 // innerStrokeCoverage and outline-settings.ts resolveOutlineStrokeColor.
@@ -34,4 +36,96 @@ public:
 };
 inline int layerStyleHalo(const std::optional<timeline::ColorOverlayStyle>& style){if(!style||!style->enabled)return 0;return std::max({style->stroke.enabled?style->stroke.size:0,style->shadow.enabled?std::max(std::abs(style->shadow.offsetX),std::abs(style->shadow.offsetY))+style->shadow.blur:0,style->innerGlow.enabled?style->innerGlow.size:0});}
 inline bool layerStyleNeedsSampling(const std::optional<timeline::ColorOverlayStyle>& style){return layerStyleHalo(style)>0||(style&&style->enabled&&style->gradientMapEnabled);}
+// Compute the output margins once, then apply them to each source patch.
+struct LayerStyleDamage {
+  std::int64_t left=0, top=0, right=0, bottom=0;
+  bool fullCanvas=false;
+
+  bool expands() const { return left || top || right || bottom; }
+
+  template<class Region> Region bounds(Region region,int width,int height) const {
+    if(fullCanvas)return {0,0,width,height};
+    if(region.empty())return region;
+    const auto l=std::clamp<std::int64_t>(region.x-left,0,width);
+    const auto t=std::clamp<std::int64_t>(region.y-top,0,height);
+    const auto r=std::clamp<std::int64_t>(std::int64_t(region.x)+region.w+right,0,width);
+    const auto b=std::clamp<std::int64_t>(std::int64_t(region.y)+region.h+bottom,0,height);
+    return {int(l),int(t),int(r-l),int(b-t)};
+  }
+
+  void include(const LayerStyleDamage& other) {
+    left=std::max(left,other.left);
+    top=std::max(top,other.top);
+    right=std::max(right,other.right);
+    bottom=std::max(bottom,other.bottom);
+  }
+
+  void expand(const std::optional<timeline::ColorOverlayStyle>& value) {
+    if(!value||!value->enabled)return;
+    const auto& style=*value;
+    LayerStyleDamage margin;
+    const auto radius=std::max(style.stroke.enabled?style.stroke.size:0,
+                               style.innerGlow.enabled?style.innerGlow.size:0);
+    margin.include({radius,radius,radius,radius});
+    if(style.shadow.enabled){
+      const auto x=std::int64_t(style.shadow.offsetX), y=std::int64_t(style.shadow.offsetY);
+      const auto blur=style.shadow.blur;
+      margin.include({blur-x,blur-y,blur+x,blur+y});
+    }
+    left+=margin.left;
+    top+=margin.top;
+    right+=margin.right;
+    bottom+=margin.bottom;
+  }
+};
+
+inline LayerStyleDamage layerStyleDamage(const timeline::State& state) {
+  LayerStyleDamage result;
+  auto spatial=[](const auto& owner){
+    const auto& style=owner.layerStyles;
+    return style&&style->enabled&&(style->stroke.enabled||style->shadow.enabled||style->innerGlow.enabled);
+  };
+  auto groupGradient=[](const auto& group){
+    const auto& style=group.layerStyles;
+    return style&&style->enabled&&style->gradientEnabled;
+  };
+  if(std::any_of(state.groups.begin(),state.groups.end(),groupGradient)){
+    result.fullCanvas=true;
+    return result;
+  }
+  if(std::none_of(state.groups.begin(),state.groups.end(),spatial)){
+    for(const auto& layer:state.layers){
+      LayerStyleDamage margin;
+      margin.expand(layer.layerStyles);
+      result.include(margin);
+    }
+    return result;
+  }
+
+  // Legacy invalidation passes each child's affected output through its parents.
+  std::unordered_map<std::string_view,const timeline::Group*> groups;
+  for(const auto& group:state.groups)groups.emplace(group.id,&group);
+  auto accumulate=[&](const auto& owner,const std::optional<std::string>& parentId){
+    LayerStyleDamage margin;
+    margin.expand(owner.layerStyles);
+    auto parent=&parentId;
+    auto remaining=groups.size();
+    while(*parent&&remaining--){
+      const auto found=groups.find(**parent);
+      if(found==groups.end())break;
+      margin.expand(found->second->layerStyles);
+      parent=&found->second->parentGroupId;
+    }
+    result.include(margin);
+  };
+  for(const auto& layer:state.layers)accumulate(layer,layer.groupId);
+  // Group masks can be the source of damage too.
+  for(const auto& group:state.groups)accumulate(group,group.parentGroupId);
+  return result;
+}
+
+template<class Region> Region layerStyleDamageBounds(const timeline::State& state,Region region,int width,int height){
+  return layerStyleDamage(state).bounds(region,width,height);
+}
+
 }

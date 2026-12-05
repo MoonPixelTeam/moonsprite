@@ -6,7 +6,7 @@ struct PickerBox {int x=0,y=0,w=0,h=0;};
 struct PickerLayout {PickerBox field,hue,alpha;};
 inline PickerLayout pickerLayout(int width,int height,int markerWidth=4,int markerHeight=4) {
   if(width<markerWidth || height<3*markerHeight) return {};
-  const int strip=std::min(std::max(12,markerHeight),(height-markerHeight)/2);
+  const int strip=std::min(std::max(10,markerHeight),(height-markerHeight)/2);
   const int fieldHeight=height-2*strip;
   return {{0,0,width,fieldHeight},{0,fieldHeight,width,strip},{0,fieldHeight+strip,width,strip}};
 }

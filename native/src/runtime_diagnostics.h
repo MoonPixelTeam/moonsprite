@@ -29,5 +29,6 @@ public:
  void exportSnapshot(const std::filesystem::path&,bool includeFallback=false)const;
 };
 std::shared_ptr<Recorder> global();void installGlobal(const std::shared_ptr<Recorder>&);void recordGlobal(const std::string&,const std::string&,Detail={})noexcept;
+void installFatalRecorder(const std::filesystem::path& directory);
 std::string jsonString(const std::string&);bool ownLogName(const std::string&);
 }

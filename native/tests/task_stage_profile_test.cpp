@@ -10,6 +10,7 @@ using Profile=moon::workspace::TaskStageProfile;
 using Stage=Profile::Stage;
 using namespace std::chrono_literals;
 static void check(bool value,const char* why){if(!value)throw std::runtime_error(why);}
+static Profile::Clock::time_point pollNow;
 static void verifyPollSchedule(){
  using Schedule=moon::workspace::TaskPollSchedule;
  std::vector<int> order;int pendingQueries=0;bool fail=false;bool saved=false;bool recovered=false;
@@ -27,7 +28,23 @@ static void verifyPollSchedule(){
  check(rejected&&order==std::vector<int>({0,1,2,3,4,5,6})&&profile.sample(Stage::Save).failures==1,"Schedule changed original exception/abort ordering");
  fail=false;order.clear();schedule.poll(profile);check(order==expected,"A failed cycle poisoned later polling");
 }
-int main(){try{verifyPollSchedule();
+static void verifyMaintenanceAdmission(){
+ using Schedule=moon::workspace::TaskPollSchedule;
+ std::vector<int> order;
+ auto task=[&](int id){return Schedule::Task{[&,id]{order.push_back(id);if(id==0)pollNow+=8ms;},{}};};
+ Schedule schedule({task(0),task(1),task(2)},{task(3),task(4),task(5)},
+  {task(6),task(7)},{task(8),task(9)},{task(10),task(11)},
+  {task(12),task(13),task(14),task(15),task(16),task(17)});
+ Profile profile;
+ for(int reserved:{0,1,2,10,11,0}){
+  order.clear();schedule.poll(profile,[]{return pollNow;});
+  std::vector<int> expected;
+  for(int id=0;id<18;++id)
+   if(id==0||id==reserved||(id>=3&&id<=9)||id>=12)expected.push_back(id);
+  check(order==expected,"Maintenance exceeded its admission window or starved a stage");
+ }
+}
+int main(){try{verifyPollSchedule();verifyMaintenanceAdmission();
  Profile::Clock::time_point now{};int clocks=0,queries=0;std::vector<int> order;
  Profile profile(false,[&]{++clocks;return now;});
  {auto cycle=profile.cycle(16ms);profile.run(Stage::Gallery,[&]{order.push_back(1);},[&]{++queries;return std::size_t(99);});}

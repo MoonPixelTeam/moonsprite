@@ -75,10 +75,14 @@ std::size_t jsonUnits(const IJsonValue& value){
  default:invalid();
  }
 }
+JsonObject copyObject(const JsonObject& source){
+ JsonObject copy;
+ for(const auto& entry:source)copy.Insert(entry.Key(),entry.Value());
+ return copy;
 }
-SurfaceSnapshot validateResult(const Target& target,const std::string& json){
+SurfaceSnapshot validateParsedResult(const Target& target,const JsonObject& result){
  if(!target.expected.pixels||target.expected.width<1||target.expected.height<1||std::uint64_t(target.expected.width)*target.expected.height!=target.expected.pixels->size()||target.expected.pixels->size()>InvocationCapture::maxImagePixels)invalid();
- const auto result=JsonObject::Parse(winrt::to_hstring(json));auto expected=target.expected;std::shared_ptr<std::vector<Pixel>> working;
+ auto expected=target.expected;std::shared_ptr<std::vector<Pixel>> working;
  for(const auto& item:result.GetNamedArray(L"batches")){const auto batch=item.GetObject();std::size_t bytes=0;
   if(batch.HasKey(L"operations"))for(const auto& entry:batch.GetNamedArray(L"operations")){const auto op=entry.GetObject();const auto path=op.GetNamedString(L"path");if(!paths.count(std::wstring(path)))invalid();bytes+=jsonUnits(op.GetNamedValue(L"arguments"));if(bytes>16*1024*1024)invalid();}
   const auto changes=batch.GetNamedArray(L"changes");
@@ -94,6 +98,10 @@ SurfaceSnapshot validateResult(const Target& target,const std::string& json){
  for(const auto& item:result.GetNamedArray(L"createdDocuments")){const auto doc=item.GetObject();const auto w=integer(doc.GetNamedNumber(L"width")),h=integer(doc.GetNamedNumber(L"height"));const auto mode=doc.GetNamedString(L"colorMode");const auto list=doc.GetNamedArray(L"layers");if(blank(doc.GetNamedString(L"name"))||w<1||h<1||w*h>InvocationCapture::maxImagePixels||(mode!=L"rgba"&&mode!=L"indexed"&&mode!=L"grayscale")||!list.Size())invalid();layers(list,mode==L"indexed"?L"indexed":L"rgba");}
  return expected;
 }
+}
+SurfaceSnapshot validateResult(const Target& target,const std::string& json){
+ return validateParsedResult(target,JsonObject::Parse(winrt::to_hstring(json)));
+}
 namespace {
 std::u32string unicode(const winrt::hstring& s){std::u32string out;for(std::size_t i=0;i<s.size();++i){char32_t c=s[i];if(c>=0xd800&&c<=0xdbff&&i+1<s.size()&&s[i+1]>=0xdc00&&s[i+1]<=0xdfff)c=0x10000+((c-0xd800)<<10)+(s[++i]-0xdc00);out.push_back(c);}return out;}
 CreatedLayer createdLayer(const JsonObject& wire,const winrt::hstring& format=L"rgba"){
@@ -103,7 +111,7 @@ CreatedLayer createdLayer(const JsonObject& wire,const winrt::hstring& format=L"
 // lua-script-operations specFor: direct tables or positional (id, patch).
 JsonObject operationSpec(const JsonObject& operation){
  const auto args=operation.GetNamedValue(L"arguments");if(args.ValueType()==JsonValueType::Object)return args.GetObject();JsonArray values;if(args.ValueType()==JsonValueType::Array)values=args.GetArray();else values.Append(args);
- JsonObject out;if(values.Size()>1&&values.GetAt(1).ValueType()==JsonValueType::Object){out=JsonObject::Parse(values.GetAt(1).GetObject().Stringify());if(operation.GetNamedString(L"path")==L"styles.apply"){JsonObject wrapped;wrapped.Insert(L"id",values.GetAt(0));wrapped.Insert(L"styles",out);return wrapped;}if(operation.GetNamedString(L"path")==L"palette.update"&&out.HasKey(L"r")){JsonObject wrapped;wrapped.Insert(L"id",values.GetAt(0));wrapped.Insert(L"color",out);return wrapped;}if(!out.HasKey(L"id")||out.GetNamedValue(L"id").ValueType()==JsonValueType::Null)out.Insert(L"id",values.GetAt(0));}else out.Insert(L"value",values.Size()?values.GetAt(0):JsonValue::CreateNullValue());return out;
+ JsonObject out;if(values.Size()>1&&values.GetAt(1).ValueType()==JsonValueType::Object){out=copyObject(values.GetAt(1).GetObject());if(operation.GetNamedString(L"path")==L"styles.apply"){JsonObject wrapped;wrapped.Insert(L"id",values.GetAt(0));wrapped.Insert(L"styles",out);return wrapped;}if(operation.GetNamedString(L"path")==L"palette.update"&&out.HasKey(L"r")){JsonObject wrapped;wrapped.Insert(L"id",values.GetAt(0));wrapped.Insert(L"color",out);return wrapped;}if(!out.HasKey(L"id")||out.GetNamedValue(L"id").ValueType()==JsonValueType::Null)out.Insert(L"id",values.GetAt(0));}else out.Insert(L"value",values.Size()?values.GetAt(0):JsonValue::CreateNullValue());return out;
 }
 double operationInteger(const JsonObject& o,const wchar_t* key,double fallback=0){if(!o.HasKey(key)||o.GetNamedValue(key).ValueType()!=JsonValueType::Number)return fallback;const auto n=o.GetNamedNumber(key);return std::isfinite(n)?std::trunc(n):fallback;}
 int sliceCoordinate(double n){return int(std::clamp(n,double(std::numeric_limits<int>::min()),double(std::numeric_limits<int>::max())));}
@@ -438,10 +446,10 @@ void refreshScriptTarget(const Document& d,Target& target){
  }else{const auto g=d.displayedLayerGeometry(target.layerId);if(target.expected.format!=absentSurfaceFormat(d)||target.expectedStorage||!target.expected.pixels||g!=std::array<int,4>{target.expected.width,target.expected.height,target.expected.x,target.expected.y})target.expected={g[0],g[1],g[2],g[3],std::make_shared<const std::vector<Pixel>>(std::size_t(g[0])*g[1]),absentSurfaceFormat(d)};target.expectedStorage=nullptr;target.expectedStorageRevision=0;}target.revision=d.revision();target.capturePreview(d);
 }
 }
-static RasterSummary applyRasterResultImpl(Document& d,Target& target,const std::string& json,bool selectCreatedPaletteColor,const PlaybackHost& playback,const PanelHost& panels,const StyleClipboardHost& styles,const NotificationHost& notify,const BrushHost& brushes,const SaveHost& save,const ExportHost& exportFile,bool operationsOnly,const std::optional<SurfaceSnapshot>& historyBefore={}){
+static RasterSummary applyRasterResultImpl(Document& d,Target& target,const JsonObject& result,bool selectCreatedPaletteColor,const PlaybackHost& playback,const PanelHost& panels,const StyleClipboardHost& styles,const NotificationHost& notify,const BrushHost& brushes,const SaveHost& save,const ExportHost& exportFile,bool operationsOnly,const std::optional<SurfaceSnapshot>& historyBefore={},bool wireValidated=false){
  auto validationTarget=target;if(historyBefore)validationTarget.expected=*historyBefore;
- (void)validateResult(validationTarget,json);if(d.active(false)||!target.matches(d,true,!operationsOnly))throw std::logic_error("Lua script target changed");
- const auto result=JsonObject::Parse(winrt::to_hstring(json));
+ if(!wireValidated)(void)validateParsedResult(validationTarget,result);
+ if(d.active(false)||!target.matches(d,true,!operationsOnly))throw std::logic_error("Lua script target changed");
  if(operationsOnly)for(const auto& value:result.GetNamedArray(L"batches")){const auto b=value.GetObject();if(b.GetNamedArray(L"changes").Size()||(b.HasKey(L"surfaceChange")&&b.GetNamedValue(L"surfaceChange").ValueType()!=JsonValueType::Null))throw std::invalid_argument("Operation-only Lua adapter cannot write raster pixels");}
  // This stage is deliberately closed to operations requiring workspace state.
  // The full executor will route these explicitly; no data may be dropped.
@@ -464,12 +472,12 @@ static RasterSummary applyRasterResultImpl(Document& d,Target& target,const std:
     auto applyPart=[&](JsonObject part,bool original=false){JsonObject message;for(const auto& entry:result)if(entry.Key()!=L"batches"&&entry.Key()!=L"createdLayers"&&entry.Key()!=L"createdDocuments")message.Insert(entry.Key(),entry.Value());JsonArray batches;batches.Append(part);message.Insert(L"batches",batches);message.Insert(L"createdLayers",JsonArray{});message.Insert(L"createdDocuments",JsonArray{});message.Remove(L"activeLayerId");message.Remove(L"activeFrameNumber");
      withScriptFloating(d,[&]{auto operationTarget=target;if(!original){operationTarget.layerId=d.layer().id;operationTarget.frameId=d.frame().id;}refreshScriptTarget(d,operationTarget);std::optional<SurfaceSnapshot> wireBefore;
       if(original&&part.HasKey(L"surfaceChange")&&part.GetNamedValue(L"surfaceChange").ValueType()!=JsonValueType::Null)wireBefore=surface(part.GetNamedObject(L"surfaceChange").GetNamedObject(L"before"),wireFormat(target.expected.format));
-      auto changed=applyRasterResultImpl(d,operationTarget,winrt::to_string(message.Stringify()),selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile,operationsOnly||!original,wireBefore);summary.changedPixelCount+=changed.changedPixelCount;});refreshScriptTarget(d,target);
+      auto changed=applyRasterResultImpl(d,operationTarget,message,selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile,operationsOnly||!original,wireBefore);summary.changedPixelCount+=changed.changedPixelCount;});refreshScriptTarget(d,target);
     };
     JsonObject raster;for(const auto& entry:wire)if(entry.Key()!=L"operations")raster.Insert(entry.Key(),entry.Value());raster.Insert(L"operations",JsonArray{});
     // Wire before values were validated against the Lua image snapshot above;
     // execution records current stable pixels, as legacy recordPixel does.
-    auto changes=JsonArray{};for(const auto& item:wire.GetNamedArray(L"changes")){auto change=JsonObject::Parse(item.GetObject().Stringify());const auto index=std::size_t(change.GetNamedNumber(L"index"));if(index>=target.expected.pixels->size())throw std::invalid_argument("Lua pixel index exceeds transformed surface");change.Insert(L"before",JsonValue::CreateNumberValue((*target.expected.pixels)[index]));changes.Append(change);}raster.Insert(L"changes",changes);applyPart(raster,true);
+    auto changes=JsonArray{};for(const auto& item:wire.GetNamedArray(L"changes")){auto change=copyObject(item.GetObject());const auto index=std::size_t(change.GetNamedNumber(L"index"));if(index>=target.expected.pixels->size())throw std::invalid_argument("Lua pixel index exceeds transformed surface");change.Insert(L"before",JsonValue::CreateNumberValue((*target.expected.pixels)[index]));changes.Append(change);}raster.Insert(L"changes",changes);applyPart(raster,true);
     if(wire.HasKey(L"operations"))for(const auto& item:wire.GetNamedArray(L"operations")){auto op=item.GetObject();const auto path=op.GetNamedString(L"path");
      if(path==L"io.export"){d.commitFloatingPaste();const auto identity=d.identity();exportFile(d,winrt::to_string(operationSpec(op).Stringify()));if(d.identity()!=identity)throw std::logic_error("Lua export target changed");refreshScriptTarget(d,target);continue;}
      if(path==L"document.save"||path==L"io.save"){auto spec=operationSpec(op);SaveRequest request;request.saveAs=spec.HasKey(L"saveAs")&&spec.GetNamedValue(L"saveAs").ValueType()==JsonValueType::Boolean&&spec.GetNamedBoolean(L"saveAs");auto options=spec.GetNamedValue(L"options",JsonValue::CreateNullValue());if(options.ValueType()==JsonValueType::Object)request.optionsJson=winrt::to_string(options.Stringify());d.commitFloatingPaste();const auto identity=d.identity();save(d,request);if(d.identity()!=identity)throw std::logic_error("Lua save target changed");target.documentId=d.projectId();refreshScriptTarget(d,target);continue;}
@@ -487,7 +495,7 @@ static RasterSummary applyRasterResultImpl(Document& d,Target& target,const std:
   if(result.GetNamedArray(L"createdLayers").Size()){
    if(!d.timeline().hasLayer(target.layerId))throw std::logic_error("Lua script target changed");
    if(d.layer().id!=target.layerId)d.selectLayer(target.layerId);if(d.frame().id!=target.frameId)d.selectFrame(target.frameId);d.commitFloatingPaste();
-   auto tail=JsonObject::Parse(result.Stringify());tail.Remove(L"activeLayerId");tail.Remove(L"activeFrameNumber");tail.Insert(L"batches",JsonArray{});refreshScriptTarget(d,target);auto changed=applyRasterResult(d,target,winrt::to_string(tail.Stringify()),selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile);summary.transactionCount+=changed.transactionCount;summary.changedPixelCount+=changed.changedPixelCount;
+   auto tail=copyObject(result);tail.Remove(L"activeLayerId");tail.Remove(L"activeFrameNumber");tail.Insert(L"batches",JsonArray{});refreshScriptTarget(d,target);auto changed=applyRasterResultImpl(d,target,tail,selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile,false);summary.transactionCount+=changed.transactionCount;summary.changedPixelCount+=changed.changedPixelCount;
   }refreshScriptTarget(d,target);
   if(result.HasKey(L"activeLayerId")&&result.GetNamedValue(L"activeLayerId").ValueType()==JsonValueType::String){auto id=winrt::to_string(result.GetNamedString(L"activeLayerId"));if(d.timeline().hasLayer(id)&&id!=d.layer().id)d.selectLayer(id);}
   if(result.HasKey(L"activeFrameNumber")&&result.GetNamedValue(L"activeFrameNumber").ValueType()==JsonValueType::Number){auto n=result.GetNamedNumber(L"activeFrameNumber");const auto& frames=d.timeline().state().frames;if(n>=1&&n<=frames.size()&&std::floor(n)==n&&frames[std::size_t(n)-1].id!=d.frame().id)d.selectFrame(frames[std::size_t(n)-1].id);}refreshScriptTarget(d,target);return summary;
@@ -541,7 +549,7 @@ static RasterSummary applyRasterResultImpl(Document& d,Target& target,const std:
  target.capturePreview(d);
  return summary;
 }
-RasterSummary applyRasterResult(Document& d,Target& target,const std::string& json,bool selectCreatedPaletteColor,const PlaybackHost& playback,const PanelHost& panels,const StyleClipboardHost& styles,const NotificationHost& notify,const BrushHost& brushes,const SaveHost& save,const ExportHost& exportFile){return applyRasterResultImpl(d,target,json,selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile,false);}
+RasterSummary applyRasterResult(Document& d,Target& target,const std::string& json,bool selectCreatedPaletteColor,const PlaybackHost& playback,const PanelHost& panels,const StyleClipboardHost& styles,const NotificationHost& notify,const BrushHost& brushes,const SaveHost& save,const ExportHost& exportFile){return applyRasterResultImpl(d,target,JsonObject::Parse(winrt::to_hstring(json)),selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile,false);}
 namespace {
 __declspec(noinline) WorkspaceSummary applyWorkspaceOperations(Document& initial,Target& target,const JsonObject& result,bool select,const PlaybackHost& playback,const PanelHost& panels,const StyleClipboardHost& styles,const NotificationHost& notify,const BrushHost& brushes,const SaveHost& save,const ExportHost& exportFile,const WorkspaceHost& workspace){
  if(!workspace)throw std::logic_error("Lua workspace host is not connected");
@@ -550,14 +558,14 @@ __declspec(noinline) WorkspaceSummary applyWorkspaceOperations(Document& initial
  const auto identity=initial.identity();WorkspaceSummary summary;std::map<std::uint64_t,std::size_t> positions;
  auto remember=[&](Document& d){positions.emplace(d.identity(),d.historyPosition());};remember(initial);
  auto part=[&](Document& d,Target& t,JsonObject batch,bool original){JsonObject message;for(const auto& e:result)if(e.Key()!=L"batches"&&e.Key()!=L"createdLayers"&&e.Key()!=L"createdDocuments"&&e.Key()!=L"activeLayerId"&&e.Key()!=L"activeFrameNumber")message.Insert(e.Key(),e.Value());JsonArray batches;batches.Append(batch);message.Insert(L"batches",batches);message.Insert(L"createdLayers",JsonArray{});message.Insert(L"createdDocuments",JsonArray{});
-  remember(d);std::optional<SurfaceSnapshot> wireBefore;if(original&&batch.HasKey(L"surfaceChange")&&batch.GetNamedValue(L"surfaceChange").ValueType()!=JsonValueType::Null)wireBefore=surface(batch.GetNamedObject(L"surfaceChange").GetNamedObject(L"before"),wireFormat(t.expected.format));auto applied=applyRasterResultImpl(d,t,winrt::to_string(message.Stringify()),select,playback,panels,styles,notify,brushes,save,exportFile,!original,wireBefore);summary.changedPixelCount+=applied.changedPixelCount;
+  remember(d);std::optional<SurfaceSnapshot> wireBefore;if(original&&batch.HasKey(L"surfaceChange")&&batch.GetNamedValue(L"surfaceChange").ValueType()!=JsonValueType::Null)wireBefore=surface(batch.GetNamedObject(L"surfaceChange").GetNamedObject(L"before"),wireFormat(t.expected.format));auto applied=applyRasterResultImpl(d,t,message,select,playback,panels,styles,notify,brushes,save,exportFile,!original,wireBefore);summary.changedPixelCount+=applied.changedPixelCount;
  };
  for(const auto& item:result.GetNamedArray(L"batches")){
   auto* source=workspace.focus(identity);if(!source||!source->timeline().hasLayer(target.layerId)||!source->timeline().hasFrame(target.frameId))throw std::logic_error("Lua script target changed");
   if(source->layer().id!=target.layerId)source->selectLayer(target.layerId);if(source->frame().id!=target.frameId)source->selectFrame(target.frameId);refreshScriptTarget(*source,target);
   auto rollback=brushBatchRollback(*source,workspace.find);const auto before=target;const auto wire=item.GetObject();const auto rawLabel=wire.GetNamedString(L"label",L"");const auto fileLabel=result.GetNamedString(L"fileName",L"");const auto label=rawLabel.empty()?(fileLabel.empty()?U"脚本":unicode(fileLabel)):unicode(rawLabel);
   try{orderedWorkspaceBatch(identity,workspace.find,label,[&]{
-   JsonObject raster;for(const auto& e:wire)if(e.Key()!=L"operations")raster.Insert(e.Key(),e.Value());raster.Insert(L"operations",JsonArray{});JsonArray rebased;for(const auto& e:wire.GetNamedArray(L"changes")){auto c=JsonObject::Parse(e.GetObject().Stringify());const auto index=std::size_t(c.GetNamedNumber(L"index"));if(index>=target.expected.pixels->size())throw std::invalid_argument("Lua pixel index exceeds transformed surface");c.Insert(L"before",JsonValue::CreateNumberValue((*target.expected.pixels)[index]));rebased.Append(c);}raster.Insert(L"changes",rebased);part(*source,target,raster,true);
+   JsonObject raster;for(const auto& e:wire)if(e.Key()!=L"operations")raster.Insert(e.Key(),e.Value());raster.Insert(L"operations",JsonArray{});JsonArray rebased;for(const auto& e:wire.GetNamedArray(L"changes")){auto c=copyObject(e.GetObject());const auto index=std::size_t(c.GetNamedNumber(L"index"));if(index>=target.expected.pixels->size())throw std::invalid_argument("Lua pixel index exceeds transformed surface");c.Insert(L"before",JsonValue::CreateNumberValue((*target.expected.pixels)[index]));rebased.Append(c);}raster.Insert(L"changes",rebased);part(*source,target,raster,true);
    if(wire.HasKey(L"operations"))for(const auto& entry:wire.GetNamedArray(L"operations")){
     const auto op=entry.GetObject();const auto path=op.GetNamedString(L"path");
     if(path==L"document.create"||path==L"document.open"||path==L"io.open"){workspace.execute(winrt::to_string(path),winrt::to_string(operationSpec(op).Stringify()));summary.documentBoundary=true;continue;}
@@ -570,10 +578,9 @@ __declspec(noinline) WorkspaceSummary applyWorkspaceOperations(Document& initial
  for(const auto& [id,before]:positions)if(auto* live=workspace.find(id))summary.transactionCount+=live->historyPosition()>before?live->historyPosition()-before:0;
  return summary;
 }
-}
-WorkspaceSummary applyWorkspaceResult(Document& d,Target& target,const std::string& json,const std::function<void(Document&&)>& addSession,bool selectCreatedPaletteColor,const PlaybackHost& playback,const PanelHost& panels,const StyleClipboardHost& styles,const NotificationHost& notify,const BrushHost& brushes,const SaveHost& save,const ExportHost& exportFile,const WorkspaceHost& workspace){
- (void)validateResult(target,json);if(d.active(false)||!target.matches(d))throw std::logic_error("Lua script target changed");
- auto result=JsonObject::Parse(winrt::to_hstring(json));const auto documents=result.GetNamedArray(L"createdDocuments");
+WorkspaceSummary applyParsedWorkspaceResult(Document& d,Target& target,const JsonObject& source,const std::function<void(Document&&)>& addSession,bool selectCreatedPaletteColor,const PlaybackHost& playback,const PanelHost& panels,const StyleClipboardHost& styles,const NotificationHost& notify,const BrushHost& brushes,const SaveHost& save,const ExportHost& exportFile,const WorkspaceHost& workspace){
+ (void)validateParsedResult(target,source);if(d.active(false)||!target.matches(d))throw std::logic_error("Lua script target changed");
+ auto result=copyObject(source);const auto documents=result.GetNamedArray(L"createdDocuments");
  if(documents.Size()&&!addSession)throw std::logic_error("Lua created document session adopter is not connected");
  // Build candidates before changing the source document; unsupported modes and
  // invalid native structures cannot leave earlier raster batches half-applied.
@@ -592,12 +599,21 @@ WorkspaceSummary applyWorkspaceResult(Document& d,Target& target,const std::stri
   if(result.GetNamedArray(L"createdLayers").Size()){
    auto* source=workspace.focus(target.identity);if(!source)throw std::logic_error("Lua script target changed");
    if(source->layer().id!=target.layerId)source->selectLayer(target.layerId);if(source->frame().id!=target.frameId)source->selectFrame(target.frameId);refreshScriptTarget(*source,target);
-   auto tail=JsonObject::Parse(result.Stringify());tail.Insert(L"batches",JsonArray{});tail.Remove(L"activeLayerId");tail.Remove(L"activeFrameNumber");auto applied=applyRasterResult(*source,target,winrt::to_string(tail.Stringify()),selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile);summary.transactionCount+=applied.transactionCount;summary.changedPixelCount+=applied.changedPixelCount;
+   auto tail=copyObject(result);tail.Insert(L"batches",JsonArray{});tail.Remove(L"activeLayerId");tail.Remove(L"activeFrameNumber");auto applied=applyRasterResultImpl(*source,target,tail,selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile,false);summary.transactionCount+=applied.transactionCount;summary.changedPixelCount+=applied.changedPixelCount;
   }
- }else{const auto raster=applyRasterResult(d,target,winrt::to_string(result.Stringify()),selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile);summary={raster.transactionCount,raster.changedPixelCount,false};}
+ }else{
+  // Workspace preflight already validated the complete pixel chain. The
+  // local envelope only omits separately staged documents and final focus.
+  const auto raster=applyRasterResultImpl(d,target,result,selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile,false,{},true);
+  summary={raster.transactionCount,raster.changedPixelCount,false};
+ }
  // Do not access d after adoption: adding a tab may move/destroy its wrapper.
  for(auto& document:prepared){addSession(std::move(document));++summary.transactionCount;summary.documentBoundary=true;}
  summary.changedPixelCount+=pixels;return summary;
+}
+}
+WorkspaceSummary applyWorkspaceResult(Document& d,Target& target,const std::string& json,const std::function<void(Document&&)>& addSession,bool selectCreatedPaletteColor,const PlaybackHost& playback,const PanelHost& panels,const StyleClipboardHost& styles,const NotificationHost& notify,const BrushHost& brushes,const SaveHost& save,const ExportHost& exportFile,const WorkspaceHost& workspace){
+ return applyParsedWorkspaceResult(d,target,JsonObject::Parse(winrt::to_hstring(json)),addSession,selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile,workspace);
 }
 RunOutcome receiveWorkspaceResult(Document& d,Target& target,const std::string& json,
  const std::function<void(Document&&)>& addSession,const std::function<void(const std::string&)>& closeSession,const std::string& failureSessionId,bool selectCreatedPaletteColor,const PlaybackHost& playback,const PanelHost& panels,const StyleClipboardHost& styles,const NotificationHost& notify,const BrushHost& brushes,const SaveHost& save,const ExportHost& exportFile,const WorkspaceHost& workspace){
@@ -615,7 +631,7 @@ RunOutcome receiveWorkspaceResult(Document& d,Target& target,const std::string& 
    const auto id=winrt::to_string(result.GetNamedString(L"sessionId"));
    if(!id.empty())outcome.session=ClientSession{id,summary.fileName,summary.filePath,winrt::to_string(result.GetNamedArray(L"dialogs").Stringify()),target};
   }
-  const auto applied=applyWorkspaceResult(d,target,json,addSession,selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile,workspace);
+  const auto applied=applyParsedWorkspaceResult(d,target,result,addSession,selectCreatedPaletteColor,playback,panels,styles,notify,brushes,save,exportFile,workspace);
   if(applied.documentBoundary&&!finished)throw std::logic_error("Lua script target changed");
   summary.transactionCount=applied.transactionCount;summary.changedPixelCount=applied.changedPixelCount;
   if(outcome.session)outcome.session->target=target;

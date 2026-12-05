@@ -157,8 +157,12 @@ public:int choice=0;
 }
 void verifyRecordingChoiceLanguage(const PixelFont& font,const Skin& skin,const Skin& icons,std::shared_ptr<PreferencesLanguage> language,ui::Display* display,const gfx::Rect& bounds,const std::filesystem::path& output){for(int value=0;value<3;++value){RecordingPortabilityDialog popup(font,skin,icons,language);popup.setDisplay(display,false);const auto size=popup.minimumDialogSize(0);popup.setBounds({bounds.center().x-size.w/2,bounds.center().y-size.h/2,size.w,size.h});ui::Timer close(20,&popup);close.Tick.connect([&]{close.stop();if(language->locale==4&&value==0){auto manager=ui::Manager::getDefault();manager->invalidate();manager->flushRedraw();manager->dispatchMessages();writeSmokeFrame(display->nativeSurface().get(),output);}popup.smoke(value);});close.start();popup.openWindowInForeground();if(popup.choice!=value)throw std::runtime_error("Recording choice result differs");}}
 void Editor::timelapseTick(){
- auto process=[this](Document& d){if(auto session=d.recordingSession()){session->playback=&d==&currentDocument()&&currentPlayback().playing;session->poll(d);if(!session->error.empty()&&session->error!=timelapseLastError_){timelapseLastError_=session->error;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));status_=preferenceMessage(*this,U"native.recording.error")+U" "+unicodeText(session->error);invalidate();}}};
- if(documentOpen_)process(currentDocument());for(auto& project:projects_)if(project->value)process(*project->value);
+ auto& active=currentDocument();
+ auto process=[this,&active](Document& d){if(auto session=d.recordingSession()){session->playback=&d==&active&&currentPlayback().playing;session->poll(d);if(!session->error.empty()&&session->error!=timelapseLastError_){timelapseLastError_=session->error;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));status_=preferenceMessage(*this,U"native.recording.error")+U" "+unicodeText(session->error);invalidate();}}};
+ if(documentOpen_)process(active);
+ // The active document is also in projects_. Use one recording poll per
+ // document here, with the visible document getting the first turn.
+ for(const auto& project:projects_)if(project->value&&(!documentOpen_||project->value.get()!=&active))process(*project->value);
 }
 bool Editor::flushTimelapse(Document* target){
  Document& document=target?*target:currentDocument();

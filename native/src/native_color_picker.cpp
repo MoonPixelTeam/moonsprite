@@ -8,6 +8,78 @@
 namespace moon {
 namespace {
 NativeColorPicker* externalPicker=nullptr;
+struct SquareHue {
+  int top,middle;
+  double mix;
+};
+SquareHue squareHue(double degrees){
+  const double hue=pickerHue(degrees)/60;
+  const int sector=int(hue);
+  static constexpr int top[]{0,1,1,2,2,0},middle[]{1,0,2,1,0,2};
+  return {top[sector],middle[sector],1-std::abs(std::fmod(hue,2.)-1)};
+}
+void rasterSquare(SkBitmap& pixels,int width,int height,ColorPickerScheme scheme,const PickerHsv& hsv){
+  const bool hueColumns=scheme==ColorPickerScheme::HsSquare;
+  const auto hue=squareHue(hsv.h);
+  std::vector<double> positions(width);
+  std::vector<SquareHue> hues;
+  for(int x=0;x<width;++x)positions[x]=double(x)/std::max(1,width-1);
+  if(hueColumns){
+    hues.reserve(width);
+    for(double x:positions)hues.push_back(squareHue(pickerHue(x*360)));
+  }
+  for(int y=0;y<height;++y){
+    const double row=1-double(y)/std::max(1,height-1);
+    const double value=hueColumns?hsv.v:row;
+    auto* target=pixels.getAddr32(0,y);
+    for(int x=0;x<width;++x){
+      const auto weights=hueColumns?hues[x]:hue;
+      const double chroma=value*(hueColumns?row:positions[x]),base=value-chroma;
+      const int dark=pickerByte(base*255);
+      int rgb[]{dark,dark,dark};
+      rgb[weights.top]=pickerByte((chroma+base)*255);
+      rgb[weights.middle]=pickerByte((chroma*weights.mix+base)*255);
+      target[x]=SkColorSetARGB(255,rgb[0],rgb[1],rgb[2]);
+    }
+  }
+}
+void ensureTriangleRasterGeometry(PickerMoonGeometry& geometry,int width,int height){
+  if(geometry.width==width&&geometry.height==height)return;
+  geometry.weights.resize(std::size_t(width)*height);
+  geometry.inside.resize(geometry.weights.size());
+  for(int y=0;y<height;++y){
+    const double ny=double(y)/std::max(1,height-1);
+    for(int x=0;x<width;++x){
+      const auto index=std::size_t(y)*width+x;
+      const auto inside=pickerMoonInside(double(x)/std::max(1,width-1),ny);
+      geometry.inside[index]=inside.has_value();
+      if(inside)geometry.weights[index]=*inside;
+    }
+  }
+  geometry.width=width;
+  geometry.height=height;
+}
+void rasterMoonRing(SkBitmap& pixels,int width,int height,PickerQuantization quantization){
+  constexpr double edge=2./512;
+  for(int y=0;y<height;++y){
+    const double dy=(double(y)/std::max(1,height-1)-.5)*2;
+    auto* row=pixels.getAddr32(0,y);
+    for(int x=0;x<width;++x){
+      const double dx=(double(x)/std::max(1,width-1)-.5)*2;
+      // Interior and exterior pixels are exactly transparent; only the narrow
+      // annulus needs hypot, angle conversion and HSV evaluation on resize.
+      const double squared=dx*dx+dy*dy;
+      if(squared<(pickerMoonInner-edge)*(pickerMoonInner-edge)||squared>(1+edge)*(1+edge)){row[x]=0;continue;}
+      const double radius=std::hypot(dx,dy);
+      const double coverage=pickerUnit((1-radius)/edge+.5)*pickerUnit((radius-pickerMoonInner)/edge+.5);
+      const int alpha=pickerByte(coverage*255);
+      if(!alpha){row[x]=0;continue;}
+      const auto hue=pickerQuantHue(std::atan2(dy,dx)*180/pickerMoonPi+pickerMoonRotation,quantization);
+      const auto color=pickerHsvToRgb({hue,1,1},alpha);
+      row[x]=SkPreMultiplyARGB(alpha,color&255,(color>>8)&255,(color>>16)&255);
+    }
+  }
+}
 struct ExternalPickerState:ui::Property {
  PickerRole role;int index;
  ExternalPickerState(PickerRole initial,int source):ui::Property("moon.external-picker"),role(initial),index(source){}
@@ -174,7 +246,9 @@ void NativeColorPicker::drawMarker(ui::Graphics& g,const gfx::Rect& area,double 
 }
 void NativeColorPicker::smokeSurfacePixels() {
   const auto savedBounds=bounds();const auto savedRole=roles_[role_];const auto savedScheme=scheme_;
-  for(auto scheme:{ColorPickerScheme::SvSquare,ColorPickerScheme::HsSquare,ColorPickerScheme::Wheel,ColorPickerScheme::NormalMap}){setScheme(scheme);
+  const auto savedField=moonField_;
+  setMoonField(PickerMoonField::HslTriangle);
+  for(auto scheme:{ColorPickerScheme::SvSquare,ColorPickerScheme::HsSquare,ColorPickerScheme::Wheel,ColorPickerScheme::NormalMap,ColorPickerScheme::MoonRing}){setScheme(scheme);
   for(const auto size:{gfx::Size(180,240),gfx::Size(180,400),gfx::Size(220,300)})
     for(const auto color:{0xff123456u,0x80563412u,0xff808080u}) {
       setBounds(gfx::Rect(0,0,size.w,size.h));roles_[role_].sync(color);
@@ -185,6 +259,20 @@ void NativeColorPicker::smokeSurfacePixels() {
         const auto expected=gfx::rgba(rgba&255,(rgba>>8)&255,(rgba>>16)&255,255);
         if(generated->getPixel(x,y)!=expected)throw std::runtime_error("Picker raster differs from legacy pixel oracle");
       };
+      if(scheme==ColorPickerScheme::MoonRing){
+        os::SurfaceLock lock(moonRing_.get());
+        const auto& ring=static_cast<os::SkiaSurface*>(moonRing_.get())->bitmap();
+        for(int y=0;y<field.h;++y)for(int x=0;x<field.w;++x){
+          const double nx=double(x)/std::max(1,field.w-1),ny=double(y)/std::max(1,field.h-1);
+          const auto expected=pickerMoonCenterColor(nx,ny,role.hsv.h,moonField_);
+          if(expected)check(field_,x,y,*expected);
+          else if(field_->getPixel(x,y)!=0)throw std::runtime_error("Moon triangle transparency changed");
+          const auto color=pickerQuantRingColor(nx,ny,quantization_);
+          if(*ring.getAddr32(x,y)!=SkPreMultiplyARGB(color>>24,color&255,(color>>8)&255,(color>>16)&255))
+            throw std::runtime_error("Moon ring pixel changed");
+        }
+        continue;
+      }
       for(int y=0;y<field.h;++y) for(int x=0;x<field.w;++x)
         {const double xx=double(x)/std::max(1,field.w-1),yy=double(y)/std::max(1,field.h-1);if(scheme==ColorPickerScheme::NormalMap){double rx=(xx-1./255)/(1-2./255),ry=(yy-1./255)/(1-2./255),dx=(rx-.5)*2,dy=(ry-.5)*2,r=std::hypot(dx,dy);auto actual=field_->getPixel(x,y);if(rx<0||rx>1||ry<0||ry>1||r>1){if(actual!=0)throw std::runtime_error("Normal transparent raster");continue;}double angle=std::atan2(dy,dx),nx=std::cos(angle)*std::clamp(r,0.,1.),ny=std::sin(angle)*std::clamp(r,0.,1.),len=std::hypot(nx,ny);if(len>1&&len>0){nx/=len;ny/=len;}double radius=std::min(1.,std::hypot(nx,ny));auto color=std::uint32_t(pickerByte((nx*.5+.5)*255))|(std::uint32_t(pickerByte((-ny*.5+.5)*255))<<8)|(std::uint32_t(pickerByte(std::sqrt(std::max(0.,1-radius*radius))*255))<<16)|0xff000000;check(field_,x,y,color);continue;}if(scheme==ColorPickerScheme::Wheel){double distance=std::hypot(x+.5-field.w*.5,y+.5-field.h*.5),outer=field.w*.5-1;auto actual=field_->getPixel(x,y);if(distance>outer){if(actual!=0)throw std::runtime_error("Wheel corner alpha");continue;}if(distance>outer-1){if(actual!=skin_["border"])throw std::runtime_error("Wheel outline");continue;}double dx=((xx-1./255)/(1-2./255)-.5)*2,dy=((yy-1./255)/(1-2./255)-.5)*2;double radius=std::hypot(dx,dy);if(radius>1){if(actual!=0)throw std::runtime_error("Wheel polar alpha");continue;}check(field_,x,y,pickerHsvToRgb({pickerHue(std::atan2(dy,dx)*180/3.14159265358979323846),std::min(1.,radius),role.hsv.v}));continue;}const PickerHsv hsv=scheme==ColorPickerScheme::HsSquare?PickerHsv{pickerHue(xx*360),1-yy,role.hsv.v}:PickerHsv{role.hsv.h,xx,1-yy};check(field_,x,y,pickerHsvToRgb(hsv));}
       if(scheme==ColorPickerScheme::NormalMap){auto fixed=field_;auto before=roles_[role_];roles_[role_].hsv.v=roles_[role_].hsv.v>.5?.25:.75;roles_[role_].emit();onPaint(ev);if(field_!=fixed)throw std::runtime_error("Normal fixed field rebuilt");roles_[role_]=before;onPaint(ev);}
@@ -203,7 +291,7 @@ void NativeColorPicker::smokeSurfacePixels() {
       }
     }
   }
-  roles_[role_]=savedRole;setScheme(savedScheme);setBounds(savedBounds);
+  roles_[role_]=savedRole;setMoonField(savedField);setScheme(savedScheme);setBounds(savedBounds);
 }
 void NativeColorPicker::onPaint(ui::PaintEvent& ev) {
   auto& g=*ev.graphics();UiPaintScale scale(g);const auto rc=uiLogical(clientBounds());
@@ -217,13 +305,39 @@ void NativeColorPicker::onPaint(ui::PaintEvent& ev) {
   if(!field_ || fieldSize_!=field.w || fieldHeight_!=field.h || fieldHue_!=wantedFieldHue || fieldValue_!=wantedFieldValue || (scheme_==ColorPickerScheme::Wheel&&fieldOutline_!=outline)) {
     field_=os::instance()->makeRgbaSurface(field.w,field.h);
     if(!field_) throw std::runtime_error("Cannot allocate color picker field");
-    if(scheme_==ColorPickerScheme::MoonRing&&moonField_==PickerMoonField::HslTriangle&&!pickerQuantized(quantization_))moonGeometry_.ensure(field.w,field.h);
+    const bool smoothMoonTriangle=scheme_==ColorPickerScheme::MoonRing&&moonField_==PickerMoonField::HslTriangle&&!pickerQuantized(quantization_);
+    if(smoothMoonTriangle)ensureTriangleRasterGeometry(moonGeometry_,field.w,field.h);
     std::vector<std::uint32_t> quantPixels;if(pickerQuantized(quantization_))quantPixels=pickerQuantRaster(scheme_,role.hsv,moonField_,field.w,field.h,quantization_,&quantTriangleGeometry_);
     {os::SurfaceLock lock(field_.get());
       // The configured laf backend is Skia. Fill its raster bitmap directly,
       // avoiding one SkPixmap::erase/color-conversion call per opaque pixel.
       auto& pixels=static_cast<os::SkiaSurface*>(field_.get())->bitmap();
-      for(int y=0;y<field.h;++y) for(int x=0;x<field.w;++x) {
+      if(quantPixels.empty()&&(scheme_==ColorPickerScheme::SvSquare||scheme_==ColorPickerScheme::HsSquare))
+        rasterSquare(pixels,field.w,field.h,scheme_,role.hsv);
+      else if(smoothMoonTriangle){
+        // Hue is invariant across this raster. Preserve the HSL helper's
+        // arithmetic/rounding while moving three fmod calls out of every pixel.
+        const double hue=pickerHue(role.hsv.h)/360;
+        std::array<double,3> channelAt;
+        for(int c=0;c<3;++c)channelAt[c]=std::fmod(hue+(c==0?1./3:c==1?0:-1./3)+1,1.);
+        for(int y=0;y<field.h;++y){
+          auto* row=pixels.getAddr32(0,y);
+          for(int x=0;x<field.w;++x){
+            const auto i=std::size_t(y)*field.w+x;
+            if(!moonGeometry_.inside[i]){row[x]=0;continue;}
+            // The HSL helper has already rounded to 8-bit RGB. A full HSV
+            // round trip would reproduce those same channels.
+            const auto weights=moonGeometry_.weights[i];
+            const double light=pickerUnit(weights.white+weights.tip*.5),chroma=1-std::abs(2*light-1);
+            const double sat=pickerUnit((chroma>1e-7?pickerUnit(weights.tip/chroma):0)*100/100);
+            const double l=pickerUnit(light*100/100),q=l<.5?l*(1+sat):l+sat-l*sat,p=2*l-q;
+            auto channel=[&](int c){const double x=channelAt[c];return (x<1./6?p+(q-p)*6*x:x<.5?q:x<2./3?p+(q-p)*(2./3-x)*6:p)*255;};
+            const auto color=colorValueRgba(channel(0),channel(1),channel(2),255);
+            row[x]=SkColorSetARGB(255,color&255,(color>>8)&255,(color>>16)&255);
+          }
+        }
+      }
+      else for(int y=0;y<field.h;++y) for(int x=0;x<field.w;++x) {
         const double nx=double(x)/std::max(1,field.w-1),ny=double(y)/std::max(1,field.h-1);
         if(!quantPixels.empty()){const auto color=quantPixels[std::size_t(y)*field.w+x];if(scheme_==ColorPickerScheme::Wheel&&quantization_.colorSteps==0){const int coverage=pickerWheelCoverage(x,y,field.w);if(coverage==0){*pixels.getAddr32(x,y)=0;continue;}if(coverage==2){*pixels.getAddr32(x,y)=SkColorSetARGB(255,gfx::getr(outline),gfx::getg(outline),gfx::getb(outline));continue;}}*pixels.getAddr32(x,y)=color?SkColorSetARGB(255,color&255,(color>>8)&255,(color>>16)&255):0;}else if(scheme_==ColorPickerScheme::MoonRing){const auto i=std::size_t(y)*field.w+x;const bool triangle=moonField_==PickerMoonField::HslTriangle;auto color=pickerMoonCenterColor(nx,ny,role.hsv.h,moonField_,triangle?&moonGeometry_.weights[i]:nullptr,triangle?moonGeometry_.inside[i]!=0:true);*pixels.getAddr32(x,y)=color?SkColorSetARGB(255,*color&255,(*color>>8)&255,(*color>>16)&255):0;}else if(scheme_==ColorPickerScheme::NormalMap){auto color=pickerNormalMapRasterColor(nx,ny);*pixels.getAddr32(x,y)=color?SkColorSetARGB(255,*color&255,(*color>>8)&255,(*color>>16)&255):0;}else if(scheme_==ColorPickerScheme::Wheel){int coverage=pickerWheelCoverage(x,y,field.w);if(coverage==0){*pixels.getAddr32(x,y)=0;continue;}if(coverage==2){*pixels.getAddr32(x,y)=SkColorSetARGB(255,gfx::getr(outline),gfx::getg(outline),gfx::getb(outline));continue;}auto color=pickerWheelRasterColor(nx,ny,role.hsv.v);*pixels.getAddr32(x,y)=color?SkColorSetARGB(255,*color&255,(*color>>8)&255,(*color>>16)&255):0;}else{auto color=pickerHsvToRgb(pickerSchemeFieldHsv(scheme_,role.hsv,nx,ny));*pixels.getAddr32(x,y)=SkColorSetARGB(255,color&255,(color>>8)&255,(color>>16)&255);}
       }
@@ -232,7 +346,12 @@ void NativeColorPicker::onPaint(ui::PaintEvent& ev) {
   }
   g.drawRgbaSurface(field_.get(),field.x,field.y);
   if(scheme_==ColorPickerScheme::MoonRing){
- if(!moonRing_||moonRingWidth_!=field.w||moonRingHeight_!=field.h){moonRing_=os::instance()->makeRgbaSurface(field.w,field.h);if(!moonRing_)throw std::runtime_error("Cannot allocate moon hue ring");{os::SurfaceLock lock(moonRing_.get());auto& pixels=static_cast<os::SkiaSurface*>(moonRing_.get())->bitmap();for(int y=0;y<field.h;++y)for(int x=0;x<field.w;++x){const auto color=pickerQuantRingColor(double(x)/std::max(1,field.w-1),double(y)/std::max(1,field.h-1),quantization_);*pixels.getAddr32(x,y)=SkPreMultiplyARGB(color>>24,color&255,(color>>8)&255,(color>>16)&255);}}moonRing_->setImmutable();moonRingWidth_=field.w;moonRingHeight_=field.h;}
+ if(!moonRing_||moonRingWidth_!=field.w||moonRingHeight_!=field.h){
+  moonRing_=os::instance()->makeRgbaSurface(field.w,field.h);
+  if(!moonRing_)throw std::runtime_error("Cannot allocate moon hue ring");
+  {os::SurfaceLock lock(moonRing_.get());rasterMoonRing(static_cast<os::SkiaSurface*>(moonRing_.get())->bitmap(),field.w,field.h,quantization_);}
+  moonRing_->setImmutable();moonRingWidth_=field.w;moonRingHeight_=field.h;
+ }
  g.drawRgbaSurface(moonRing_.get(),field.x,field.y);const auto center=pickerQuantMarker(scheme_,role.hsv,moonField_,quantization_);drawMarker(g,field,center.first,center.second,field_);const auto hue=pickerMoonHueMarker(pickerQuantHue(role.hsv.h,quantization_));drawMarker(g,field,hue.first,hue.second,moonRing_);
 }else{const auto marker=pickerQuantMarker(scheme_,role.hsv,moonField_,quantization_);drawMarker(g,field,marker.first,marker.second,field_);}
   if(pickerSchemeUsesValue(scheme_) && (stripHue_!=role.hsv.h || stripSaturation_!=role.hsv.s)){hueStrip_.reset();stripHue_=role.hsv.h;stripSaturation_=role.hsv.s;}
@@ -249,17 +368,19 @@ void NativeColorPicker::onPaint(ui::PaintEvent& ev) {
       if(!surface) throw std::runtime_error("Cannot allocate color picker strip");
       {os::SurfaceLock lock(surface.get());
         auto& pixels=static_cast<os::SkiaSurface*>(surface.get())->bitmap();
+        const auto rgba=[](std::uint32_t color){return SkColorSetARGB(255,color&255,(color>>8)&255,(color>>16)&255);};
+        const auto rgb=[](gfx::Color checker){return std::uint32_t(gfx::getr(checker))|(std::uint32_t(gfx::getg(checker))<<8)|(std::uint32_t(gfx::getb(checker))<<16);};
+        const auto checkerA=rgb(a),checkerB=rgb(b);
         for(int x=0;x<inner.w;++x) {
           const double at=double(x)/std::max(1,inner.w-1);
-          const auto color=zone==1?pickerQuantStripColor(scheme_,role.hsv,at,quantization_):role.color;
-          for(int y=0;y<inner.h;++y) {
-            auto shown=color;
-            if(zone==2) {
-              const auto checker=((x/4+y/4)%2)?a:b;
-              const auto checkerRgb=std::uint32_t(gfx::getr(checker))|(std::uint32_t(gfx::getg(checker))<<8)|(std::uint32_t(gfx::getb(checker))<<16);
-              shown=pickerComposite(color,pickerQuantColor(at,quantization_),checkerRgb);
-            }
-            *pixels.getAddr32(x,y)=SkColorSetARGB(255,shown&255,(shown>>8)&255,(shown>>16)&255);
+          if(zone==1){
+            const auto shown=rgba(pickerQuantStripColor(scheme_,role.hsv,at,quantization_));
+            for(int y=0;y<inner.h;++y)*pixels.getAddr32(x,y)=shown;
+          }else{
+            const auto alpha=pickerQuantColor(at,quantization_);
+            const auto light=rgba(pickerComposite(role.color,alpha,checkerB));
+            const auto dark=rgba(pickerComposite(role.color,alpha,checkerA));
+            for(int y=0;y<inner.h;++y)*pixels.getAddr32(x,y)=((x/4+y/4)%2)?dark:light;
           }
         }
       }

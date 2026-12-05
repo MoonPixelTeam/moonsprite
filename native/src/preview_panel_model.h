@@ -8,11 +8,11 @@ namespace moon::preview {
 struct Point{double x=0,y=0;};
 struct View{
  std::optional<double> zoom;Point pan;bool follow=false;double initialWidth=0,initialHeight=0;
- void capture(double w,double h){if(initialWidth<=0&&w>0&&h>0){initialWidth=w;initialHeight=h;}}
- double scale(int w,int h,double viewportW,double viewportH,double dpr=1){capture(viewportW,viewportH);return zoom.value_or(referenceFit(std::min(initialWidth/std::max(1,w),initialHeight/std::max(1,h)),dpr));}
+ void capture(double w,double h){if(w>0&&h>0){initialWidth=w;initialHeight=h;}}
+ double scale(int w,int h,double viewportW,double viewportH,double dpr=1){if(initialWidth>0&&!zoom&&(initialWidth!=viewportW||initialHeight!=viewportH))zoom=referenceFit(std::min(initialWidth/std::max(1,w),initialHeight/std::max(1,h)),dpr);capture(viewportW,viewportH);return zoom.value_or(referenceFit(std::min(initialWidth/std::max(1,w),initialHeight/std::max(1,h)),dpr));}
  Point origin(int w,int h,double scale,Point effectivePan,double dpr=1)const{return {std::round(((initialWidth-w*scale)/2+effectivePan.x)*dpr)/dpr,std::round(((initialHeight-h*scale)/2+effectivePan.y)*dpr)/dpr};}
  void setZoom(int w,int h,double viewportW,double viewportH,double next,Point pointer,double dpr=1){const double current=scale(w,h,viewportW,viewportH,dpr);if(!std::isfinite(next)||next<=0)return;if(!follow){const auto o=origin(w,h,current,pan,dpr);pan={pointer.x-(initialWidth-w*next)/2-(pointer.x-o.x)/current*next,pointer.y-(initialHeight-h*next)/2-(pointer.y-o.y)/current*next};}zoom=next;}
- Point followPan(int w,int h,double z,Point sourceCenter)const{auto clamp=[](double value,double viewport,double content){const double center=(viewport-content)/2;return std::clamp(value,std::min(0.,viewport-content)-center,std::max(0.,viewport-content)-center);};return {clamp((w/2.-sourceCenter.x)*z,initialWidth,w*z),clamp((h/2.-sourceCenter.y)*z,initialHeight,h*z)};}
+ Point followPan(int w,int h,double z,Point sourceCenter)const{return {(w/2.-sourceCenter.x)*z,(h/2.-sourceCenter.y)*z};}
 };
 struct Playback{
  std::string frame,start,mode="all",cycle;bool playing=false,returnToStart=false;double rate=1;timeline::LoopPlayback loop;

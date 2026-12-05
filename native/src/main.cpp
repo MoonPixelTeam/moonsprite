@@ -1,3 +1,4 @@
+#include "native_selection_interaction.h"
 #include "editor.h"
 #include "legacy_extension_adapter.h"
 #include "native_workspace_import.h"
@@ -59,6 +60,15 @@ LRESULT CALLBACK resizeLimits(HWND hwnd,UINT message,WPARAM wp,LPARAM lp,UINT_PT
 int app_main(int argc,char* argv[]) {
 
   try {
+    if(argc==3&&std::string_view(argv[1])=="--fatal-diagnostics-check"){
+      diagnostics::installFatalRecorder(std::filesystem::u8path(argv[2]));
+      SetErrorMode(GetErrorMode()|SEM_NOGPFAULTERRORBOX);
+      const ULONG_PTR access[]{1,0x1234};
+      RaiseException(EXCEPTION_ACCESS_VIOLATION,EXCEPTION_NONCONTINUABLE,2,access);
+      return 1;
+    }
+    if(const auto* local=_wgetenv(L"LOCALAPPDATA"))
+      diagnostics::installFatalRecorder(std::filesystem::path(local)/L"MoonSprite"/L"Native"/L"diagnostics"/L"native-v1");
     if(argc==3&&std::string(argv[1])=="--workspace-builtins-check"){checkWorkspaceBuiltins(std::filesystem::u8path(argv[2]));return 0;}
     if(argc==4&&std::string(argv[1])=="--background-grid-check"){
       const auto assets=std::filesystem::u8path(argv[2]);auto system=os::System::make();system->setAppMode(os::AppMode::GUI);ui::UISystem uiSystem;
@@ -209,7 +219,8 @@ int app_main(int argc,char* argv[]) {
 
       const auto editor=desktop.editor;
 
-      const auto picked=manager.pickFromScreenPos(ui::get_mouse_position());
+      const auto capture=manager.getCapture();
+      const auto picked=capture?nullptr:manager.pickFromScreenPos(ui::get_mouse_position());
 
       // Legacy styles.css range inputs, thumb and track all use the default
 
@@ -219,23 +230,25 @@ int app_main(int argc,char* argv[]) {
 
         (!manager.getCapture() && dynamic_cast<PixelSlider*>(picked));
 
-      const auto cursorOwner=manager.getCapture()?manager.getCapture():picked;
+      const auto cursorOwner=capture?capture:picked;
 
       const auto popup=cursorOwner?dynamic_cast<PixelPopupWindow*>(cursorOwner->window()):nullptr;
 
       const auto popupPos=popup && popup->display() && popup->display()->nativeWindow()?popup->display()->nativeWindow()->pointFromScreen(ui::get_mouse_position()):pos;
       const auto formCursor=extension::FormWindow::controlCursor(cursorOwner);
-      const char* id=formCursor?formCursor:sliderPointer?"default":popup?popup->geometryCursor(popupPos):editor && (editor->panelHasCapture() || (picked && (picked==editor || picked->hasAncestor(editor))))?editor->cursorAt(pos):"default";
+      const auto front=manager.getTopWindow();const bool blockedCanvasCursor=front&&front->getProperty("moonsprite.block-canvas-cursor")&&!popup;
+      const char* id=blockedCanvasCursor?"default":selectionMoveCursor(cursorOwner,pos)?"move":formCursor?formCursor:sliderPointer?"default":popup?popup->geometryCursor(popupPos):editor && (manager.getCapture()==editor || editor->panelHasCapture() || (picked && (picked==editor || picked->hasAncestor(editor))))?editor->cursorAt(pos):"default";
 
       // setCursor is also needed after the OS resets it on entering the window.
 
-      const bool software=editor&&editor->paintingPointerPlan(pos,id).visible;
+      const bool software=!popup&&!blockedCanvasCursor&&editor&&editor->paintingPointerPlan(pos,id).visible;
       if(!(software&&applyNativePaintingPointer(*editor,*window,pos,id)))applyLegacyCursor(*window,cursors,software?"none":id,editor?editor->preferredCursorScale():1,editor&&editor->preferredLocalCursors());
 
-      if(editor)editor->refreshCanvasPointerFeedback();
+      if(editor&&(!capture||!capture->getProperty("moonsprite.geometry-capture")))editor->refreshCanvasPointerFeedback();
 
     };
 
+    manager.addMessageFilter(ui::kPaintMessage,&manager);
     manager.addMessageFilter(ui::kKeyDownMessage,&manager);manager.addMessageFilter(ui::kKeyUpMessage,&manager);manager.addMessageFilter(ui::kSetCursorMessage,&manager);manager.addMessageFilter(ui::kFocusEnterMessage,&manager);manager.addMessageFilter(ui::kFocusLeaveMessage,&manager);
 
     for(const auto type:{ui::kMouseDownMessage,ui::kMouseUpMessage,ui::kMouseMoveMessage,ui::kMouseEnterMessage,ui::kMouseLeaveMessage,ui::kMouseWheelMessage}) manager.addMessageFilter(type,&manager);
@@ -255,10 +268,10 @@ int app_main(int argc,char* argv[]) {
 
     if(argc>1 && std::string(argv[1])=="--adjustment-components-check") {try{editor->smokeAdjustmentComponents();}catch(const std::exception& e){std::ofstream("native-adjustment-components-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
-    if(argc>1 && std::string(argv[1])=="--color-overlay-check") {try{editor->smokeColorOverlay();}catch(const std::exception& e){std::ofstream("native-color-overlay-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
+    if(argc>1 && std::string(argv[1])=="--color-overlay-check") {if(_wgetenv(L"MOONSPRITE_STYLE_TRANSFER_CHECK")){desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();}try{editor->smokeColorOverlay();}catch(const std::exception& e){std::ofstream("native-color-overlay-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
     if(argc>1 && std::string(argv[1])=="--gradient-map-check") {try{editor->smokeGradientMap();}catch(const std::exception& e){std::ofstream("native-gradient-map-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
-    if(argc>1 && std::string(argv[1])=="--anti-alias-check") {try{editor->smokeAntiAlias();}catch(const std::exception& e){std::ofstream("native-anti-alias-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
+    if(argc>1 && std::string(argv[1])=="--anti-alias-check") {desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{editor->smokeAntiAlias();}catch(const std::exception& e){std::ofstream("native-anti-alias-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
     if(argc>1 && std::string(argv[1])=="--background-preset-check") {try{editor->smokeBackgroundPreset();}catch(const std::exception& e){std::ofstream("native-background-preset-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
@@ -401,7 +414,7 @@ int app_main(int argc,char* argv[]) {
 
     if(argc>1 && std::string(argv[1])=="--plain-number-check") {try{editor->smokePlainNumberEntry();}catch(const std::exception& e){std::ofstream("native-plain-number-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
-    if(argc>1 && std::string(argv[1])=="--multi-document-check"){try{editor->smokeMultiDocument();}catch(const std::exception& e){std::ofstream("native-multi-document-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
+    if(argc>1 && std::string(argv[1])=="--multi-document-check"){if(std::wstring(GetCommandLineW()).find(L"--document-frames-only")!=std::wstring::npos){desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();}try{editor->smokeMultiDocument();}catch(const std::exception& e){std::ofstream("native-multi-document-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
     if(argc>1 && std::string(argv[1])=="--modal-components-check") {desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{editor->smokeModalComponents();}catch(const std::exception& e){std::ofstream("native-modal-components-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
     if(argc>1 && std::string(argv[1])=="--dialog-geometry-check") {try{checkDialogGeometry(font,skin,[&](ui::MouseMessage& message){return manager.onProcessMessage(&message);});}catch(const std::exception& e){std::ofstream("native-dialog-geometry-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
@@ -441,7 +454,7 @@ int app_main(int argc,char* argv[]) {
 
     if(argc>1 && std::string(argv[1])=="--loop-unicode-name-check") {try{editor->smokeLoopUnicodeName();}catch(const std::exception& e){std::ofstream("native-loop-unicode-name-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
-    if(argc>1 && std::string(argv[1])=="--gradient-shape-check") {try{editor->smokeGradientShape();}catch(const std::exception& e){std::ofstream("native-gradient-shape-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
+    if(argc>1 && std::string(argv[1])=="--gradient-shape-check") {if(_wgetenv(L"MOONSPRITE_GRADIENT_PREVIEW_DAMAGE_CHECK")){desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();}try{editor->smokeGradientShape();}catch(const std::exception& e){std::ofstream("native-gradient-shape-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
     if(argc>1 && std::string(argv[1])=="--about-check") {try{editor->smokeAbout();}catch(const std::exception& e){std::ofstream("native-about-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
     if(argc>1 && std::string(argv[1])=="--paste-new-document-check") {try{editor->smokePasteAsNewDocument();}catch(const std::exception& e){std::ofstream("native-paste-new-document-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
     if(argc>1 && std::string(argv[1])=="--advanced-mode-check") {try{editor->smokeAdvancedMode();}catch(const std::exception& e){std::ofstream("native-advanced-mode-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
@@ -690,6 +703,7 @@ int app_main(int argc,char* argv[]) {
       {"--tool-brush-profiles-check", &Editor::smokeToolBrushProfiles, "native-tool-brush-profiles-error.txt"},
       {"--shortcuts-check", &Editor::smokeShortcutSettings, "native-shortcuts-error.txt"},
       {"--preview-panel-check", &Editor::smokePreviewPanel, "native-preview-panel-error.txt"},
+      {"--curves-check", &Editor::smokeCurves, "native-curves-error.txt"},
       {"--filter-presets-check", &Editor::smokeFilterPresets, "native-filter-presets-error.txt"},
       {"--mask-selection-clipboard-check", &Editor::smokeMaskSelectionClipboard, "native-mask-selection-clipboard-error.txt"},
       {"--pending-gradient-io-check", &Editor::smokePendingGradientIo, "native/build/pending-gradient-io-error.txt"},

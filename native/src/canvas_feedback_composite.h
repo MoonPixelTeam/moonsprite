@@ -1,6 +1,7 @@
 #pragma once
 #include "document.h"
 #include "layer_compositor.h"
+#include "layer_style_sampler.h"
 namespace moon {
 // document-model readLayerVisibleColorAt: first palette entry wins, and a
 // sparse mask does not affect pixels outside its stored rectangle.
@@ -18,6 +19,16 @@ inline std::vector<Pixel> selectionFeedbackComposite(const Document& doc,PixelRe
 }
 // brushPreview returns layer storage words; compositor replacements are RGBA.
 inline std::vector<Pixel> brushFeedbackComposite(const Document& doc,PixelRegion region,const std::unordered_map<std::size_t,Pixel>& replacements){
+ const auto output=region;
+ // Legacy previewColorAt samples the surrounding unmodified layer. A cropped
+ // override must retain that sampling halo instead of replacing it with zero.
+ int halo=0;bool full=false;for(const auto& l:doc.displayTimeline().state().layers)halo+=layerStyleHalo(l.layerStyles);
+ for(const auto& g:doc.displayTimeline().state().groups){halo+=layerStyleHalo(g.layerStyles);full|=g.layerStyles&&g.layerStyles->enabled&&g.layerStyles->gradientEnabled;}
+ if(!doc.activeMask()){
+  const int left=full?0:std::max(0,region.x-halo),top=full?0:std::max(0,region.y-halo);
+  const int right=full?doc.width():std::min(doc.width(),region.x+region.w+halo),bottom=full?doc.height():std::min(doc.height(),region.y+region.h+halo);
+  region={left,top,right-left,bottom-top};
+ }
  const RasterColorContext colors(doc.displayPalette().entries,doc.displayPalette().order(),doc.colorMode(),doc.pixelFormat());
  const auto* mask=doc.activeMask();const auto* source=mask?&mask->surface:doc.activeSurfaceIfPresent();if(source)raster::validate(*source);
  std::vector<Pixel> pixels(std::size_t(region.w)*region.h);
@@ -33,6 +44,6 @@ inline std::vector<Pixel> brushFeedbackComposite(const Document& doc,PixelRegion
   timeline::Surface patch;patch.width=region.w;patch.height=region.h;patch.offsetX=region.x;patch.offsetY=region.y;patch.pixels=std::move(pixels);
   return compositeNormalRegion(doc.displayTimeline(),doc.frame().id,{region.x,region.y,region.w,region.h},{},nullptr,0,0,0,false,{},{},mask,&patch,&colors);
  }
- return compositeNormalRegion(doc.displayTimeline(),doc.frame().id,{region.x,region.y,region.w,region.h},doc.layer().id,&pixels,region.w,region.x,region.y,false,{},{},nullptr,nullptr,&colors);
+ return compositeNormalRegion(doc.displayTimeline(),doc.frame().id,{output.x,output.y,output.w,output.h},doc.layer().id,&pixels,region.w,region.x,region.y,false,{},{},nullptr,nullptr,&colors);
 }
 }
