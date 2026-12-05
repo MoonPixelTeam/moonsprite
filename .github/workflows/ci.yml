@@ -25,4 +25,10 @@ jobs:
           python-version: '3.12'
       - run: python scripts/prepare-legacy-reference.py
       - run: python scripts/check-editor-boundaries.py
+      - name: Prepare pinned WebM source for architecture checks
+        run: |
+          git clone --depth 1 --branch v1.15.2 https://github.com/webmproject/libvpx.git .cache/libvpx-1.15.2
+          if ($LASTEXITCODE -ne 0 -or (git -C .cache/libvpx-1.15.2 rev-parse HEAD) -ne 'd168454ecd099805c675d4a98c66f4891373302a') {
+            throw 'libvpx source does not match the pinned revision'
+          }
       - run: python scripts/check-architecture-boundaries.py
