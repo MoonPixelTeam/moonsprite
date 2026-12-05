@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  source-checks:
+  windows:
     runs-on: windows-latest
     defaults:
       run:
