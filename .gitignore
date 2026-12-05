@@ -16,22 +16,18 @@ src-tauri/gen/
 build/rustup-init.exe
 .DS_Store
 
-# The two applications retain their own local data/build boundaries.
-/legacy/target/
-/legacy/output/
-/legacy/gallery/
-/legacy/brushes/
-/legacy/workspaces/
-/legacy/recovery/
-/legacy/recoveries/
-/native/build/
-/native/out/
-/native/target/
-/native/.cache/
-
 # 运行时用户数据
 /gallery/
 /brushes/
 /workspaces/
 /recovery/
 /recoveries/
+
+# Local artifacts retained when switching between MoonSprite branches.
+/legacy/
+/native/
+/.cache/
+/build*/
+/native-*-error.txt
+/column-live-performance.txt
+/sparse-save-admission-test-owned/
