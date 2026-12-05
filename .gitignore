@@ -44,3 +44,10 @@ build/rustup-init.exe
 /native/column-live-performance.txt
 /native/sparse-save-admission-test-owned/
 /native/build-core/
+
+# Root native build and local Python bytecode
+/.cache/
+/build*/
+__pycache__/
+/column-live-performance.txt
+/sparse-save-admission-test-owned/
