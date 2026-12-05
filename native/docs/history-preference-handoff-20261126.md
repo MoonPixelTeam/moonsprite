@@ -1,7 +1,0 @@
-# 历史面板显示设置承接（2026-11-26）
-
-依据legacy的components/panels/history-display-options.ts中readHiddenHistoryTypes：仅接受JSON数组中的字符串，保留顺序、重复和自定义label:身份。现已接入正常及显式旧库转换，输出既有history-display-v1.txt加引号记录。缺少来源键不生成文件，原生已有设置及后续修改/删除沿用导入账本保护。
-
-这是普通历史面板的显示过滤设置，不恢复用户已取消的本地持久编辑历史功能。真实压缩LevelDB与原生接收格式检查通过14.00秒，包含非字符串过滤、Unicode、自定义类型及重复。来源1266文件、编辑器749源码及架构309目标检查通过。唯一正式Release构建退出0，日志build/history-preference-official-build.log；exe SHA256 5EB77AF3E0838CFEB7B7444BDEA64D053161E4A01209D04653735C76B118D406。桌面未启动，整体迁移未完成。
-
-数值解析补正：旧JSON.parse接受1e309为非有限数，随后字符串过滤会丢弃数字但保留其它字符串；原WinRT整数组解析失败会错误清空。历史清单现复用finiteToolJson，仅在解析前将非有限数字变为null并规范有限小数，字符串保持不变，非法JSON数字语法仍拒绝。真实压缩库夹具改为包含1e309及-1e-9999；真实压缩旧库CTest通过12.37秒；来源1266文件、编辑器749源码及架构309目标检查通过。正式Release构建退出0，日志build/history-numeric-official-build.log；exe SHA256 C43480F34CA6758A8A95F3C72EDD2DA49D9ABA13AF6F1BA3D389977332CCFDCA。

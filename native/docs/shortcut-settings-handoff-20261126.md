@@ -1,9 +1,0 @@
-# 自定义快捷键跨版本承接（2026-11-26）
-
-实际来源 legacy/src/renderer/src/core/shortcuts.ts 的 loadShortcutBindings、loadLegacyShortcuts、parseShortcutEntries、assignShortcutBinding、createShortcutSettingsFile；依赖shortcut-contracts/tool-shortcut-ids/storage。原生有完整快捷键编辑与shortcuts-v2.json读取，但旧浏览器记录此前没有进入承接转换。
-
-扩展现有工具数据normalizer资源，直接打包实际旧版纯加载逻辑，在同一个既有隔离QuickJS上下文模型中用内存Storage运行；不复制迁移算法，不创建隐藏浏览器，不改旧localStorage。承接moonsprite.shortcuts.*键及迁移标记，保留v2优先、v1回退、快捷工具别名、多绑定/清空、冲突派发和历史键位升级。输出实际有效绑定，标记resolved=true，交给已有原生decode/encode再写shortcuts-v2.json，正常启动与显式导入共同接线。
-
-移除原生decode额外64绑定/256字节单绑定配额，避免旧版合法列表被拒绝；总JSON1MiB预算继续明确。原生已有文件优先，旧数据归档；导入后用户修改/删除不被重新覆盖。资源总大小/隔离运行预算沿用既有normalizer。必要原生适配：旧v1加载可能保留既有冲突组合；普通导入器再次assign会删掉一项，因此原生encode标记resolved=true，读取此标记仅安装已解析状态，不重新分配冲突。无标记文件继续原有分配，正常交互assign仍按原规则；格式仍v2。
-
-对照由独立Node原模块图执行实际旧函数，与打包版本逐字JSON比较，再由真实QuickJS和原生快捷键接收器逐项比较全部原生目录的有效绑定。覆盖旧v1/v2、损坏回退、迁移标记、别名、冲突、多绑定/禁用、描边历史迁移与70绑定。压缩LevelDB检查正式转换/修改/删除保护。真实QuickJS及原生全目录接收检查、实际压缩LevelDB两项CTest通过11.11秒。曾出现既有刷子优先级夹具失败，增加错误输出后未复现，未据此宣称根因已修复。原快捷键模型CTest0.60秒通过；来源1266文件、编辑器749源码及架构309目标检查通过，定向差异无空白错误。唯一正式Release构建退出0，日志build/shortcut-handoff-official-build.log，exe SHA256 0D792E2012D75933CFCC378F026CA0756EA517A0F0480DECCDD1763DCEE876D1，桌面仍停止，整体未完成。

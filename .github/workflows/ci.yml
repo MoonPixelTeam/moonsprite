@@ -2,8 +2,9 @@ name: MoonSprite CI
 
 on:
   push:
-    branches: [main]
+    branches: [legacy]
   pull_request:
+    branches: [legacy]
   workflow_dispatch:
 
 permissions:

@@ -1,7 +1,0 @@
-# 最近保存／导出路径承接（2026-11-26）
-
-来源export-settings.ts的loadRecentExportPaths/loadRecentSavePaths。直接将实际旧版纯函数及storage依赖加入现有工具数据normalizer，在隔离QuickJS内存Storage运行；不访问用户旧库之外的宿主服务。承接路径trim、按locale小写去重、原序前十项及无效日期回退，正常/显式旧库导入写入已有recent-export/save-paths-v1.txt。
-
-原生格式新增版本2标记已规范化记录，保留旧版Date.parse接受的日期字符串（如仅日期或无毫秒ISO）；旧版本1保留现有严格ISO检查。记录新路径时写版本2，防止后续保存清空导入日期。换行路径／日期无法由行格式表达时明确失败。原生现有记录、修改和删除由既有导入账本保护。
-
-独立Node原模块图与打包逻辑对照8组输入；真实QuickJS和原生接收器逐项比对，含损坏schema、非法条目、大小写重复、Unicode、有效非严格ISO日期、无效日期和14项截断。压缩旧库验证保存及导出两类接线。两项CTest通过15.40秒。首次变量重名编译错误已修正。来源1266文件、编辑器749源码及架构309目标检查通过。唯一正式Release构建退出0，日志build/recent-path-handoff-official-build.log；exe SHA256 9EA48ECBB6D86B14B67C5CAF3C528150E1A5C5D0906D940D36A0240A0AFC0F27。导出预设及逐工程导出设置仍需独立承接，桌面停止，整体未完成。
