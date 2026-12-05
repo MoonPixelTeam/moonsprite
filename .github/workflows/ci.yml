@@ -1,71 +1,34 @@
-name: MoonSprite CI
+name: MoonSprite Native CI
 
 on:
   push:
-    branches: [main]
+    branches: [dev, main]
   pull_request:
+    branches: [dev, main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  main-audit:
-    if: github.event_name == 'push'
-    runs-on: windows-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.9.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm check:maintenance
-
   windows:
-    if: github.event_name != 'push'
     runs-on: windows-latest
-    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: native
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-python@v5
         with:
-          version: 11.9.0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - id: scope
-        run: node scripts/ci-scope.mjs
-      - run: pnpm check:maintenance
-      - if: steps.scope.outputs.web == 'true'
-        run: pnpm typecheck
-      - if: steps.scope.outputs.web == 'true'
-        run: pnpm test
-      - if: steps.scope.outputs.rust == 'true' || steps.scope.outputs.thumbnail == 'true'
-        uses: dtolnay/rust-toolchain@stable
-      - if: steps.scope.outputs.rust == 'true' || steps.scope.outputs.thumbnail == 'true'
-        uses: Swatinem/rust-cache@v2
-      - if: steps.scope.outputs.thumbnail == 'true'
-        run: pnpm build:thumbnail
-      - if: steps.scope.outputs.rust == 'true'
-        run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
-      - if: steps.scope.outputs.rust == 'true'
-        run: cargo check --manifest-path src-tauri/Cargo.toml
-      - if: steps.scope.outputs.thumbnail == 'true'
-        run: cargo fmt --check --manifest-path src-tauri/thumbnail-provider/Cargo.toml
-      - if: steps.scope.outputs.web == 'true'
-        run: pnpm build:web
+          python-version: '3.12'
+      - run: python scripts/prepare-legacy-reference.py
+      - run: python scripts/check-editor-boundaries.py
+      - name: Prepare pinned WebM source for architecture checks
+        run: |
+          git clone --depth 1 --branch v1.15.2 https://github.com/webmproject/libvpx.git .cache/libvpx-1.15.2
+          if ($LASTEXITCODE -ne 0 -or (git -C .cache/libvpx-1.15.2 rev-parse HEAD) -ne 'd168454ecd099805c675d4a98c66f4891373302a') {
+            throw 'libvpx source does not match the pinned revision'
+          }
+      - run: python scripts/check-architecture-boundaries.py

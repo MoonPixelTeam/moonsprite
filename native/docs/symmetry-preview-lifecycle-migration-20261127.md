@@ -1,0 +1,13 @@
+# 对称轴预览、提交与取消生命周期（2026-11-27）
+
+实际旧workspace-commands-tool.ts区分previewSymmetryCenter（只改DocumentSession.symmetryCenter，mutateActive false）和setSymmetryCenter（另写document.displaySettings、保存视图，metadata变更）。canvas-pointer-up.ts正常结束时setSymmetryCenter；useCanvasInteractionCancel.ts仅清空symmetryDragRef，并不恢复起点；canvas-symmetry-move.ts在轴锁定且Ctrl释放时仅停止/释放捕获，也不写工程元数据。CanvasStage的偏好变更同步同样仅清空drag。
+
+此前原生每次拖动调用setSymmetryCenter(false)直接改可编码中心；即使revision不变，工程/恢复/历史编码和快照仍会捕获预览。原生取消则恢复起点，锁定Ctrl停止又走了正常提交，两者与实际旧版不同。
+
+本轮在现有Document所有者内将运行时预览与已提交中心分开：symmetryCenter继续为UI/绘制消费的当前中心，storedSymmetryCenter只返回工程值，previewSymmetryCenter仅更新运行时预览，不推进修订/历史/统计。正常setSymmetryCenter提交后清理预览；setImportedSymmetryCenter重置预览并保留原有限小数。既有setSymmetryCenter(metadata=false)继续表示不计统计的直接设置，原初始化/历史夹具语义不改；拖动改用专用preview API。
+
+项目编码、DocumentSnapshot捕获/匹配和SaveVersion前后台回执全部读取stored值，避免预览泄漏或把未提交会话变化误算成旧保存失败。几何笔刷离屏draft沿用当前live预览，保持既有工具结果。每个文档实例自有运行时预览，复制到后台序列化的快照只带工程中心。取消/Escape/失焦/丢捕获和Ctrl锁定结束清理手势并保留当前会话预览，不写工程；正常释放提交一次元数据。原有画布/重复映射、锁定、轴算法和像素不改。
+
+新增project-save实际生产编码检查包括：预览时普通/恢复/历史归档重开仍是原工程中心；冻结快照在会话预览变动时仍匹配并保存原中心；SaveVersion匹配未受预览影响，提交后旧版本失效；预览不改dirty/revision/history，提交一次推进修订；导入精确坐标覆盖预览，非有限值拒绝不改现值。既有GUI取消断言更新为会话预览保留/工程中心和修订保持，本轮仅编译，桌面仍停止。
+
+完整project-save CTest通过1.17秒（总1.24秒），日志 `build/symmetry-preview-lifecycle-ctest.log`，涵盖新增三编码/快照/回执与原保存测试。来源1273文件、编辑器753源码、架构753源码/310目标及修改diff检查通过。首轮构建与最终源码增量确认均退出0，最终日志 `build/symmetry-preview-lifecycle-final-build.log`；唯一正式exe SHA256为 `09AC70CA30D56EDEF4A6D724BEC11A9EB8ABC5E1CF67409642D08879D79687ED`。新增夹具按既有Windows栈限制使用独立noinline帧，保存输入更新在测试目标编译前完成；最终增量没有再次编译测试/核心源码，未重复不变测试。此处不把真实输入捕获/系统失焦/多DPI或全部保存组合写成已验收，整体迁移继续INCOMPLETE。

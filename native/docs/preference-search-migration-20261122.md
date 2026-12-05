@@ -1,0 +1,21 @@
+# 首选项搜索原生迁移（2026-11-22）
+
+承接原先缺失的首选项侧栏搜索入口。实际legacy来源为PreferencesDialog.tsx的query、normalizedQuery、PREFERENCE_SEARCH_KEYS及general附加词条，PreferenceSearchContext.searchText，FormField／PreferenceToggle／SettingsSectionHeader／SettingsNavigation与styles.css的search-unmatched规则。旧版搜索只淡化不匹配项，不过滤、不禁用、不重排，也不自动切换类别；输入值、布尔状态及选项description不属于searchText。当前原生界面仍为zh-CN，本轮不宣称完成九语言切换或字体覆盖。
+
+make-preference-search-data.cjs用Node内置类型擦除执行实际搜索表、快捷命令元数据和语言对象；提取当前实际非嵌套FormField及toggle调用中的标签／提示／选项文案，生成14类导航语料、87份字段文案和83个实际preferences属性路径别名。别名让原生既有标签的必要措辞适配仍能复用对应旧提示。未知动态输入值不纳入索引；明确取消的独立自定义工具栏、本地历史及拖拽灵敏度词条排除。原生当前类别补充自身显示的标签与选项（包含独立数位板页），不靠手写另一套搜索关键词。
+
+数据只生成到native/build/native-preference-search-resources并复制到唯一正式Release/assets；不在产品中执行React、HTML或DOM，不增加WebView。CMake资源目标每次构建核对实际旧源码，copy_if_different避免相同产物反复复制。没有安装新依赖，最终脚本不依赖TypeScript编译API。
+
+输入框复用DialogBackground<PixelEntry>及既有placeholder API，固定在侧栏分类上方，20px高度／2px相关间距，Fusion10px和默认2×不变；类别与正文继续原生滚动。模态命中接线包含该输入框，滚轮不会通过搜索框滚动分类。查询在打开时清空，不写入偏好；关闭、Cancel／Apply、选项原有启用条件与实际设置语义保留。
+
+匹配按实际JS规则修剪ECMAScript空白后进行zh-CN Unicode小写转换，内部空白不折叠，零宽空格不误当空白。复用既有Windows系统ICU加载方式，显式系统DLL解析避免绑定Skia私有ICU；固定语料按原文缓存小写，用户查询不进入该语料缓存。不是ASCII限定或正则近似匹配。
+
+非匹配标准设置控件采用现有Skia/Graphics分组合成：正文0.58、分类0.62／悬停0.86／选中0.78；默认无搜索不增加分组合成层。原生像素材质和字体继续使用，未用disabled外观替代搜索。实际旧版未包在preference-settings-group中的主题／预设区域保留原先不淡化字段的行为。背景恢复直接复用MIT UI/laf透明控件机制，搜索清空后恢复控件原透明状态，避免局部重绘反复叠加alpha。状态文字只说明不匹配项已淡化，不把原本不可用的设置说成已启用。
+
+唯一正式Release最终构建退出0（build/preference-search-final-build.log）。最新实际--preferences-catalog-check退出0：既有720×600／1280×960全页、滚动和提示检查，以及实际搜索控件模态可用、中文／英文与选项匹配、Unicode大小写／空白、分类切换、不隐藏／禁用／重排／自动跳页、淡化控件仍能修改草稿、Cancel保存基线与关闭重开清空、作品／历史隔离。0.58分组alpha按实际控件位图逐像素比较，最大取整差1；实际淡化控件局部重绘与整窗像素严格相等，非简单检查属性值。最新--reset-preferences-check退出0，无新增测试目标或全量回归。
+
+已查看正式程序真实控件树离屏图build/Release/preferences-search.bmp：左侧搜索与分类留在原布局，中文匹配清晰，其余项原位淡化，正文滚动和底部操作保留。图像不是物理桌面截图。实际旧版searchText和String.trim／toLocaleLowerCase由Node执行，布尔／input value／description排除、数字／分组／选项label及四组Unicode查询对照存于build/preference-search-legacy-oracle.json；50个当前FormField元素均定位。诊断用匹配状态位于build/Release/preference-search-row-states.txt，仅smoke模式写测试查询。
+
+过程记录：首次构建因新增CONFIGURE_DEPENDS生成的VerifyGlobs命令未引用含&的工作区路径而失败，已改为资源目标直接生成并显式重新配置；未迁出工程、删除缓存或改发布目录。首轮实际检查在透明度比较处捕获空控件，是此前窄弹窗夹具布局遗留，改为明确正常几何及滚动到实际可见控件，未放宽alpha断言。之后图像发现重复重绘使不匹配控件变亮，按UI/laf父背景恢复机制修正，并保留严格局部／整窗一致性回归；不是删除失败断言使检查通过。
+
+来源1108文件及证据快照、架构671源码／291目标、Editor边界及diff检查通过。旧源码／文案沿用MoonSprite源可用许可内部开发条款，Skia／MIT UI等继续各自许可；无新图标、版本修改、发布或用户数据清理。此模块的上述原生搜索接线与定向验收收拢，物理键鼠／IME、多DPI、完整多语言及长期替换验收保留，整体迁移仍INCOMPLETE。

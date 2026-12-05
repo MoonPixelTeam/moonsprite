@@ -1,0 +1,72 @@
+{
+  "scope": "Actual legacy locale catalogs against configured Fusion plus missing-only 10px fallback; catalog coverage only, not UI reachability or rendered visual acceptance.",
+  "fontPath": "native/assets/fonts/fusion-pixel-10px-monospaced-zh_hans.bdf",
+  "fallbackPath": "native/assets/fonts/moonsprite-ui-fallback-10px.bdf",
+  "primaryGlyphs": 25314,
+  "fontGlyphs": 25381,
+  "rows": [
+    {
+      "locale": "zh-CN",
+      "messageCount": 3397,
+      "missingDistinct": 0,
+      "missingOccurrences": 0,
+      "characters": []
+    },
+    {
+      "locale": "en-US",
+      "messageCount": 3397,
+      "missingDistinct": 0,
+      "missingOccurrences": 0,
+      "characters": []
+    },
+    {
+      "locale": "ja-JP",
+      "messageCount": 3397,
+      "missingDistinct": 0,
+      "missingOccurrences": 0,
+      "characters": []
+    },
+    {
+      "locale": "ko-KR",
+      "messageCount": 3397,
+      "missingDistinct": 0,
+      "missingOccurrences": 0,
+      "characters": []
+    },
+    {
+      "locale": "fr-FR",
+      "messageCount": 3397,
+      "missingDistinct": 0,
+      "missingOccurrences": 0,
+      "characters": []
+    },
+    {
+      "locale": "de-DE",
+      "messageCount": 3397,
+      "missingDistinct": 0,
+      "missingOccurrences": 0,
+      "characters": []
+    },
+    {
+      "locale": "es-ES",
+      "messageCount": 3397,
+      "missingDistinct": 0,
+      "missingOccurrences": 0,
+      "characters": []
+    },
+    {
+      "locale": "pt-BR",
+      "messageCount": 3397,
+      "missingDistinct": 0,
+      "missingOccurrences": 0,
+      "characters": []
+    },
+    {
+      "locale": "ru-RU",
+      "messageCount": 3397,
+      "missingDistinct": 0,
+      "missingOccurrences": 0,
+      "characters": []
+    }
+  ]
+}

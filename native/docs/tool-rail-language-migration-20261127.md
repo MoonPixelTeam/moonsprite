@@ -1,0 +1,12 @@
+# 工具栏主项、弹出组与手柄语言承接（2026-11-27）
+
+实际旧railToolCatalog使用activeToolPresentation，后者按tool/selection/shape/line/fill/move类别选择locales/editor-tools.ts中的label/description。ToolRailSlots提示还包含当前快捷键（或common.unset）、tools.shortcut模板及工具组的中/英文长按说明。EditorToolRail手柄使用tools.moveToolbar。原生主项、弹出项和手柄仍用固定中文，缺少说明及完整当前绑定提示。
+
+本轮在现有语言资源生成器直接读取实际旧editor-tools导出表，并从原生登记的29工具身份分解类别/子项，生成label/description对应九语言；任何缺失直接失败，不以手工翻译或中文回退代替。组长按说明保留旧ToolRailSlots明确的中文/其它语言英文规则。全部消息沿用现有preferences-language资源加载器，不增加运行时JS或工具UI架构。
+
+主工具项状态按当前primary tool和语言读取；工具组弹出项使用同源名称。提示包含工具说明及当前自定义全部绑定，无绑定使用原旧common.unset，经tools.shortcut模板拼接；主组提示增加旧长按/右键说明。弹出组TooltipManager归弹窗所有，主项复用现有编辑器提示管理器。拖动手柄不再只注册一次固定中文，布局/语言更新时使用实际tools.moveToolbar。大图标快捷键覆盖、激活/禁用、长按、右键、移动四方向几何及图标素材不变。没有接入旧已取消的工具栏内容自定义功能。
+
+直接加载实际旧九语言工具表，与生成资源核对29×2×9=522个名称/说明全部一致。构建资源复制到Release沿用现有生成目标；Release/assets与生成资源字节一致，手柄/快捷键模板/未设置/组提示均有九语言值，语言资源SHA256为 `5033b3f795f92aa8b2f07e6b292a89ee4d417a3b6efb19c88fcd7371266c71fe`。来源1273文件、编辑器753源码依赖及diff检查通过。最终正式Release构建退出0，日志 `build/tool-rail-language-accepted-build.log`；唯一正式exe SHA256为 `CE05C6B3BD1F5FF3E3FBB53332FF84517009B20CF9074CEB2D7ECFFBD977A0B8`。新增实际主项hover/九语言缺键检查至现有tool rail smoke，本轮仅编译，桌面保持停止。资源字节/源码核对不证明提示实际显示/换行/鼠标或DPI验收。整体迁移仍INCOMPLETE。
+
+
+编译中先后暴露两处原生接线错误：通过PopupWindow基类引用访问派生ToolFlyout的tips成员，已在已知创建类型处取得派生引用；匿名辅助函数访问私有assets/runtimePreferences，已把语言初始化移回Editor成员，仅向辅助函数提供已有公开状态。失败日志tool-rail-language-build.log和tool-rail-language-final-build.log保留，最终以tool-rail-language-accepted-build.log为准。未因此修改工具行为或扩大成员可见性。

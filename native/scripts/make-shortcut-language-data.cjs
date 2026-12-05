@@ -1,0 +1,13 @@
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const {stripTypeScriptTypes}=require('node:module'),{createLegacySourceLoader}=require('./legacy-source-loader.cjs');
+const root=path.resolve(__dirname,'../..'),base=path.join(root,'legacy/src/renderer/src'),loader=createLegacySourceLoader(base);
+const locales=['zh-CN','en-US','ja-JP','ko-KR','fr-FR','de-DE','es-ES','pt-BR','ru-RU'];
+const catalogs=Object.fromEntries(locales.map(locale=>[locale,Object.values(loader.load(path.join(base,'locales',locale+'.ts'))).find(value=>value&&'shortcuts.title' in value)]));
+const sourceKeys=new Map([...Object.entries(catalogs['en-US']),...Object.entries(catalogs['zh-CN'])].map(([key,value])=>[value,key]));
+const tools=loader.load(path.join(base,'core/tool-shortcut-ids.ts'));
+const source=fs.readFileSync(path.join(base,'locales/shortcuts.ts'),'utf8');
+const context=vm.createContext({...tools,translateSourceText:(locale,text)=>{const key=sourceKeys.get(text);return key?catalogs[locale][key]??catalogs['zh-CN'][key]??key:'';}});
+vm.runInContext(stripTypeScriptTypes(source).replace(/^import .*$/gm,'').replace(/^export /gm,'')+';globalThis.labels={commands:shortcutLabelsByLocale,groups:shortcutGroupLabelsByLocale};',context);
+const result={locales,translations:locales.map(locale=>({keys:catalogs[locale],commands:context.labels.commands[locale],groups:context.labels.groups[locale]})),legacyInputs:[...loader.inputs,'locales/shortcuts.ts','core/localization.ts']};
+if(result.translations.some(v=>!v.commands||!v.groups))throw Error('Missing shortcut translations');
+const out=path.resolve(process.argv[2]||path.join(root,'native/build/shortcut-language.json'));fs.mkdirSync(path.dirname(out),{recursive:true});fs.writeFileSync(out,JSON.stringify(result));console.log('Actual legacy shortcut labels and UI messages generated for nine locales');
