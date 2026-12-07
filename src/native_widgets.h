@@ -148,7 +148,9 @@ struct Skin {
 // declare a layout floor, so neither background nor minimum size can be omitted.
 class PixelDialog : public PixelPopupWindow {
   const Skin& dialogSkin_;
+  bool menuFrame_=false;
 public:
+  void useMenuFrame();
   PixelDialog(const Skin& skin, const std::string& text,
               ClickBehavior click=ClickBehavior::DoNothingOnClick,
               EnterBehavior enter=EnterBehavior::DoNothingOnEnter)
@@ -303,6 +305,7 @@ public:
   int contentWidth() const; // Logical pixels, including padding, unit and caret.
   int widthForValue(const std::u32string& value) const;
   int currentContentWidth() const;
+  bool hasFixedContentWidth() const {return fixedContentWidth_>0;}
   void setFixedContentWidth(int width) { fixedContentWidth_=std::max(0,width); }
   std::function<void()> accept, cancel, blur, focus, hover;
   std::u32string suffix;

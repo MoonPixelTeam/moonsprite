@@ -1,3 +1,4 @@
+#include "raster_memory.h"
 #include "document.h"
 #include <algorithm>
 #include <set>
@@ -13,7 +14,7 @@ std::u32string Document::linkedLayerCopyName(const std::string& key,const std::u
 }
 std::string Document::createLinkedLayer(const std::string& id){
  if(!canCreateLinkedLayer(id))return {};commitFloatingPaste();cancelStroke();cancelLayerOpacity();if(!canCreateLinkedLayer(id))return {};
- const auto& state=timeline_.state();std::uint64_t bytes=0;for(const auto& c:state.cels)if(c.surface){const auto size=std::uint64_t(c.surface->pixels.size())*sizeof(Pixel);bytes+=size;if(c.layerId==id)bytes+=size;}if(bytes>256ull*1024*1024)throw std::length_error("Linked layer pixel memory limit reached");const auto source=state.layers[timeline_.layerIndex(id)];Edit e{{},state_,nextState_};captureGroupEdit(e,false);captureGroupEdit(e,true);auto next=nextLayerId_;std::string newId;do{newId="layer-native-"+std::to_string(identity_)+"-"+std::to_string(++next);}while(timeline_.hasLayer(newId)||findGroup(newId));const auto key=source.linkedContentId.empty()?"layer-link-"+std::to_string(identity_)+"-"+std::to_string(next):source.linkedContentId;
+ const auto& state=timeline_.state();std::uint64_t bytes=0;for(const auto& c:state.cels)if(c.surface){const auto size=std::uint64_t(c.surface->pixels.size())*sizeof(Pixel);bytes+=size;if(c.layerId==id)bytes+=size;}if(bytes>raster_memory::byteLimit())throw std::length_error("Linked layer pixel memory limit reached");const auto source=state.layers[timeline_.layerIndex(id)];Edit e{{},state_,nextState_};captureGroupEdit(e,false);captureGroupEdit(e,true);auto next=nextLayerId_;std::string newId;do{newId="layer-native-"+std::to_string(identity_)+"-"+std::to_string(++next);}while(timeline_.hasLayer(newId)||findGroup(newId));const auto key=source.linkedContentId.empty()?"layer-link-"+std::to_string(identity_)+"-"+std::to_string(next):source.linkedContentId;
  auto color=source.linkedContentId.empty()?std::optional<Pixel>{nextAvailableLayerDisplayColor(state,layerDisplayColors_)}:source.displayColor;if(!color)color=nextAvailableLayerDisplayColor(state,layerDisplayColors_);
  auto copy=source;copy.id=newId;copy.linkedContentId=key;copy.name=source.linkedContentId.empty()?source.name+U" 关联1":linkedLayerCopyName(key,source.name);copy.displayColor=color;auto& layers=e.layerHistory.afterLayerStructure->layers;for(auto& l:layers)if(l.id==id||l.linkedContentId==key){l.linkedContentId=key;l.displayColor=color;}const auto at=std::find_if(layers.begin(),layers.end(),[&](const auto& l){return l.id==id;});layers.insert(at,copy);
  std::map<std::string,std::string> celIds;for(const auto& c:state.cels)if(c.layerId==id)celIds[c.id]="cel-"+newId+"-"+c.frameId;

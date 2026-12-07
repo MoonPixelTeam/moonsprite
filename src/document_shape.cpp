@@ -1,3 +1,4 @@
+#include "raster_memory.h"
 #include "document.h"
 #include "raster_geometry.h"
 #include "raster_pixel_edit.h"
@@ -8,15 +9,15 @@
 #include <map>
 namespace moon {
 namespace {
-constexpr std::size_t shapeLimit=256*1024*1024;
-void shapeBytes(std::size_t& used,std::size_t n){if(n>shapeLimit-used)throw std::length_error("Shape exceeds document pixel budget");used+=n;}
-void shapePixels(std::size_t& used,std::size_t n){if(n>(shapeLimit-used)/sizeof(Pixel))throw std::length_error("Shape exceeds document pixel budget");used+=n*sizeof(Pixel);}
+inline std::size_t shapeLimit() noexcept{return raster_memory::byteLimit();}
+void shapeBytes(std::size_t& used,std::size_t n){if(n>shapeLimit()-used)throw std::length_error("Shape exceeds document pixel budget");used+=n;}
+void shapePixels(std::size_t& used,std::size_t n){if(n>(shapeLimit()-used)/sizeof(Pixel))throw std::length_error("Shape exceeds document pixel budget");used+=n*sizeof(Pixel);}
 raster::Rect64 shapeUnion(raster::Rect64 a,raster::Rect64 b){return {std::min(a.left,b.left),std::min(a.top,b.top),std::max(a.right,b.right),std::max(a.bottom,b.bottom)};}
 bool shapeEmpty(raster::Rect64 r){return r.right<=r.left||r.bottom<=r.top;}
 void indexedShapeGeometry(std::size_t& used,int width,int height){
  if(width<1||height<1)return;
  const auto count=std::uint64_t(width)*height;
- if(count>(shapeLimit-used)/4)throw std::length_error("Shape raster exceeds document pixel budget");
+ if(count>(shapeLimit()-used)/4)throw std::length_error("Shape raster exceeds document pixel budget");
  shapeBytes(used,std::size_t(count)*4);
 }
 std::optional<SelectionMask> indexedShapeMask(const ShapeSpec& spec,int cw,int ch,std::size_t& used){
@@ -131,7 +132,7 @@ bool Document::updateIndexedBrushPath(const std::vector<SelectionPoint>& points,
 
  std::size_t used=0;for(const auto& c:timeline_.state().cels)if(c.surface)shapePixels(used,c.surface->pixels.size());
  const auto count=std::size_t(width_)*height_;for(int i=0;i<10;++i)shapePixels(used,count);
- if(points.size()>(shapeLimit-used)/sizeof(SelectionPoint))throw std::length_error("Geometric path exceeds document pixel budget");shapeBytes(used,points.size()*sizeof(SelectionPoint));
+ if(points.size()>(shapeLimit()-used)/sizeof(SelectionPoint))throw std::length_error("Geometric path exceeds document pixel budget");shapeBytes(used,points.size()*sizeof(SelectionPoint));
  brush.size=std::clamp(brush.size,1,64);brush.opacity=std::clamp(brush.opacity,0,100);
  const auto imageStamp=image?std::optional<ImageBrushStamp>{prepareImageBrushStamp(*image,brush.size,angle)}:std::nullopt;
  const auto footprint=selectionBrushFootprint(brush,angle);
@@ -146,7 +147,7 @@ bool Document::updateIndexedBrushPath(const std::vector<SelectionPoint>& points,
  auto ensure=[&](raster::Rect64 r){r={std::max<std::int64_t>(0,r.left),std::max<std::int64_t>(0,r.top),std::min<std::int64_t>(width_,r.right),std::min<std::int64_t>(height_,r.bottom)};if(shapeEmpty(r))return false;if(r.left>=geometry.left&&r.top>=geometry.top&&r.right<=geometry.right&&r.bottom<=geometry.bottom)return true;const raster::Rect64 padded{std::max<std::int64_t>(0,r.left-64),std::max<std::int64_t>(0,r.top-64),std::min<std::int64_t>(width_,r.right+64),std::min<std::int64_t>(height_,r.bottom+64)};requested=requested?shapeUnion(*requested,padded):padded;geometry=placeholder?padded:shapeUnion(geometry,padded);placeholder=false;return true;};
  bool allowed=false;if(!centers.empty()){auto bounds=stampRect(centers.front());for(auto p:centers)bounds=shapeUnion(bounds,stampRect(p));allowed=ensure(symmetric(bounds));}
  std::vector<unsigned char> enabled(centers.size());if(allowed)for(std::size_t i=0;i<centers.size();++i)enabled[i]=ensure(symmetric(stampRect(centers[i])));
- std::optional<timeline::Surface> expanded;if(source&&requested){expanded=raster::expanded(*source,*requested,shapeLimit-used);if(expanded)shapePixels(used,expanded->pixels.size());}
+ std::optional<timeline::Surface> expanded;if(source&&requested){expanded=raster::expanded(*source,*requested,shapeLimit()-used);if(expanded)shapePixels(used,expanded->pixels.size());}
  const auto* prepared=expanded?&*expanded:source;
  const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);
  auto packed=prepared?sparseFillCanvas(*prepared):std::vector<Pixel>(count);const auto baseline=packed;std::vector<Pixel> display(count);
@@ -202,7 +203,7 @@ bool Document::updateSparseShape(const ShapeSpec& spec,Pixel color){
  std::optional<SelectionMask> sourceMask;ShapeSpec local=spec;int dw=0,dh=0;
  if(!shapeEmpty(domain)){
   dw=raster::coordinate(domain.right-domain.left);dh=raster::coordinate(domain.bottom-domain.top);local.start.x-=domain.left;local.start.y-=domain.top;local.end.x-=domain.left;local.end.y-=domain.top;local.bounds.x-=domain.left;local.bounds.y-=domain.top;for(auto& p:local.polygonPath){p.x-=int(domain.left);p.y-=int(domain.top);}for(auto& p:local.polygonContour){p.x-=int(domain.left);p.y-=int(domain.top);}
-  if(!line){const auto count=std::size_t(dw)*dh;if(count>(shapeLimit-used)/3)throw std::length_error("Shape raster exceeds document pixel budget");shapeBytes(used,count*3);sourceMask=shapeMask(local,dw,dh);}
+  if(!line){const auto count=std::size_t(dw)*dh;if(count>(shapeLimit()-used)/3)throw std::length_error("Shape raster exceeds document pixel budget");shapeBytes(used,count*3);sourceMask=shapeMask(local,dw,dh);}
  }
  shapeBytes(used,std::size_t(width_)*height_);
  auto eachSource=[&](auto&& emit){
@@ -228,7 +229,7 @@ bool Document::commitSparseShape(){
  if(!sparseGradientSourceValid()){cancelGradient();return false;}const auto& g=*gradient_;const auto resolved=timeline_.resolveSurface(g.celId);if(resolved.issue!=timeline::LinkIssue::None||!resolved.source||!resolved.surface)throw std::logic_error("Invalid shape owner");const auto& source=*resolved.surface;
  std::size_t used=0;for(const auto& c:timeline_.state().cels)if(c.surface)shapePixels(used,c.surface->pixels.size());shapePixels(used,g.sparse->canvas.size());shapePixels(used,g.preview.size());if(g.indexedDisplay)shapePixels(used,g.indexedDisplay->size());if(g.shapePaintMask)shapeBytes(used,g.shapePaintMask->mask.size());
  std::optional<timeline::Surface> candidate;
- if(g.shapeExpansion){const auto& r=*g.shapeExpansion;candidate=raster::expanded(source,{r.x,r.y,std::int64_t(r.x)+r.width,std::int64_t(r.y)+r.height},shapeLimit-used);if(candidate)shapePixels(used,candidate->pixels.size());}
+ if(g.shapeExpansion){const auto& r=*g.shapeExpansion;candidate=raster::expanded(source,{r.x,r.y,std::int64_t(r.x)+r.width,std::int64_t(r.y)+r.height},shapeLimit()-used);if(candidate)shapePixels(used,candidate->pixels.size());}
  const auto& prepared=candidate?*candidate:source;
  auto beforeAt=[&](int x,int y){return raster::readWorld(prepared,x,y);};
  auto afterAt=[&](int x,int y){return selectionContains(g.shapePaintMask,x,y)?g.preview[std::size_t(y)*width_+x]:beforeAt(x,y);};
@@ -238,7 +239,7 @@ bool Document::commitSparseShape(){
  if(changed){
   edit.contentHistory.targetCelId=g.celId;edit.beforeSelection=edit.afterSelection=selectedFrames_;edit.contentHistory.pixelAddress=PixelAddressSpace{width_,height_,raster::coordinate(std::int64_t(prepared.storageOriginX.value_or(0))-prepared.offsetX),raster::coordinate(std::int64_t(prepared.storageOriginY.value_or(0))-prepared.offsetY)};
   if(g.indexedDisplay?(changedCount>=256&&std::size_t(dirty.w)*dirty.h<=changedCount*3):std::size_t(dirty.w)*dirty.h>=512*512){DensePixels dense{dirty.x,dirty.y,dirty.w,dirty.h,{},{}};const auto count=std::size_t(dirty.w)*dirty.h;shapePixels(used,count);shapePixels(used,count);dense.before.reserve(count);dense.after.reserve(count);for(int y=dirty.y;y<dirty.y+dirty.h;++y)for(int x=dirty.x;x<dirty.x+dirty.w;++x){dense.before.push_back(beforeAt(x,y));dense.after.push_back(afterAt(x,y));}edit.contentHistory.dense=std::move(dense);}
-  else{if(changedCount>(shapeLimit-used)/sizeof(Delta))throw std::length_error("Shape history exceeds document pixel budget");shapeBytes(used,changedCount*sizeof(Delta));edit.pixels.reserve(changedCount);const auto& m=*g.shapePaintMask;for(int y=m.y;y<m.y+m.height;++y)for(int x=m.x;x<m.x+m.width;++x)if(selectionContains(g.shapePaintMask,x,y)){const auto before=beforeAt(x,y),after=afterAt(x,y);if(before!=after)edit.pixels.push_back({std::size_t(y)*width_+x,before,after});}}
+  else{if(changedCount>(shapeLimit()-used)/sizeof(Delta))throw std::length_error("Shape history exceeds document pixel budget");shapeBytes(used,changedCount*sizeof(Delta));edit.pixels.reserve(changedCount);const auto& m=*g.shapePaintMask;for(int y=m.y;y<m.y+m.height;++y)for(int x=m.x;x<m.x+m.width;++x)if(selectionContains(g.shapePaintMask,x,y)){const auto before=beforeAt(x,y),after=afterAt(x,y);if(before!=after)edit.pixels.push_back({std::size_t(y)*width_+x,before,after});}}
   reserveHistoryEntries();
  }
  auto paint=[&](timeline::Surface& out){if(!g.shapePaintMask)return;const auto& m=*g.shapePaintMask;for(int y=m.y;y<m.y+m.height;++y)for(int x=m.x;x<m.x+m.width;++x)if(selectionContains(g.shapePaintMask,x,y))out.pixels[*raster::worldIndex(out,x,y)]=g.preview[std::size_t(y)*width_+x];};

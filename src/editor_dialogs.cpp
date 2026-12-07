@@ -4,6 +4,7 @@
 #include "native_repaint_profile.h"
 #include "lua_script_numeric_widgets.h"
 #include "ui/property.h"
+#include "ui/move_region.h"
 #include "native_tooltip_policy.h"
 #include "native_ui_motion_layers.h"
 #include "tablet_input_pad.h"
@@ -176,6 +177,22 @@ bool preferenceSearchUnmatched(ui::Widget* editor,const preferences::Item& item)
  std::u32string text=preferenceText(*editor,item.kind==preferences::Kind::Action?item.group:item.label);
  if(item.kind!=preferences::Kind::Action){for(const auto& option:item.options)text+=U" "+preferenceText(*editor,option);std::string key=item.id;for(const auto suffix:{".Select",".Number",".Text",".Color"})if(key.size()>=std::string(suffix).size()&&key.compare(key.size()-std::string(suffix).size(),std::string(suffix).size(),suffix)==0){key.resize(key.size()-std::string(suffix).size());break;}auto found=search->fields[item.section].find(U"@id:"+unicodeText(key));if(found==search->fields[item.section].end())found=search->fields[item.section].find(item.label);if(found!=search->fields[item.section].end())text+=U" "+found->second;}
  return !search->matches(std::move(text));
+}
+bool extensionActionStartsRow(std::string_view id){
+ return id=="extensions.preferences.extensions.add"||id=="extensions.app.menu.file.openScriptFolder";
+}
+bool extensionActionEndsRow(std::string_view id){
+ return id=="extensions.preferences.extensions.openFolder"||id=="extensions.common.refresh";
+}
+int extensionActionHeight(const PixelFont& font,ui::Widget& owner,int width){
+ int height=textControlHeight;
+ static const auto actions=[]{
+  std::vector<const preferences::Item*> result;
+  for(const auto& action:preferences::catalog())if(extensionActionStartsRow(action.id)||extensionActionEndsRow(action.id))result.push_back(&action);
+  return result;
+ }();
+ for(auto action:actions)height=std::max(height,int(preferenceLines(font,preferenceText(owner,action->label),std::max(1,width-12)).size())*11+8);
+ return height;
 }
 bool extensionPlaceholder(const char* id){return std::string(id)=="extensions.preferences.extensions.enable"||std::string(id)=="extensions.uninstall"||std::string(id)=="extensions.script.delete";}
 std::shared_ptr<ExtensionPreferencesProperty> extensionPanel(ui::Widget* editor){return std::dynamic_pointer_cast<ExtensionPreferencesProperty>(editor->getProperty("moonsprite.extension-preferences"));}
@@ -495,6 +512,8 @@ namespace {
 struct AdjustmentPreviewFrame final:ui::Property {
   static constexpr auto key="moonsprite.adjustment-preview-frame";
   ui::Timer timer;
+  workspace::PreviewTask<Document::GradientMapTask> task;
+  ColorAdjustment options;
   explicit AdjustmentPreviewFrame(ui::Widget& owner):ui::Property(key),timer(16,&owner){}
   ~AdjustmentPreviewFrame(){timer.stop();}
 };
@@ -570,13 +589,32 @@ void Editor::previewAdjustment(){
       invalidate();
     }
   };
-  if(smoke_){render();return;}
+  if(smoke_||std::getenv("MOONSPRITE_SYNC_ADJUSTMENT_REFERENCE")||editingLayerAdjustment_||!currentDocument().activeMaskId().empty()){render();return;}
   auto frame=std::dynamic_pointer_cast<AdjustmentPreviewFrame>(getProperty(AdjustmentPreviewFrame::key));
   if(!frame){
     frame=std::make_shared<AdjustmentPreviewFrame>(*this);
-    frame->timer.Tick.connect([render,timer=&frame->timer]{timer->stop();render();});
+    const auto owner=std::weak_ptr<Document>(activeDocument_);const auto session=currentDocument().colorAdjustmentSession();
+    frame->timer.Tick.connect([this,weak=std::weak_ptr<AdjustmentPreviewFrame>(frame),owner,session]{
+      const auto state=weak.lock();const auto document=owner.lock();if(!state)return;
+      if(!document||document!=activeDocument_||pending_!=Pending::ColorAdjustment||document->colorAdjustmentSession()!=session){state->task.cancel();state->timer.stop();return;}
+      try{
+        const auto options=state->options;
+        auto result=state->task.poll(document->identity(),[&]{return document->captureGradientMapTask();},[options](auto& task,const auto& cancelled){return Document::runColorAdjustmentTask(task,options,cancelled);});
+        if(result){state->task.acknowledge();
+          if(!result->error.empty()){status_=U"颜色调整失败："+unicodeText(result->error);invalidateRect(statusBounds());}
+          else if(!result->cancelled&&result->task&&document->publishGradientMapTask(std::move(*result->task))){
+            if(&document->displayPalette()!=&document->palette())syncPaletteButtons();ColorEditorPopup::refreshActivePalettes();
+            gfx::Region damage(canvasViewport());if(modalSurface_&&modalSurface_->isVisible()&&!ui_motion::EmbeddedEntranceLayer::active(*this)){auto interior=modalSurface_->bounds();interior.shrink(3*uiScale);damage-=gfx::Region(interior);}invalidateRegion(damage);if(previewPanel_&&previewPanel_->isVisible())previewPanel_->invalidate();
+          }
+        }
+      }catch(const std::exception& error){state->task.cancel();status_=U"颜色调整失败："+unicodeText(error.what());invalidateRect(statusBounds());}
+      if(!state->task.busy())state->timer.stop();
+    });
     setProperty(frame);
   }
+  frame->options=adjustmentSpec_;
+  if(!adjustmentPreviewEnabled_){frame->task.cancel();frame->timer.stop();render();return;}
+  frame->task.request(currentDocument().identity(),workspace::PreviewIntent::Preview,workspace::PreviewClock::now()+std::chrono::milliseconds(16));
   if(!frame->timer.isRunning())frame->timer.start();
 }
 
@@ -1695,7 +1733,7 @@ void Editor::createPreferenceCatalogControls(){
         const std::string key=item.id;
         if(key=="files.saveDirectory.Text"||key=="files.exportDirectory.Text"||key=="files.projectBackupDirectory.Text")static_cast<PixelEntry*>(widget)->setReadOnly(true);
 
-        auto change=[this,key](std::string value){try{if(key=="general.preferences.usageStatisticsEnabled")setUsageStatisticsEnabled(value=="true");quickPreferenceChanged(key,value);runtimePreferenceDraft_.set(key,std::move(value));if(key=="cursor.cursorColorMode.Select"||key=="cursor.selectionPreviewColorMode.Select"||key=="tools.gradientLineVisible"){runtimePreferences_.values[key]=runtimePreferenceDraft_.get(key);invalidate();}if(key=="theme.followSystem")followRuntimeThemeDraft(*this);if(key=="appearance.relativeLuminanceScope.Select"||key=="general.toolIconScale.Select"||key=="general.uiScale.Select")refresh();if(key.rfind("quickCommands.bar",0)==0)syncQuickPreferenceValues();if(color_editor::preferenceIndex(key)>=0)syncPreferenceCatalog();preferenceFeedback_.clear();}catch(const std::exception& e){preferenceFeedback_=unicodeText(e.what());}layoutModal();invalidateRect(dialogDisplayBounds());};
+        auto change=[this,key](std::string value){try{if(key=="general.preferences.usageStatisticsEnabled")setUsageStatisticsEnabled(value=="true");quickPreferenceChanged(key,value);runtimePreferenceDraft_.set(key,std::move(value));if(key=="cursor.cursorColorMode.Select"||key=="cursor.selectionPreviewColorMode.Select"||key=="tools.gradientLineVisible"){runtimePreferences_.values[key]=runtimePreferenceDraft_.get(key);invalidate();}if(key=="theme.followSystem")followRuntimeThemeDraft(*this);if(key=="appearance.relativeLuminanceScope.Select"||key=="general.toolIconScale.Select"||key=="general.uiScale.Select"||key=="general.interfaceFont.Select")refresh();if(key.rfind("quickCommands.bar",0)==0)syncQuickPreferenceValues();if(color_editor::preferenceIndex(key)>=0)syncPreferenceCatalog();preferenceFeedback_.clear();}catch(const std::exception& e){preferenceFeedback_=unicodeText(e.what());}layoutModal();invalidateRect(dialogDisplayBounds());};
 
         if(auto toggle=dynamic_cast<PixelSwitch*>(widget))toggle->Click.connect([change,toggle]{if(toggle->isEnabled())change(toggle->checked()?"true":"false");});
 
@@ -1807,7 +1845,7 @@ void Editor::createPreferenceCatalogControls(){
     }
 
     preferenceRowY_.resize(preferenceRows_.size());
-    auto panel=new ExtensionPreferences(font_,skin_,toolIcons_,script::executableDirectory()/"extensions",[this]{if(pending_==Pending::Preferences){layoutModal();invalidate();}},[this]{updateScriptsMenu();if(auto p=extensionPanel(this);p&&p->scripts)p->scripts->refresh();});addChild(panel);panel->setVisible(false);panel->setId("extension-preferences");setProperty(std::make_shared<ExtensionPreferencesProperty>(panel));
+    auto panel=new ExtensionPreferences(font_,skin_,toolIcons_,script::executableDirectory()/"extensions",[this]{if(pending_==Pending::Preferences){layoutModal();invalidate();}},[this]{updateScriptsMenu();if(auto p=extensionPanel(this);p&&p->scripts)p->scripts->refresh();});addChild(panel);panel->setVisible(false);panel->setId("extension-preferences");panel->actions([this]{preferenceDirectoryActionRun("extensions.preferences.extensions.add");},[this](const std::filesystem::path& path){try{std::filesystem::create_directories(path);projectFolderLauncher_(path);}catch(const std::exception& error){preferenceFeedback_=unicodeText(error.what());invalidate();}});setProperty(std::make_shared<ExtensionPreferencesProperty>(panel));
     auto scripts=new ExtensionPreferences(font_,skin_,toolIcons_,script::executableDirectory(),[this]{if(pending_==Pending::Preferences){layoutModal();invalidate();}},[this]{updateScriptsMenu();},true);addChild(scripts);scripts->setVisible(false);scripts->setId("script-preferences");extensionPanel(this)->scripts=scripts;
 
   }
@@ -1876,6 +1914,7 @@ std::string preferenceInlineTarget(const std::string& key){
 }
 
 int Editor::preferenceCatalogHeight(){
+    if(preferenceSection_==11)return 0;
 
     std::u32string group;int y=0;
 
@@ -1884,18 +1923,28 @@ int Editor::preferenceCatalogHeight(){
       if(!preferenceInlineTarget(item.id).empty())continue;
       if(group!=item.group){if(y)y+=UiSpacing::group+2*UiSpacing::related;group=item.group;y+=UiSpacing::labelHeight+UiSpacing::related;}
 
-      else y+=preferenceOptionGap;
+      else if(!extensionActionEndsRow(item.id))y+=preferenceOptionGap;
 
-      preferenceRowY_[i]=y;if(auto pad=dynamic_cast<TabletInputPad*>(preferenceRows_[i]))y+=pad->contentHeight();else {int lines=1,width=0;const int available=item.kind==preferences::Kind::Toggle?std::max(50,preferenceViewport_.w/uiScale-46):item.kind==preferences::Kind::Action?std::max(50,preferenceViewport_.w/uiScale-30):std::max(50,(preferenceViewport_.w/uiScale-10)*55/100)-4;for(auto c:preferenceText(*this,item.label)){const int next=font_.measure(std::u32string(1,c));if(width&&width+next>available){++lines;width=0;}width+=next;}y+=std::max(textControlHeight,lines*11+8);}if(std::string(item.id)=="extensions.common.refresh")if(auto p=extensionPanel(this);p&&p->scripts){p->scriptsTop=y+preferenceOptionGap;y+=preferenceOptionGap+p->scripts->contentHeight(std::max(110,preferenceViewport_.w/uiScale));}if(std::string(item.id)=="extensions.preferences.extensions.openFolder")if(auto p=extensionPanel(this)){p->top=y+preferenceOptionGap;y+=preferenceOptionGap+p->panel->contentHeight(std::max(110,preferenceViewport_.w/uiScale));}if(std::string(item.id)=="presets.addColor"){preferenceColorRowsY_=y+preferenceOptionGap;y+=int(runtimePreferenceDraft_.layerDisplayColors.size())*(textControlHeight+preferenceOptionGap);}if(std::string(item.id)=="presets.addSize"){preferenceSizeRowsY_=y+preferenceOptionGap;y+=int(preferenceSizeDraft_.size())*(textControlHeight+preferenceOptionGap);}if(std::string(item.id)=="presets.addScale"){preferenceScaleRowsY_=y+preferenceOptionGap;y+=int(preferenceScaleDraft_.size())*(textControlHeight+preferenceOptionGap);}
+      preferenceRowY_[i]=y;
+      if(extensionActionStartsRow(item.id))continue;
+      if(extensionActionEndsRow(item.id))y+=extensionActionHeight(font_,*this,(preferenceViewport_.w/uiScale-2)/2);
+      else if(auto pad=dynamic_cast<TabletInputPad*>(preferenceRows_[i]))y+=pad->contentHeight();else {int lines=1,width=0;const int available=item.kind==preferences::Kind::Toggle?std::max(50,preferenceViewport_.w/uiScale-46):item.kind==preferences::Kind::Action?std::max(50,preferenceViewport_.w/uiScale-30):std::max(50,(preferenceViewport_.w/uiScale-10)*55/100)-4;for(auto c:preferenceText(*this,item.label)){const int next=font_.measure(std::u32string(1,c));if(width&&width+next>available){++lines;width=0;}width+=next;}y+=std::max(textControlHeight,lines*11+8);}if(std::string(item.id)=="extensions.common.refresh")if(auto p=extensionPanel(this);p&&p->scripts){p->scriptsTop=y+preferenceOptionGap;y+=preferenceOptionGap+p->scripts->contentHeight(std::max(110,preferenceViewport_.w/uiScale));}if(std::string(item.id)=="extensions.preferences.extensions.openFolder")if(auto p=extensionPanel(this)){p->top=y+preferenceOptionGap;y+=preferenceOptionGap+p->panel->contentHeight(std::max(110,preferenceViewport_.w/uiScale));}if(std::string(item.id)=="presets.addColor"){preferenceColorRowsY_=y+preferenceOptionGap;y+=int(runtimePreferenceDraft_.layerDisplayColors.size())*(textControlHeight+preferenceOptionGap);}if(std::string(item.id)=="presets.addSize"){preferenceSizeRowsY_=y+preferenceOptionGap;y+=int(preferenceSizeDraft_.size())*(textControlHeight+preferenceOptionGap);}if(std::string(item.id)=="presets.addScale"){preferenceScaleRowsY_=y+preferenceOptionGap;y+=int(preferenceScaleDraft_.size())*(textControlHeight+preferenceOptionGap);}
 
     }
 
-    for(std::size_t i=0;i<preferences::catalog().size();++i){const auto target=preferenceInlineTarget(preferences::catalog()[i].id);if(target.empty())continue;for(std::size_t j=0;j<preferences::catalog().size();++j)if(target==preferences::catalog()[j].id)preferenceRowY_[i]=preferenceRowY_[j];}
+    static const auto inlineRows=[] {
+      std::vector<std::pair<std::size_t,std::size_t>> rows;
+      const auto& catalog=preferences::catalog();
+      for(std::size_t i=0;i<catalog.size();++i){const auto target=preferenceInlineTarget(catalog[i].id);if(target.empty())continue;for(std::size_t j=0;j<catalog.size();++j)if(target==catalog[j].id)rows.emplace_back(i,j);}
+      return rows;
+    }();
+    for(const auto& row:inlineRows)preferenceRowY_[row.first]=preferenceRowY_[row.second];
     return y+6;
 
   }
 
 void Editor::paintPreferenceCatalog(ui::Graphics& g,gfx::Rect modal){
+    if(preferenceSection_==11)return;
 
     const auto view=uiLogical(preferenceViewport_.offset(-bounds().origin()));
 
@@ -1983,7 +2032,7 @@ bool Editor::resetPreferences(){
   savedExportPresets_.clear();exportPresetsReadable_=true;exportPresetFeedback_.clear();if(exportPresets_.name)exportPresets_.name->setText("");if(exportPresets_.choices)updateExportPresetOptions();
   currentTools().toolBrushProfilesReadable=currentTools().inkPreferencesReadable=currentTools().dynamicsPreferencesReadable=true;
   for(auto& project:projects_)project->tools.toolBrushProfilesReadable=project->tools.inkPreferencesReadable=project->tools.dynamicsPreferencesReadable=true;
-  endRuntimeThemeDraft(*this);runtimePreferences_={};moon::setUiBodyFontScale(1);runtimePreferenceDraft_=runtimePreferences_;resetPreferencePresetDrafts();runtimePreferencesReadable_=true;
+  endRuntimeThemeDraft(*this);runtimePreferences_={};runtimePreferenceDraft_=runtimePreferences_;resetPreferencePresetDrafts();runtimePreferencesReadable_=true;
   checkerboard_={};checkerboardDraft_=checkerboard_;quickBarsConfig_=quick::defaultBars();quickBarsDraft_=quickBarsConfig_;syncQuickPreferenceValues();
   preferenceDraft_={false,true,false,0,2,1,{}};navigation_.zoomSmooth_=false;eyedropperLensEnabled_=true;eyedropperLensSize_=2;recoveryPreferences_={};
   currentPlayback().rate=1;currentPlayback().returnToStart=false;eyedropperSource_=EyedropperSource::Composite;currentTools().gradientConfirm=false;isoSettings_={};onion_={};symmetryThickness_=1;symmetryColor_=0xffff0000;symmetryLocked_=false;
@@ -2078,7 +2127,7 @@ bool Editor::applyPreferences(){
       }
 
       const bool pixelFormatChanged=runtimePreferences_.index("colorLayers.pixelFormat.Select")!=next.index("colorLayers.pixelFormat.Select");
-      runtimePreferences_=std::move(next);moon::setUiBodyFontScale(1);tooltips::setEnabled(runtimePreferences_.flag("general.tooltipsEnabled"));syncKeyDisplay(*this);ColorEditorPopup::setModePreferences(runtimePreferences_.colorEditorModes);if(pixelFormatChanged){const auto format=color_mode::PixelFormat(runtimePreferences_.index("colorLayers.pixelFormat.Select"));currentDocument().setPixelFormat(format);for(auto& project:projects_)if(project->value&&project->value!=activeDocument_)project->value->setPixelFormat(format);}
+      runtimePreferences_=std::move(next);tooltips::setEnabled(runtimePreferences_.flag("general.tooltipsEnabled"));syncKeyDisplay(*this);ColorEditorPopup::setModePreferences(runtimePreferences_.colorEditorModes);if(pixelFormatChanged){const auto format=color_mode::PixelFormat(runtimePreferences_.index("colorLayers.pixelFormat.Select"));currentDocument().setPixelFormat(format);for(auto& project:projects_)if(project->value&&project->value!=activeDocument_)project->value->setPixelFormat(format);}
       quickBarsConfig_=quickBarsDraft_;applyWorkspacePreferences();runtimePreferenceDraft_=runtimePreferences_;resetPreferencePresetDrafts();currentTools().gradientConfirm=runtimePreferences_.index("tools.gradientApplicationMode.Select")==1;
 
       for(auto& slot:projects_){slot->recovery.queue.setIntervalMinutes(d.recovery.minutes);slot->recovery.due=std::chrono::steady_clock::now()+std::chrono::milliseconds(static_cast<long long>(d.recovery.minutes*60000));}
@@ -2132,23 +2181,38 @@ void Editor::layoutPreferences(gfx::Rect modal){
     auto content=toDisplay(gfx::Rect(body.x+6,body.y+6,body.w-12,std::max(1,body.h-12)));
 
     preferenceViewport_=content;preferenceViewport_.w-=6*uiScale;
-    const int contentTotal=preferenceCatalogHeight()*uiScale;preferenceContentPixels_=std::clamp(preferenceContentPixels_,0,std::max(0,contentTotal-content.h));
+    struct GeometryLayout final:ui::Property {
+      int width=-1,section=-1,height=0;
+      GeometryLayout():ui::Property("moonsprite.preferences-geometry-layout"){}
+    };
+    const bool geometry=(sizeDrag_==SizeDrag::Modal||sizeDrag_==SizeDrag::ModalMove)&&!std::getenv("MOONSPRITE_PREFERENCE_GEOMETRY_REFERENCE");
+    auto cached=std::dynamic_pointer_cast<GeometryLayout>(getProperty("moonsprite.preferences-geometry-layout"));
+    if(!geometry){removeProperty("moonsprite.preferences-geometry-layout");cached.reset();}
+    if(geometry&&!cached){cached=std::make_shared<GeometryLayout>();setProperty(cached);}
+    int catalogHeight;
+    if(cached&&cached->width==preferenceViewport_.w&&cached->section==preferenceSection_)catalogHeight=cached->height;
+    else {catalogHeight=preferenceCatalogHeight();if(cached){cached->width=preferenceViewport_.w;cached->section=preferenceSection_;cached->height=catalogHeight;}}
+    const bool contentOverflow=catalogHeight*uiScale>content.h;
+    if(contentOverflow){
+      content.w-=6*uiScale;
+      if(preferenceSection_==11){
+        preferenceViewport_=content;
+        catalogHeight=preferenceCatalogHeight();
+      }
+    }
+    const int contentTotal=catalogHeight*uiScale;preferenceContentPixels_=std::clamp(preferenceContentPixels_,0,std::max(0,contentTotal-content.h));
 
     if(preferenceNavBar_){preferenceNavBar_->setDockBounds(PixelScrollBar::edgeBounds(nav,true));preferenceNavBar_->configure(navTotal,nav.h,preferenceNavPixels_);preferenceNavBar_->wheelStep=15*uiScale;preferenceNavBar_->setVisible(show && navOverflow);preferenceNavBar_->setEnabled(show);}
 
     if(navOverflow)nav.w-=6*uiScale;
 
-    const bool contentOverflow=contentTotal>content.h;
-
     if(preferenceContentBar_){auto trackFrame=toDisplay(gfx::Rect(body.x+2,body.y+2,body.w-4,body.h-4));preferenceContentBar_->setDockBounds(PixelScrollBar::edgeBounds(trackFrame,true));preferenceContentBar_->configure(contentTotal,content.h,preferenceContentPixels_);preferenceContentBar_->wheelStep=24*uiScale;preferenceContentBar_->setVisible(show && contentOverflow);preferenceContentBar_->setEnabled(show);}
-
-    if(contentOverflow)content.w-=6*uiScale;
 
     for(int i=0;i<14;++i){auto tab=preferenceTabs_[i];if(auto search=preferenceSearch(this)){bool matches=search->matches(preferenceText(*this,preferenceSectionTitle(i)));for(const auto& text:search->sections[i])matches=matches||search->matches(preferenceText(*this,text));searchVisual(*tab,!matches,true);}tab->setEnabled(show);tab->active=preferenceSection_==i;tab->setBounds(gfx::Rect(nav.x,nav.y+i*15*uiScale-preferenceNavPixels_,nav.w,15*uiScale));tab->paletteViewport=[nav]{return nav;};tab->setVisible(show && nav.intersects(tab->bounds()));}
 
     preferenceViewport_=content;
-    if(auto p=extensionPanel(this)){auto panel=p->panel;const bool visible=show&&preferenceSection_==11;panel->setVisible(visible);panel->setEnabled(visible);if(visible){panel->setBounds({content.x,content.y+p->top*uiScale-preferenceContentPixels_,content.w,panel->contentHeight(content.w/uiScale)*uiScale});panel->viewport(content);scrollViewports_[panel]=content;}else scrollViewports_.erase(panel);}
-    if(auto p=extensionPanel(this);p&&p->scripts){auto panel=p->scripts;const bool visible=show&&preferenceSection_==11;panel->setVisible(visible);panel->setEnabled(visible);if(visible){panel->setBounds({content.x,content.y+p->scriptsTop*uiScale-preferenceContentPixels_,content.w,panel->contentHeight(content.w/uiScale)*uiScale});panel->viewport(content);scrollViewports_[panel]=content;}else scrollViewports_.erase(panel);}
+    if(auto p=extensionPanel(this)){auto panel=p->panel;const bool visible=show&&preferenceSection_==11;panel->setVisible(visible);panel->setEnabled(visible);if(visible){panel->setBounds(content);panel->viewport(content);scrollViewports_[panel]=content;}else scrollViewports_.erase(panel);}
+    if(auto p=extensionPanel(this);p&&p->scripts){auto panel=p->scripts;const bool visible=false;panel->setVisible(visible);panel->setEnabled(visible);if(visible){panel->setBounds({content.x,content.y+p->scriptsTop*uiScale-preferenceContentPixels_,content.w,panel->contentHeight(content.w/uiScale)*uiScale});panel->viewport(content);scrollViewports_[panel]=content;}else scrollViewports_.erase(panel);}
 
     for(auto field:preferenceFields_)field->setVisible(false);
 
@@ -2159,7 +2223,7 @@ void Editor::layoutPreferences(gfx::Rect modal){
     std::ofstream searchTrace;if(auto search=preferenceSearch(this);smoke_&&search&&!search->query.empty()){searchTrace.open(assets_.parent_path()/"preference-search-row-states.txt");searchTrace<<utf8Text(search->query)<<'\n';}
     for(std::size_t i=0;i<preferenceRows_.size();++i){auto field=preferenceRows_[i];const auto& item=preferences::catalog()[i];const bool searchUnmatched=preferenceSearchUnmatched(this,item);searchVisual(*field,searchUnmatched);if(searchTrace&&item.section==preferenceSection_)searchTrace<<item.id<<' '<<searchUnmatched<<'\n';
 
-      if(item.section!=preferenceSection_||fixedExportScaleRow(item)||quickPreferenceHidden(item.id)||extensionPlaceholder(item.id)||!preferences::conditionalRowVisible(runtimePreferenceDraft_,item.id,preferenceDraft_.lens)){if(auto color=std::dynamic_pointer_cast<PreferenceColorEditor>(field->getProperty("moonsprite.preference-color-editor"))){color->trigger->setVisible(false);color->close();}field->setVisible(false);if(auto pad=dynamic_cast<TabletInputPad*>(field))pad->reset();if(auto handle=std::dynamic_pointer_cast<QuickPreferenceHandle>(field->getProperty("moonsprite.quick-preference-handle")))handle->handle->setVisible(false);continue;}
+      if(item.section==11||item.section!=preferenceSection_||fixedExportScaleRow(item)||quickPreferenceHidden(item.id)||extensionPlaceholder(item.id)||!preferences::conditionalRowVisible(runtimePreferenceDraft_,item.id,preferenceDraft_.lens)){if(auto color=std::dynamic_pointer_cast<PreferenceColorEditor>(field->getProperty("moonsprite.preference-color-editor"))){color->trigger->setVisible(false);color->close();}field->setVisible(false);if(auto pad=dynamic_cast<TabletInputPad*>(field))pad->reset();if(auto handle=std::dynamic_pointer_cast<QuickPreferenceHandle>(field->getProperty("moonsprite.quick-preference-handle")))handle->handle->setVisible(false);continue;}
 
       const int x=content.x+(labelWidth+4)*uiScale,y=content.y+preferenceRowY_[i]*uiScale-preferenceContentPixels_;
 
@@ -2167,6 +2231,11 @@ void Editor::layoutPreferences(gfx::Rect modal){
 
       if(item.kind==preferences::Kind::Action || item.kind==preferences::Kind::Toggle)rect=gfx::Rect(content.x+2*uiScale,y,content.w-6*uiScale,std::max(textControlHeight,int(preferenceLines(font_,preferenceText(*this,item.label),std::max(50,content.w/uiScale-(item.kind==preferences::Kind::Toggle?46:30))).size())*11+8)*uiScale);
 
+      if(extensionActionStartsRow(item.id)||extensionActionEndsRow(item.id)){
+        const int width=(content.w/uiScale-UiSpacing::related)/2;
+        rect={content.x+(extensionActionEndsRow(item.id)?(width+UiSpacing::related)*uiScale:0),
+          y,width*uiScale,extensionActionHeight(font_,*this,width)*uiScale};
+      }
       if(auto handle=std::dynamic_pointer_cast<QuickPreferenceHandle>(field->getProperty("moonsprite.quick-preference-handle"))){auto h=handle->handle;h->setBounds({rect.x,rect.y+(textControlHeight-15)*uiScale/2,15*uiScale,15*uiScale});h->setVisible(show&&content.intersects(h->bounds()));h->setEnabled(show);h->paletteViewport=[content]{return content;};rect.x+=17*uiScale;rect.w-=17*uiScale;}
       if(auto pad=dynamic_cast<TabletInputPad*>(field)){rect={content.x+2*uiScale,y,content.w-6*uiScale,pad->contentHeight()*uiScale};pad->viewport=[content]{return content;};if(!show)pad->reset();}
       const auto inlineTarget=preferenceInlineTarget(item.id);
@@ -2749,10 +2818,31 @@ void Editor::flushSizeGeometry() {
       modal=modalBounds(rc);
       if(modal==oldModal)return;
       ++sizeLayoutUpdates_;
+      const bool translatePreferences=sizeDrag_==SizeDrag::ModalMove&&modal.size()==oldModal.size()&&pending_==Pending::Preferences&&
+        modalSurface_&&modalSurface_->isVisible()&&!ui_motion::EmbeddedEntranceLayer::active(*this)&&!std::getenv("MOONSPRITE_PREFERENCE_GEOMETRY_REFERENCE");
+      gfx::Region preferenceCopy;
+      if(translatePreferences&&display()&&!display()->nativeWindow()->gpuAcceleration()){
+        auto interior=toDisplay(oldModal);interior.shrink(3*uiScale);preferenceCopy=gfx::Region(interior);
+        preferenceCopy-=display()->getInvalidRegion();
+        std::function<void(ui::Widget*)> removeDirty=[&](ui::Widget* w){if(w->hasFlags(ui::HIDDEN))return;preferenceCopy-=w->getUpdateRegion();for(auto* child:w->children())removeDirty(child);};
+        for(auto* child:children())if(child==modalSurface_||modalControl(child))removeDirty(child);
+      }
       const bool translateAdjustment=sizeDrag_==SizeDrag::ModalMove&&modal.size()==oldModal.size()&&
         pending_==Pending::ColorAdjustment&&adjustmentSpec_.kind!=ColorAdjustmentKind::GradientMap&&
         modalSurface_&&modalSurface_->isVisible()&&!ui_motion::EmbeddedEntranceLayer::active(*this);
-      if(translateAdjustment){
+      if(translatePreferences){
+        const auto movement=toDisplay(modal).origin()-toDisplay(oldModal).origin();
+        for(auto* control:children())if((control==modalSurface_||modalControl(control))&&!control->hasFlags(ui::HIDDEN)){
+          control->offsetWidgets(movement.x,movement.y);
+          if(auto* button=dynamic_cast<PixelButton*>(control);button&&button->paletteViewport){const auto clip=button->paletteViewport().offset(movement);button->paletteViewport=[clip]{return clip;};}
+          if(auto* entry=dynamic_cast<PixelEntry*>(control);entry&&entry->paletteViewport){const auto clip=entry->paletteViewport().offset(movement);entry->paletteViewport=[clip]{return clip;};}
+          if(auto* pad=dynamic_cast<TabletInputPad*>(control);pad&&pad->viewport){const auto clip=pad->viewport().offset(movement);pad->viewport=[clip]{return clip;};}
+          if(auto found=scrollViewports_.find(control);found!=scrollViewports_.end())found->second.offset(movement);
+        }
+        preferenceViewport_.offset(movement);
+        if(auto p=extensionPanel(this)){if(p->panel&&p->panel->isVisible())p->panel->viewport(preferenceViewport_);if(p->scripts&&p->scripts->isVisible())p->scripts->viewport(preferenceViewport_);}
+        moveEmbeddedDialogBackdrop(*this,toDisplay(modal));
+      }else if(translateAdjustment){
         const auto movement=toDisplay(modal).origin()-toDisplay(oldModal).origin();
         // These controls derive hit positions from widget bounds. Scrollable
         // forms and other cached absolute viewports still need layout.
@@ -2779,6 +2869,11 @@ void Editor::flushSizeGeometry() {
 
       gfx::Region damage(toDisplay(oldModal));
       damage|=gfx::Region(toDisplay(modal));
+      if(!preferenceCopy.isEmpty()){
+        const auto movement=toDisplay(modal).origin()-toDisplay(oldModal).origin();
+        auto destination=gfx::Region(toDisplay(modal));destination.offset(-movement.x,-movement.y);preferenceCopy&=destination;
+        ui::move_region(display(),preferenceCopy,movement.x,movement.y);preferenceCopy.offset(movement.x,movement.y);damage-=preferenceCopy;
+      }
       invalidateRegion(damage);
       return;
 
@@ -2786,7 +2881,7 @@ void Editor::flushSizeGeometry() {
 
     const auto oldWidth=dockWidth_,oldHeight=timelineHeight_;const auto oldShare=paletteShare_;
 
-    const auto before=canvasViewport();
+    const auto pinnedOrigin=currentView().rotation.forward({currentView().canvas.x,currentView().canvas.y},canvasRotationPivot());
     const auto l=workspaceLayout(rc);
 
     if(sizeDrag_==SizeDrag::DockWidth)dockWidth_=std::clamp(sizeDragValue_+delta.x,116,std::max(116,rc.w-Layout::edge-l.rightX-uiGap-160));
@@ -2799,7 +2894,7 @@ void Editor::flushSizeGeometry() {
 
     ++sizeLayoutUpdates_;
 
-    if(sizeDrag_!=SizeDrag::ColorSplit)currentView().canvas.offset(canvasViewport().center()-before.center());
+    if(sizeDrag_!=SizeDrag::ColorSplit){const auto restored=currentView().rotation.inverse(pinnedOrigin,canvasRotationPivot());currentView().canvas.x=restored.x;currentView().canvas.y=restored.y;}
 
     // Resize only affected controls in the coalesced frame. A dock-width
 
@@ -2820,7 +2915,7 @@ void Editor::flushSizeGeometry() {
       if(sizeDrag_!=SizeDrag::ColorSplit)layoutLayers();
     }
 
-    raiseDockWidgets();
+    raiseDockWidgets();layoutCanvasScrollBars();
 
     invalidateRect(damage);
 
@@ -2882,6 +2977,11 @@ void Editor::layoutModal() {const auto rc=uiLogical(clientBounds());
     if(pending_==Pending::OpenError)keep_->caption=preferenceMessage(*this,U"common.ok");
 
     const auto modal=modalBounds(rc);
+
+    if(pending_==Pending::Preferences&&(sizeDrag_==SizeDrag::Modal||sizeDrag_==SizeDrag::ModalMove)&&!std::getenv("MOONSPRITE_PREFERENCE_GEOMETRY_REFERENCE")){
+      FloatingColumnChrome::layoutHeaderButton(dialogClose_,toDisplay(modal));
+      layoutPreferences(modal);return;
+    }
 
     // The final preferences pass below also places its action buttons after
     // generic modal layout. No intervening modal layout reads its geometry.
@@ -3541,7 +3641,7 @@ bool Editor::processModalInput(ui::Message* msg){
 }
 void Editor::layoutGradientMap(const gfx::Rect& modal){bool show=pending_==Pending::ColorAdjustment&&adjustmentSpec_.kind==ColorAdjustmentKind::GradientMap;auto place=[&](ui::Widget* w,gfx::Rect r){w->setVisible(show);w->setEnabled(!gradientMap_.controller.committing());w->setBounds(toDisplay(r));};int x=modal.x+6,y=modal.y+DialogLayout::bodyTop,w=modal.w-12;place(gmPreset_,{x,y,w-80,textControlHeight});place(gmDelete_,{x+w-78,y,78,textControlHeight});y+=26;place(gmTrack_,{x,y,w,22});y+=28;place(gmPosition_,{x,y,64,textControlHeight});place(gmColor_,{x+66,y,w-140,textControlHeight});place(gmAdd_,{x+w-72,y,54,textControlHeight});place(gmRemove_,{x+w-16,y,16,textControlHeight});y+=26;place(gmPicker_,{x,y,w,85});y+=91;place(gmMode_,{x,y,58,textControlHeight});place(gmReverse_,{x+60,y,58,textControlHeight});place(gmPalette_,{x+120,y,72,textControlHeight});y+=26;place(gmRestore_,{x,y,90,textControlHeight});place(gmFlipStops_,{x+92,y,90,textControlHeight});y+=26;place(gmDither_,{x,y,w,textControlHeight});y+=26;place(gmName_,{x,y,w-82,textControlHeight});place(gmSave_,{x+w-80,y,80,textControlHeight});gmMode_->caption=adjustmentSpec_.gradientMap.steps?U"阶梯":U"连续";gmReverse_->active=adjustmentSpec_.gradientMap.reverse;gmMode_->active=adjustmentSpec_.gradientMap.steps;gmRemove_->setEnabled(!gradientMap_.controller.committing()&&adjustmentSpec_.gradientMap.stops.size()>2);gmAdd_->setEnabled(!gradientMap_.controller.committing()&&adjustmentSpec_.gradientMap.stops.size()<256);gmSave_->setEnabled(!gradientMap_.controller.committing()&&gmReadable_&&GradientMapPresetStore::validName(gmName_->text()));gmDelete_->setEnabled(!gradientMap_.controller.committing()&&gmReadable_&&gmPreset_->selectedIndex()>=0);gmPalette_->setEnabled(std::any_of(currentDocument().palette().entries.begin(),currentDocument().palette().entries.end(),[](auto e){return e.color>>24;}));if(show){for(auto e:adjustmentInputs_)e->setVisible(false);adjustmentColorize_->setVisible(false);for(auto tone:adjustmentToneButtons_)tone->setVisible(false);adjustmentPreview_->setVisible(true);adjustmentPreview_->setBounds(toDisplay(gfx::Rect(x,modal.y+302,w,textControlHeight)));}}
 
-void Editor::showColorOverlay(bool verify,bool gradient,bool stroke,bool shadow,bool innerGlow,int mapCheck,const std::string& source){for(auto id:{"outline-kernel-round","outline-kernel-square","outline-kernel-horizontal","outline-kernel-vertical","outline-direction-on","outline-direction-off","restore"})if(!toolIcons_.assets.patches.count(id))toolIcons_.assets.patches[id]=importSkinPng(assets_/"utility-icons"/(std::string(id)+".png"),32);if(pending_!=Pending::None||currentDocument().active()||currentDocument().layerStyleTargets().empty())return;currentPlayback().playing=false;if(!currentDocument().beginLayerStyle())return;try{ColorOverlayDialog popup(font_,skin_,toolIcons_,assets_/"color-picker",currentDocument(),[this]{refresh();},[](Pixel p){return paletteHex(p);},[](const std::string& text,Pixel& p){return parsePaletteHex(text,p);},[this]{return gradientMapStore();},source,palettePreferencePath().parent_path()/"layer-style-color-editor.txt",preferencesLanguage(*this));popup.setDisplay(display(),false);auto minimum=popup.minimumDialogSize(0);popup.setBounds({bounds().center().x-minimum.w/2,bounds().center().y-minimum.h/2,minimum.w,minimum.h});ui::Timer timer(100,&popup);int layoutPhase=0;if(verify){timer.Tick.connect([&]{if(layoutPhase==0){popup.smokeLayout({});popup.smokeShowPage(0);++layoutPhase;return;}if(layoutPhase<=6){const auto r=popup.bounds();auto source=popup.display()->nativeSurface();auto image=os::instance()->makeRgbaSurface(r.w,r.h);{os::SurfaceLock in(source.get());os::SurfaceLock out(image.get());for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x)image->putPixel(source->getPixel(r.x+x,r.y+y),x,y);}writeSmokeFrame(image.get(),assets_.parent_path()/("layer-style-layout-"+std::to_string(layoutPhase-1)+"-language-"+std::to_string(runtimePreferences_.index("general.language.Select"))+".bmp"));if(layoutPhase<6){popup.smokeShowPage(layoutPhase);++layoutPhase;return;}}timer.stop();popup.smokeShowPage(0);if(mapCheck)popup.smokeMap(mapCheck==1);else if(innerGlow)popup.smokeInnerGlow(true);else if(shadow)popup.smokeShadow(true);else if(stroke)popup.smokeStroke(true);else if(gradient)popup.smokeGradient(true);else popup.smokeEdit(true);});timer.start();}popup.openWindowInForeground();timer.stop();}catch(...){currentDocument().cancelLayerStyle();throw;}requestFocus();refresh();}
+void Editor::showColorOverlay(bool verify,bool gradient,bool stroke,bool shadow,bool innerGlow,int mapCheck,const std::string& source){for(auto id:{"outline-kernel-round","outline-kernel-square","outline-kernel-horizontal","outline-kernel-vertical","outline-direction-on","outline-direction-off","restore"})if(!toolIcons_.assets.patches.count(id))toolIcons_.assets.patches[id]=importSkinPng(assets_/"utility-icons"/(std::string(id)+".png"),32);if(pending_!=Pending::None||currentDocument().active()||currentDocument().layerStyleTargets().empty())return;currentPlayback().playing=false;if(!currentDocument().beginLayerStyle())return;struct StylePreviewScope{Editor& editor;StylePreviewScope(Editor& e):editor(e){editor.setProperty(std::make_shared<ui::Property>("moonsprite.layer-style-preview"));}~StylePreviewScope(){editor.removeProperty("moonsprite.layer-style-preview");}} stylePreviewScope(*this);try{ColorOverlayDialog popup(font_,skin_,toolIcons_,assets_/"color-picker",currentDocument(),[this]{invalidateRect(canvasViewport());if(previewPanel_&&previewPanel_->isVisible())previewPanel_->invalidate();invalidateTimelineGrid();},[](Pixel p){return paletteHex(p);},[](const std::string& text,Pixel& p){return parsePaletteHex(text,p);},[this]{return gradientMapStore();},source,palettePreferencePath().parent_path()/"layer-style-color-editor.txt",preferencesLanguage(*this));popup.setDisplay(display(),false);auto minimum=popup.minimumDialogSize(0);popup.setBounds({bounds().center().x-minimum.w/2,bounds().center().y-minimum.h/2,minimum.w,minimum.h});ui::Timer timer(100,&popup);int layoutPhase=0;if(verify){timer.Tick.connect([&]{if(layoutPhase==0){popup.smokeLayout({});popup.smokeShowPage(0);++layoutPhase;return;}if(layoutPhase<=6){const auto r=popup.bounds();auto source=popup.display()->nativeSurface();auto image=os::instance()->makeRgbaSurface(r.w,r.h);{os::SurfaceLock in(source.get());os::SurfaceLock out(image.get());for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x)image->putPixel(source->getPixel(r.x+x,r.y+y),x,y);}writeSmokeFrame(image.get(),assets_.parent_path()/("layer-style-layout-"+std::to_string(layoutPhase-1)+"-language-"+std::to_string(runtimePreferences_.index("general.language.Select"))+".bmp"));if(layoutPhase<6){popup.smokeShowPage(layoutPhase);++layoutPhase;return;}}timer.stop();popup.smokeShowPage(0);if(mapCheck)popup.smokeMap(mapCheck==1);else if(innerGlow)popup.smokeInnerGlow(true);else if(shadow)popup.smokeShadow(true);else if(stroke)popup.smokeStroke(true);else if(gradient)popup.smokeGradient(true);else popup.smokeEdit(true);});timer.start();}popup.openWindowInForeground();timer.stop();}catch(...){currentDocument().cancelLayerStyle();throw;}requestFocus();refresh();}
 void Editor::smokeColorOverlay(){smoke_=true;setBounds({0,0,1280,960});documentOpen_=true;homeOpen_=false;replaceDocumentForSmoke(Document(1,1));currentDocument().beginStroke({0,0},0x800000ff);currentDocument().commitStroke();refresh();if(_wgetenv(L"MOONSPRITE_STYLE_TRANSFER_CHECK")){
  for(bool group:{false,true}){
   replaceDocumentForSmoke(Document(8,8));auto& doc=currentDocument();const auto source=doc.layer().id;timeline::ColorOverlayStyle copied;copied.stroke.enabled=true;copied.stroke.size=3;doc.beginLayerStyle();doc.commitLayerStyle(copied);doc.addLayer();std::string target=doc.layer().id;if(group){doc.createLayerGroup();target=*doc.selectedGroupId();}refresh();

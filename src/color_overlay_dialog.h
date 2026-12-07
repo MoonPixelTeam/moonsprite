@@ -1,9 +1,17 @@
 #pragma once
+#include <cstdlib>
 #include "native_color_picker.h"
 #include "color_editor_popup.h"
 #include "native_global_color_drag.h"
 #include "ui_frame_capture.h"
 #include "document.h"
+#include "document_snapshot.h"
+#include "preview_task.h"
+#include "layer_style_preview_cache.h"
+#include "layer_compositor.h"
+#include "layer_move_composite_cache.h"
+#include "layer_style_coverage.h"
+#include <mutex>
 #include "lua_script_numeric_widgets.h"
 #include "native_preferences_language.h"
 #include "gradient_map_presets.h"
@@ -51,7 +59,7 @@ class ColorOverlayDialog final:public PixelDialog {
  void addMapChild(ui::Widget* w){mapControls_.push_back(w);addChild(w);}
  void gmRefreshPresets(){std::vector<std::u32string> names;gmKeys_.clear();for(int i=0;i<8;++i)if(std::find(gmHidden_.begin(),gmHidden_.end(),i)==gmHidden_.end()){names.push_back(text(gradientMapBuiltins()[i].name));gmKeys_.push_back(i);}for(int i=0;i<int(gmSaved_.size());++i){names.push_back(unicodeText(gmSaved_[i].name));gmKeys_.push_back(8+i);}gmPreset_->setOptions(names);gmPreset_->setSelectedIndex(-1);}
  void syncMapActions(){if(mapEdit_)mapEdit_->invalidate();gmMode_->caption=text(draft_.gradientMap.steps?U"阶梯":U"连续");gmReverse_->active=draft_.gradientMap.reverse;gmMode_->active=draft_.gradientMap.steps;gmRemove_->setEnabled(draft_.gradientMap.stops.size()>2);gmAdd_->setEnabled(draft_.gradientMap.stops.size()<256);gmSave_->setEnabled(gmReadable_&&GradientMapPresetStore::validName(gmName_->text()));gmDelete_->setEnabled(gmReadable_&&gmPreset_->selectedIndex()>=0);gmPalette_->setEnabled(std::any_of(document_.palette().entries.begin(),document_.palette().entries.end(),[](auto e){return e.color>>24;}));}
- void gmChanged(bool edit=true){draft_.gradientMap=normalizeGradientMap(draft_.gradientMap);if(edit){draft_.gradientMapEnabled=true;mapEnabled_->setChecked(true);}auto& settings=draft_.gradientMap;gmStop_=std::clamp(gmStop_,0,int(settings.stops.size())-1);auto stop=settings.stops[gmStop_];if(!gmPosition_->hasFocus())gmPosition_->setText(std::to_string(gradientRound(stop.position*100)));if(!gmColor_->hasFocus())gmColor_->setText(hexText_(stop.color));gmPicker_->syncColors(stop.color,stop.color);gmDither_->setSelectedIndex(settings.dither);int match=-1;for(int i=0;i<int(gmKeys_.size());++i){int key=gmKeys_[i];if(gradientMapSignature(settings)==gradientMapSignature(key<8?gradientMapBuiltins()[key].settings:gmSaved_[key-8].settings)){match=i;break;}}gmPreset_->setSelectedIndex(match);if(match<0)gmPreset_->caption=text(U"自定义");syncMapActions();gmTrack_->invalidate();if(smartSwitch_)syncCompact();if(gmEditorRefresh_)gmEditorRefresh_();invalidate();if(edit){mapPreview_->stop();mapPreview_->start();}}
+ void gmChanged(bool edit=true){draft_.gradientMap=normalizeGradientMap(draft_.gradientMap);if(edit){draft_.gradientMapEnabled=true;mapEnabled_->setChecked(true);}auto& settings=draft_.gradientMap;gmStop_=std::clamp(gmStop_,0,int(settings.stops.size())-1);auto stop=settings.stops[gmStop_];if(!gmPosition_->hasFocus())gmPosition_->setText(std::to_string(gradientRound(stop.position*100)));if(!gmColor_->hasFocus())gmColor_->setText(hexText_(stop.color));gmPicker_->syncColors(stop.color,stop.color);gmDither_->setSelectedIndex(settings.dither);int match=-1;for(int i=0;i<int(gmKeys_.size());++i){int key=gmKeys_[i];if(gradientMapSignature(settings)==gradientMapSignature(key<8?gradientMapBuiltins()[key].settings:gmSaved_[key-8].settings)){match=i;break;}}gmPreset_->setSelectedIndex(match);if(match<0)gmPreset_->caption=text(U"自定义");syncMapActions();gmTrack_->invalidate();if(smartSwitch_)syncCompact();if(gmEditorRefresh_)gmEditorRefresh_();invalidate();if(edit){if(asyncRender_)publishPreview();mapPreview_->stop();mapPreview_->start();}}
  void createMapControls(const Skin& icons,const std::filesystem::path& markers){
 auto button=[this](const std::u32string& title,std::function<void()> action){auto b=new PixelButton(font_,skin_,title,std::move(action));addMapChild(b);return b;};gmTrack_=new editor::GradientStopsTrack(icons);gmTrack_->stops=&draft_.gradientMap.stops;gmTrack_->selected=&gmStop_;gmTrack_->changed=[this]{gmChanged();};addMapChild(gmTrack_);gmTrack_->setVisible(false);auto dropdown=[this](){auto d=new PixelDropdown(font_,skin_);addMapChild(d);d->setVisible(false);return d;};gmPreset_=dropdown();gmPreset_->changed=[this](int i){if(i<0||i>=int(gmKeys_.size()))return;auto key=gmKeys_[i];draft_.gradientMap=key<8?gradientMapBuiltins()[key].settings:gmSaved_[key-8].settings;gmStop_=0;gmDither_->setSelectedIndex(draft_.gradientMap.dither);gmChanged();};gmDither_=dropdown();gmDither_->setOptions({U"无",U"Bayer 2",U"Bayer 4",U"Bayer 8",U"棋盘",U"斜线",U"反向斜线",U"水平",U"垂直"});gmDither_->changed=[this](int i){draft_.gradientMap.dither=i;gmChanged();};auto entry=[this](){auto e=new PixelEntry(font_,skin_);addMapChild(e);e->setVisible(false);e->cancel=[this]{closeWindow(nullptr);};return e;};gmPosition_=entry();gmPosition_->numeric=true;gmPosition_->suffix=U"%";gmPosition_->Change.connect([this]{try{double position=std::stod(gmPosition_->text())/100;if(!std::isfinite(position))return;auto& stops=draft_.gradientMap.stops;auto stop=stops[gmStop_];double original=stop.position;stop.position=std::clamp(position,0.0,1.0);if(stop.position==0||stop.position==1)for(int i=0;i<int(stops.size());++i)if(i!=gmStop_&&stops[i].position==stop.position)stops[i].position=original;stops[gmStop_]=stop;std::stable_sort(stops.begin(),stops.end(),[](auto a,auto b){return a.position<b.position;});gmStop_=int(std::find_if(stops.begin(),stops.end(),[&](auto v){return v.position==stop.position&&v.color==stop.color;})-stops.begin());gmChanged();}catch(...){}});gmColor_=entry();gmColor_->Change.connect([this]{timeline::Pixel color;if(parseHex_(gmColor_->text(),color)){draft_.gradientMap.stops[gmStop_].color=color|0xff000000;gmChanged();}});gmName_=entry();gmName_->Change.connect([this]{syncMapActions();invalidate();});
 
@@ -59,7 +67,10 @@ auto button=[this](const std::u32string& title,std::function<void()> action){aut
 
  gmMode_=button(U"连续",[this]{draft_.gradientMap.steps=!draft_.gradientMap.steps;gmChanged();});gmReverse_=button(U"反向",[this]{draft_.gradientMap.reverse=!draft_.gradientMap.reverse;gmChanged();});gmPalette_=button(U"来自色卡",[this]{std::vector<timeline::Pixel> colors;for(auto e:document_.palette().entries)if((e.color>>24)&&std::find(document_.palette().slots.begin(),document_.palette().slots.end(),e.id)!=document_.palette().slots.end()&&colors.size()<256)colors.push_back(e.color);std::stable_sort(colors.begin(),colors.end(),[](auto a,auto b){return (int(a&255)-int(b&255))*.2126+(int((a>>8)&255)-int((b>>8)&255))*.7152+(int((a>>16)&255)-int((b>>16)&255))*.0722<0;});auto& stops=draft_.gradientMap.stops;stops.clear();for(int i=0;i<int(colors.size());++i)stops.push_back({colors.size()==1?0:double(i)/(colors.size()-1),colors[i]|0xff000000});gmStop_=0;gmChanged();});gmSave_=button(U"保存预设",[this]{try{auto next=mapStore_().save(gmName_->text(),draft_.gradientMap);gmSaved_=std::move(next);gmName_->setText("");gmRefreshPresets();gmError_.clear();}catch(const std::exception& e){gmError_=U"预设保存失败";gmError_=preferenceMessage(*this,U"gradientMap.saveFailed");}syncMapActions();invalidate();});gmDelete_=button(U"删除预设",[this]{int i=gmPreset_->selectedIndex();if(i<0||i>=int(gmKeys_.size()))return;int key=gmKeys_[i];try{if(key<8)gmHidden_=mapStore_().hide(key);else gmSaved_=mapStore_().remove(gmSaved_[key-8].name);gmRefreshPresets();gmError_.clear();}catch(const std::exception& e){gmError_=U"预设删除失败";gmError_=preferenceMessage(*this,U"gradientMap.saveFailed");}syncMapActions();invalidate();});gmAdd_=button(U"添加色标",[this]{auto& stops=draft_.gradientMap.stops;if(stops.size()>=256)return;int i=0;double gap=-1;for(int n=0;n<int(stops.size())-1;++n)if(stops[n+1].position-stops[n].position>gap){gap=stops[n+1].position-stops[n].position;i=n;}double p=std::clamp((stops[i].position+stops[i+1].position)/2,.001,.999);if(gap<.002)return;GradientSpec s;s.stops=stops;auto color=GradientSampler(s).forAmount(p,0,0);stops.insert(stops.begin()+i+1,{p,color});gmStop_=i+1;gmChanged();});gmRemove_=button(U"删除色标",[this]{auto& stops=draft_.gradientMap.stops;if(stops.size()<=2)return;stops.erase(stops.begin()+gmStop_);gmStop_=std::max(0,gmStop_-1);gmChanged();});gmRestore_=button(U"重置颜色",[this]{auto& stops=draft_.gradientMap.stops;auto first=stops.front().color,last=stops.back().color;stops={{0,first},{1,last}};gmStop_=0;gmChanged();});gmFlipStops_=button(U"反转色标",[this]{auto& stops=draft_.gradientMap.stops;auto selected=stops[gmStop_];for(auto& stop:stops)stop.position=1-stop.position;std::reverse(stops.begin(),stops.end());std::stable_sort(stops.begin(),stops.end(),[](auto a,auto b){return a.position<b.position;});gmStop_=int(std::find_if(stops.begin(),stops.end(),[&](auto v){return v.position==1-selected.position&&v.color==selected.color;})-stops.begin());gmChanged();});gmReverse_->skinStyle="button";for(auto b:{gmMode_,gmReverse_,gmPalette_,gmSave_,gmDelete_,gmAdd_,gmRemove_,gmRestore_,gmFlipStops_})b->setVisible(false);gmRemove_->caption.clear();gmRemove_->icon="delete";gmRemove_->iconSkin=&icons;
  mapEnabled_=new PixelCheckbox(font_,skin_,U"映射",draft_.gradientMapEnabled,[this](bool v){draft_.gradientMapEnabled=v;changed();});addChild(mapEnabled_);
- mapPreview_=std::make_unique<ui::Timer>(16,this);mapPreview_->Tick.connect([this]{mapPreview_->stop();changed();});
+ asyncRender_=std::uint64_t(document_.width())*document_.height()>1024*1024&&!std::getenv("MOONSPRITE_SYNC_STYLE_REFERENCE");
+ if(asyncRender_){renderRevision_=document_.contentRevision();renderDocumentRevision_=document_.revision();renderFrame_=document_.frame().id;renderState_=std::make_shared<RenderState>();renderState_->snapshot=std::make_unique<DocumentSnapshot>(document_,std::string{},true);}
+ mapPreview_=std::make_unique<ui::Timer>(16,this);mapPreview_->Tick.connect([this]{if(asyncRender_)renderTick();else{mapPreview_->stop();publishPreview();}});
+ if(asyncRender_)mapPreview_->start();
  try{gmSaved_=mapStore_().load();gmHidden_=mapStore_().hidden();}catch(const std::exception& e){gmReadable_=false;gmError_=preferenceMessage(*this,U"gradientMap.loadFailed");}
  gmRefreshPresets();gmChanged(false);
  }
@@ -96,12 +107,81 @@ auto button=[this](const std::u32string& title,std::function<void()> action){aut
  }
  void selectStyle(int page){if(colorPopup_)colorPopup_->closeWindow(nullptr);picker_->finishInteraction();stylePage_=page;pageVisibility();if(page!=3)selectColor(page==0?3:page==1?4:page==2?5:page==5?1:0);if(bounds().w){auto r=bounds();const auto floor=minimumDialogSize(r.w);r.h=std::max(r.h,floor.h);setBounds(r);ui::ResizeEvent ev(this,r);onResize(ev);}invalidate();}
  PixelCheckbox *enabled_,*effect_,*previewControl_;PixelEntry *hex_,*alpha_;NativeColorPicker* picker_;PixelButton *apply_,*cancel_,*close_;std::function<void()> repaint_;std::function<std::string(std::uint32_t)> hexText_;std::function<bool(const std::string&,std::uint32_t&)> parseHex_;
- void changed(){syncCompact();pageVisibility();if(bounds().w){ui::ResizeEvent ev(this,bounds());onResize(ev);}if(mapPreview_)mapPreview_->stop();document_.previewLayerStyle(draft_,preview_);repaint_();invalidate();}
+ int laidOutStylePage_=-1;
+ struct RenderState {std::unique_ptr<DocumentSnapshot> snapshot;std::unique_ptr<Document> baseline;std::vector<LayerMoveCompositeCache> caches;StyleCoverageScope::Store coverage;};
+ struct RenderTask {std::shared_ptr<RenderState> state;timeline::ColorOverlayStyle style;bool preview;std::shared_ptr<std::vector<Pixel>> pixels;};
+ std::shared_ptr<RenderState> renderState_;
+ workspace::PreviewTask<RenderTask> renderTask_;
+ std::uint64_t renderRevision_=0,renderDocumentRevision_=0;
+ std::string renderFrame_;
+ bool asyncRender_=false,snapshotReady_=false,renderPending_=false,applyPending_=false;
+ std::string publishedStyle_;
+ bool publishedPreview_=false;
+ void publishPreview(){
+  if(!asyncRender_){document_.previewLayerStyle(draft_,preview_);repaint_();return;}
+  // Preserve completed intermediate frames while the user keeps dragging.
+  // The pending slot is replaced, but an in-flight render is not starved.
+  renderPending_=true;
+  if(mapPreview_&&!mapPreview_->isRunning())mapPreview_->start();
+ }
+ void finishApply(){
+  auto cached=LayerStylePreviewCache::current;
+  document_.commitLayerStyle(draft_);
+  if(cached&&publishedPreview_&&publishedStyle_==timeline::styleSignature(std::optional<timeline::ColorOverlayStyle>(draft_))){cached->revision=document_.contentRevision();cached->documentRevision=document_.revision();cached->frame=document_.frame().id;LayerStylePreviewCache::current=std::move(cached);}
+  accepted_=true;mapPreview_->stop();closeWindow(nullptr);
+ }
+ void applyChanges(){
+  if(applyPending_)return;
+  commitOffsets();if(colorPopup_)colorPopup_->closeWindow(nullptr);picker_->finishInteraction();gmPicker_->finishInteraction();
+  if(!asyncRender_){finishApply();return;}
+  applyPending_=true;apply_->setEnabled(false);
+  if(!renderTask_.busy()&&!renderPending_&&publishedPreview_&&publishedStyle_==timeline::styleSignature(std::optional<timeline::ColorOverlayStyle>(draft_))&&LayerStylePreviewCache::find(document_)){finishApply();return;}
+  renderPending_=true;if(!mapPreview_->isRunning())mapPreview_->start();
+ }
+ void renderTick(){
+  try{
+   if(!snapshotReady_){const auto deadline=workspace::PreviewClock::now()+std::chrono::milliseconds(2);do{snapshotReady_=renderState_->snapshot->advance(document_,deadline);}while(!snapshotReady_&&workspace::PreviewClock::now()<deadline);if(!snapshotReady_)return;}
+   if(renderPending_&&!renderTask_.busy()){renderPending_=false;renderTask_.request(document_.identity(),workspace::PreviewIntent::Preview,workspace::PreviewClock::now());}
+   auto result=renderTask_.poll(document_.identity(),[&]() -> std::optional<RenderTask>{
+    return RenderTask{renderState_,draft_,applyPending_||preview_,{}};
+   },[](RenderTask& work,const auto& cancelled){
+    auto& state=*work.state;
+    if(!state.baseline){state.baseline=std::make_unique<Document>(state.snapshot->finish());state.snapshot.reset();if(!state.baseline->beginLayerStyle())throw std::runtime_error("Cannot capture style targets");}
+    if(cancelled())return false;
+    state.baseline->previewLayerStyle(work.style,work.preview);
+    StyleCoverageScope coverageScope(state.coverage);
+    const auto& doc=*state.baseline;const RasterColorContext colors(doc.palette().entries,doc.palette().order(),doc.colorMode(),doc.pixelFormat());
+    work.pixels=std::make_shared<std::vector<Pixel>>(std::size_t(doc.width())*doc.height());
+    const bool cacheAllowed=std::uint64_t(doc.width())*doc.height()*9<=raster_memory::byteLimit()/8;
+    if(cacheAllowed&&state.caches.empty())state.caches.resize((doc.height()+31)/32);
+    const auto owners=doc.previewCompositeOwners();
+    for(int y=0;y<doc.height();y+=32){if(cancelled())return false;const int height=std::min(32,doc.height()-y);auto* cache=cacheAllowed?&state.caches[std::size_t(y/32)]:nullptr;if(cache){cache->owners=owners;cache->dynamicProperties=true;}LayerMoveCompositeScope scope(cache);auto rows=compositeNormalRegion(doc.timeline(),doc.frame().id,{0,y,doc.width(),height},{},nullptr,0,0,0,true,{},{},nullptr,nullptr,&colors);std::copy(rows.begin(),rows.end(),work.pixels->begin()+std::size_t(y)*doc.width());}
+
+    return !cancelled();
+   });
+
+   if(!result)return;
+   if(!result->error.empty()){gmError_=unicodeText(result->error);LayerStylePreviewCache::progressive.reset();renderPending_=false;applyPending_=false;apply_->setEnabled(true);mapPreview_->stop();repaint_();invalidate();return;}
+   if(result->cancelled||!result->task||!result->task->pixels||(document_.contentRevision()!=renderRevision_||document_.revision()!=renderDocumentRevision_||document_.frame().id!=renderFrame_))return;
+   document_.previewLayerStyle(result->task->style,result->task->preview);renderRevision_=document_.contentRevision();
+   publishedStyle_=timeline::styleSignature(std::optional<timeline::ColorOverlayStyle>(result->task->style));publishedPreview_=result->task->preview;
+   auto cached=std::make_shared<LayerStylePreviewCache>();cached->identity=document_.identity();cached->revision=renderRevision_;cached->documentRevision=document_.revision();cached->frame=document_.frame().id;cached->pixels=std::move(result->task->pixels);LayerStylePreviewCache::current=std::move(cached);
+   LayerStylePreviewCache::progressive.reset();
+   repaint_();
+   if(applyPending_&&!renderPending_&&publishedPreview_&&publishedStyle_==timeline::styleSignature(std::optional<timeline::ColorOverlayStyle>(draft_)))finishApply();
+  }catch(const std::exception& error){renderTask_.cancel();LayerStylePreviewCache::progressive.reset();renderPending_=false;applyPending_=false;apply_->setEnabled(true);mapPreview_->stop();gmError_=unicodeText(error.what());repaint_();invalidate();}
+ }
+ void changed(){syncCompact();pageVisibility();const int layoutKey=stylePage_+(draft_.stroke.smartHue?8:0)+(draft_.shadow.smart?16:0);if(bounds().w&&laidOutStylePage_!=layoutKey){laidOutStylePage_=layoutKey;ui::ResizeEvent ev(this,bounds());onResize(ev);}if(asyncRender_)publishPreview();else if(mapPreview_&&!std::getenv("MOONSPRITE_SYNC_STYLE_REFERENCE")){if(!mapPreview_->isRunning())mapPreview_->start();}else publishPreview();invalidate();}
  std::uint32_t selectedColor()const{return editingColor_==1?draft_.gradientFrom:editingColor_==2?draft_.gradientTo:editingColor_==3?draft_.stroke.color:editingColor_==4?draft_.shadow.color:editingColor_==5?draft_.innerGlow.color:draft_.color;}
  void setSelectedColor(std::uint32_t p){if(editingColor_==1)draft_.gradientFrom=p;else if(editingColor_==2)draft_.gradientTo=p;else if(editingColor_==3)draft_.stroke.color=p;else if(editingColor_==4)draft_.shadow.color=p;else if(editingColor_==5)draft_.innerGlow.color=p;else draft_.color=p;}
  void selectColor(int which){picker_->finishInteraction();editingColor_=which;if(stylePage_==5&&which>=1&&which<=2)effectChoice_->setSelectedIndex(which-1);const auto value=selectedColor();if(smartSwitch_)syncCompact();picker_->syncColors(value,value);hex_->setText(hexText_(value));alpha_->setText(std::to_string(value>>24));invalidate();}
  void color(std::uint32_t value){setSelectedColor(value);picker_->syncColors(value,value);hex_->setText(hexText_(value));alpha_->setText(std::to_string(value>>24));changed();}
 public:
+ void smokeAsyncValue(int value,int kind=0){draft_.enabled=true;draft_.overlayEnabled=kind==0;draft_.gradientEnabled=kind==1;draft_.shadow.enabled=kind==2;draft_.innerGlow.enabled=kind==3;draft_.stroke.enabled=kind==4;draft_.gradientMapEnabled=kind==5;draft_.color=0x80112200u|unsigned(value);draft_.gradientAngle=value;draft_.shadow.blur=1+value%3;draft_.innerGlow.size=1+value%3;draft_.stroke.size=1+value%3;draft_.gradientMap.dither=value%3;changed();}
+ bool smokeAsyncReady()const{return asyncRender_&&!renderPending_&&!renderTask_.busy()&&LayerStylePreviewCache::find(document_);}
+ std::string smokeAsyncError()const{return utf8Text(gmError_);}
+ void smokeAsyncCancel(){cancel_->Click();}
+ void smokeAsyncApply(){apply_->Click();}
  ColorOverlayDialog(const PixelFont& f,const Skin& s,const Skin& icons,const std::filesystem::path& markers,Document& d,std::function<void()> repaint,std::function<std::string(std::uint32_t)> hexText,std::function<bool(const std::string&,std::uint32_t&)> parseHex,std::function<GradientMapPresetStore()> mapStore,const std::string& source={},std::filesystem::path colorStorage={},std::shared_ptr<PreferencesLanguage> language={}):PixelDialog(s,""),font_(f),skin_(s),icons_(icons),colorStorage_(std::move(colorStorage)),document_(d),repaint_(std::move(repaint)),hexText_(std::move(hexText)),parseHex_(std::move(parseHex)),mapStore_(std::move(mapStore)){
   if(language)setProperty(language);setAutoRemap(false);setWantFocus(true);setEnterBehavior(ui::PopupWindow::EnterBehavior::DoNothingOnEnter);auto ids=d.layerStyleTargets();title_=preferenceMessage(*this,ids.size()>1?U"layers.multipleLayerStyleTitle":U"layers.layerStyleTitle");if(ids.size()==1){std::u32string name;for(auto& group:d.timeline().state().groups)if(group.id==ids.front())name=group.name;for(auto& layer:d.timeline().state().layers)if(layer.id==ids.front())name=layer.name;if(auto at=title_.find(U"{name}");at!=std::u32string::npos)title_.replace(at,6,name);}draft_=d.layerStyle(source.empty()?ids.front():source).value_or(timeline::ColorOverlayStyle{});
   enabled_=new PixelCheckbox(f,s,U"启用图层样式",draft_.enabled,[this](bool v){draft_.enabled=v;changed();});effect_=new PixelCheckbox(f,s,U"颜色叠加",draft_.overlayEnabled,[this](bool v){draft_.overlayEnabled=v;changed();});previewControl_=new PixelCheckbox(f,s,U"预览",true,[this](bool v){preview_=v;changed();});
@@ -109,7 +189,7 @@ public:
   hex_->Change.connect([this]{std::uint32_t p;if(parseHex_(hex_->text(),p)){setSelectedColor((selectedColor()&0xff000000)|(p&0xffffff));picker_->syncColors(selectedColor(),selectedColor());changed();}});
   alpha_->Change.connect([this]{try{const auto a=std::stoi(alpha_->text());if(a<0||a>255)return;setSelectedColor((selectedColor()&0xffffff)|(std::uint32_t(a)<<24));picker_->syncColors(selectedColor(),selectedColor());changed();}catch(const std::exception&) {}});
   picker_=new NativeColorPicker(f,s,markers);picker_->syncColors(draft_.color,draft_.color);picker_->changed=[this](std::uint32_t p,bool){color(p);};
-  apply_=new PixelButton(f,s,U"应用",[this]{commitOffsets();if(colorPopup_)colorPopup_->closeWindow(nullptr);picker_->finishInteraction();gmPicker_->finishInteraction();mapPreview_->stop();document_.commitLayerStyle(draft_);accepted_=true;closeWindow(nullptr);});cancel_=new PixelButton(f,s,U"取消",[this]{if(colorPopup_)colorPopup_->closeWindow(nullptr);picker_->finishInteraction();gmPicker_->finishInteraction();mapPreview_->stop();closeWindow(nullptr);});close_=new PixelButton(f,s,U"",[this]{if(colorPopup_)colorPopup_->closeWindow(nullptr);picker_->finishInteraction();gmPicker_->finishInteraction();mapPreview_->stop();closeWindow(nullptr);});close_->iconSkin=&icons;close_->icon="close";close_->skinStyle="icon_button";
+  apply_=new PixelButton(f,s,U"应用",[this]{applyChanges();});cancel_=new PixelButton(f,s,U"取消",[this]{if(colorPopup_)colorPopup_->closeWindow(nullptr);picker_->finishInteraction();gmPicker_->finishInteraction();mapPreview_->stop();closeWindow(nullptr);});close_=new PixelButton(f,s,U"",[this]{if(colorPopup_)colorPopup_->closeWindow(nullptr);picker_->finishInteraction();gmPicker_->finishInteraction();mapPreview_->stop();closeWindow(nullptr);});close_->iconSkin=&icons;close_->icon="close";close_->skinStyle="icon_button";
   gradient_=new PixelCheckbox(f,s,U"渐变叠加",draft_.gradientEnabled,[this](bool v){draft_.gradientEnabled=v;changed();});
   effectChoice_=new PixelDropdown(f,s);effectChoice_->setOptions({U"渐变起点颜色",U"渐变终点颜色"});effectChoice_->setSelectedIndex(0);effectChoice_->changed=[this](int i){selectColor(i+1);};
   angle_=new PixelEntry(f,s);angle_->numeric=true;angle_->setText(std::to_string(draft_.gradientAngle));angle_->Change.connect([this]{try{const auto n=std::stoi(angle_->text());if(n<0||n>359)return;draft_.gradientAngle=n;changed();}catch(const std::exception&) {}});
@@ -144,7 +224,7 @@ public:
   minimumWidth_=std::max(editorLeft+content+6,buttonWidth(liveSwitch_)+buttonWidth(reset_)+buttonWidth(cancel_)+buttonWidth(apply_)+60);selectStyle(0);syncCompact();
 
  }
- ~ColorOverlayDialog(){for(auto label:offsetLabels_)label->cancelDrag();if(colorPopup_)colorPopup_->closeWindow(nullptr);mapPreview_->stop();if(!accepted_)document_.cancelLayerStyle();}
+ ~ColorOverlayDialog(){renderTask_.cancel();LayerStylePreviewCache::progressive.reset();if(!accepted_)LayerStylePreviewCache::current.reset();for(auto label:offsetLabels_)label->cancelDrag();if(colorPopup_)colorPopup_->closeWindow(nullptr);mapPreview_->stop();if(!accepted_)document_.cancelLayerStyle();}
  gfx::Size minimumDialogSize(int)const override{return {minimumWidth_*uiScale,243*uiScale};}
  void onResize(ui::ResizeEvent& ev)override{
   setBoundsQuietly(ev.bounds());if(mapEditing_)return;const auto r=bounds();const int width=r.w/uiScale,w=width-editorLeft-6;fieldLabels_.clear();

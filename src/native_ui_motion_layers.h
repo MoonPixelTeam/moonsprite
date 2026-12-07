@@ -6,6 +6,8 @@
 #include "os/system.h"
 #include <set>
 namespace moon::ui_motion {
+// Native foreground modality without entering a nested VM-blocking event loop.
+inline constexpr const char* asyncModalKey="moonsprite.async-modal";
 // Input-only children whose pixels are part of their parent's alpha group.
 // They must neither cut holes in that group nor replay its background.
 inline bool parentPainted(ui::Widget& widget){return bool(widget.getProperty("moonsprite.parent-painted"));}

@@ -23,7 +23,33 @@ public:
  ~GradientStopsTrack(){if(hasCapture())releaseMouse();}
  explicit GradientStopsTrack(const Skin& icons):ui::Widget(ui::kGenericWidget),icons_(icons){setTransparent(true);}
 
- void onPaint(ui::PaintEvent& ev)override{if(!stops || stops->size()<2)return;auto& g=*ev.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());GradientSpec s;s.stops=*stops;GradientSampler sampler(s);for(int x=0;x<r.w;++x){const auto c=sampler.forAmount(double(x)/std::max(1,r.w-1),0,0);g.fillRect(gfx::rgba(c&255,(c>>8)&255,(c>>16)&255,255),gfx::Rect(x,0,1,3));}for(int i=0;i<int(stops->size());++i){const auto& stop=(*stops)[i];const int x=gradientRound(stop.position*(r.w-11));if(i==*selected)g.drawRect(gfx::rgba(41,121,255,255),gfx::Rect(x-1,2,13,17));if(remove_ && i==*selected)continue;g.fillRect(gfx::rgba(stop.color&255,(stop.color>>8)&255,(stop.color>>16)&255,(stop.color>>24)&255),gfx::Rect(x+1,9,9,9));icons_.draw(g,"gradient-stop",gfx::Rect(x,3,11,16),true);}}
+ void onPaint(ui::PaintEvent& ev)override{
+  if(!stops||stops->size()<2||!selected)return;
+  auto& g=*ev.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());
+  GradientSpec s;s.stops=*stops;GradientSampler sampler(s);
+  constexpr int centerOffset=5, markerWidth=11;
+  const int span=std::max(1,r.w-markerWidth);
+  for(int x=centerOffset;x<r.w-centerOffset;++x){
+   const auto c=sampler.forAmount(double(x-centerOffset)/span,0,0);
+   g.fillRect(gfx::rgba(c&255,(c>>8)&255,(c>>16)&255,c>>24),{x,0,1,3});
+  }
+  auto drawStop=[&](int i){
+   const auto& stop=(*stops)[i];const int x=gradientRound(stop.position*span);
+   // The rasterized legacy SVG supplies the 11×16 silhouette; its dynamic
+   // color path is transparent in the PNG and is filled with the stop RGBA.
+   const int opacity=remove_&&i==*selected?115:255;
+   g.fillRect(gfx::rgba(stop.color&255,(stop.color>>8)&255,(stop.color>>16)&255,(stop.color>>24)*opacity/255),{x+1,9,9,9});
+   icons_.draw(g,"gradient-stop",{x,3,markerWidth,16},true,opacity);
+  };
+  for(int i=0;i<int(stops->size());++i)if(i!=*selected)drawStop(i);
+  if(*selected>=0&&*selected<int(stops->size())){
+   drawStop(*selected);
+   if(!remove_&&r.h>19){
+    const auto color=icons_.assets.colors.count("accent")?icons_["accent"]:gfx::rgba(41,121,255,255);
+    g.fillRect(color,{gradientRound((*stops)[*selected].position*span),19,markerWidth,1});
+   }
+  }
+ }
 
  bool onProcessMessage(ui::Message* msg)override{if(msg->type()==ui::kFocusLeaveMessage||!isEnabled())cancelDrag();if(!stops || !selected || !isEnabled())return ui::Widget::onProcessMessage(msg);if(dragging_ && !hasCapture()){dragging_=moved_=remove_=false;}if(msg->type()!=ui::kMouseDownMessage && msg->type()!=ui::kDoubleClickMessage && msg->type()!=ui::kMouseMoveMessage && msg->type()!=ui::kMouseUpMessage)return ui::Widget::onProcessMessage(msg);const auto mouse=static_cast<ui::MouseMessage*>(msg);if(msg->type()==ui::kDoubleClickMessage){if(!mouse->left())return true;int hit=-1;for(int i=0;i<int(stops->size());++i){const int x=bounds().x+gradientRound((*stops)[i].position*(bounds().w/uiScale-11))*uiScale;if(gfx::Rect(x,bounds().y+3*uiScale,11*uiScale,16*uiScale).contains(mouse->position()))hit=i;}if(hit>=0){dragging_=moved_=remove_=false;if(hasCapture())releaseMouse();*selected=hit;if(changed)changed();if(activateColor)activateColor();}return true;}auto position=[&]{return std::clamp(double(mouse->position().x-bounds().x-5*uiScale)/std::max(1,bounds().w-11*uiScale),0.0,1.0);};
 

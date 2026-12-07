@@ -1,4 +1,5 @@
 #include "image_import_limits.h"
+#include "raster_memory.h"
 #include "project_import.h"
 #include "document.h"
 #include "palette_layout.h"
@@ -150,7 +151,7 @@ PreparedImport prepareEditableImport(const ReadManifest& m) {
    blanks.assign(c,l);
    auto surface=std::make_shared<ManifestRaster>();surface->format=l.surface->format;
    if(f.id==m.activeFrameId){surface->width=l.surface->width;surface->height=l.surface->height;surface->offsetX=l.surface->offsetX;surface->offsetY=l.surface->offsetY;}else if(l.kind=="free-tile"){surface->width=m.width;surface->height=m.height;}else surface->width=surface->height=1;
-   const auto count=std::size_t(surface->width)*surface->height;corrupt(count>64u*1024*1024-pixels,"Blank slot pixels exceed import budget");pixels+=count;surface->pixels.resize(count);c.surface=surface;normalized.cels.push_back(std::move(c));
+   const auto count=std::size_t(surface->width)*surface->height;corrupt(count>raster_memory::pixelLimit()-pixels,"Blank slot pixels exceed import budget");pixels+=count;surface->pixels.resize(count);c.surface=surface;normalized.cels.push_back(std::move(c));
   }
   return prepareEditableImport(normalized);
  }

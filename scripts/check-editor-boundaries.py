@@ -7,7 +7,7 @@ import re
 def source_graph(native):
     src = native / "src"
     files = {p.relative_to(src).as_posix(): p for p in src.rglob("*")
-             if p.suffix in {".h", ".hpp", ".cpp", ".c"}}
+             if p.suffix in {".h", ".hpp", ".cpp", ".c", ".rc"}}
     errors = []
     normalized = {name.casefold(): name for name in files}
     if len(normalized) != len(files):

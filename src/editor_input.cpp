@@ -1,4 +1,5 @@
 #include "editor_device_tools.h"
+#include "raster_memory.h"
 #include "editor_touch.h"
 #include "editor.h"
 #include "recent_projects_pane.h"
@@ -48,11 +49,13 @@ bool Editor::processScrollDrag(ui::Message* msg){
 
     if(panelScrollDrag_.active()){
 
-      if(msg->type()==ui::kFocusLeaveMessage || !hasCapture() || pending_!=Pending::None || homeOpen_){panelScrollDrag_.finish();panelScrollSpace_=false;if(hasCapture())releaseMouse();updateNavigationCursor();return false;}
+      if(msg->type()==ui::kFocusLeaveMessage || !hasCapture() || pending_!=Pending::None || homeOpen_){NativePointerFrame::cancel(*this);panelScrollDrag_.finish();panelScrollSpace_=false;if(hasCapture())releaseMouse();updateNavigationCursor();return false;}
 
-      if(msg->type()==ui::kMouseMoveMessage){auto p=static_cast<ui::MouseMessage*>(msg)->position();panelScrollDrag_.move({p.x,p.y});return true;}
+      if(msg->type()==ui::kMouseMoveMessage){const auto p=static_cast<ui::MouseMessage*>(msg)->position();
+        auto apply=[this,p]{if(panelScrollDrag_.active()&&hasCapture())panelScrollDrag_.move({p.x,p.y});};
+        if(std::getenv("MOONSPRITE_SCROLL_DRAG_REFERENCE"))apply();else NativePointerFrame::queue(*this,std::move(apply));return true;}
 
-      if(msg->type()==ui::kMouseUpMessage){panelScrollDrag_.finish();releaseMouse();updateNavigationCursor();return true;}
+      if(msg->type()==ui::kMouseUpMessage){NativePointerFrame::flush(*this);const auto p=static_cast<ui::MouseMessage*>(msg)->position();panelScrollDrag_.move({p.x,p.y});panelScrollDrag_.finish();releaseMouse();updateNavigationCursor();return true;}
 
     }
 
@@ -89,6 +92,33 @@ void Editor::observeModifierRelease(ui::Message* msg){
   }
 
 bool Editor::onProcessMessage(ui::Message* msg) {
+  raster_memory::Scope memoryBudget;
+  try {
+    auto applyPan=[this](gfx::Point point){
+      if(!navigation_.pan_.active || !hasCapture())return;
+      if(documentOpen_&&!homeOpen_)invalidateRect(statusBounds());
+      const auto origin=navigation_.pan_.move({point.x,point.y});const auto previous=currentView().canvas;
+      if(runtimePreferences_.index("editing.rotationIndicatorPosition.Select")!=1){const auto d=currentView().rotation.inverse({double(origin.x-navigation_.pan_.origin.x),double(origin.y-navigation_.pan_.origin.y)},{0,0});currentView().canvas.x=navigation_.pan_.origin.x+int(std::lround(d.x));currentView().canvas.y=navigation_.pan_.origin.y+int(std::lround(d.y));}
+      else{currentView().canvas.x=origin.x;currentView().canvas.y=origin.y;}
+      // Duplicate samples (and movement beyond a clamped edge) have no layout work.
+      if(currentView().canvas==previous)return;
+      constrainCanvas(false);
+      if(currentView().canvas!=previous){layoutCanvasScrollBars();invalidatePanMovement(gfx::Point(currentView().canvas.origin()-previous.origin()));}
+    };
+    // A captured pan has no brush/selection/shortcut pointer work. Keep every
+    // press/release/key event on its existing route, but paint the latest move
+    // once after the OS batch, like legacy schedulePanPreview.
+    if(msg->type()==ui::kMouseMoveMessage && navigation_.pan_.active && hasCapture()){
+      const auto mouse=static_cast<ui::MouseMessage*>(msg);
+      if(!mouse->display() || mouse->display()==display()){
+        const auto point=mouse->position();NativePointerFrame::queue(*this,[applyPan,point]{applyPan(point);});return true;
+      }
+    }
+    if(msg->type()==ui::kSetCursorMessage && navigation_.pan_.active && hasCapture()){
+      NativePointerFrame::flush(*this);flushPanelGeometry();updateNavigationCursor();return true;
+    }
+    if(msg->type()==ui::kMouseMoveMessage&&projectTabDragging_)return processProjectTabs(msg);
+    if(msg->type()==ui::kMouseMoveMessage&&(documentPaneResize_||getProperty("moonsprite.pane-header-drag")))return processDocumentPanes(msg);
     if(msg->type()==ui::kMouseMoveMessage&&
        getProperty("moonsprite.pane-middle-pan")&&processDocumentPanes(msg))return true;
     if(auto mouse=dynamic_cast<ui::MouseMessage*>(msg);mouse&&documentOpen_&&!homeOpen_&&(msg->type()==ui::kMouseDownMessage||msg->type()==ui::kMouseUpMessage))observeToolStatusGesture(*this,msg,canvasDocumentPoint(mouse->position()),canvasOwnsPointer(mouse->position()));
@@ -99,6 +129,8 @@ bool Editor::onProcessMessage(ui::Message* msg) {
     // Legacy capture listeners flush before input handlers mutate the tool,
     // gesture or active document; hover movement remains a local preview.
     if(brushFeedback_.modifierBrushSize_&&(msg->type()==ui::kKeyDownMessage||msg->type()==ui::kKeyUpMessage||msg->type()==ui::kMouseDownMessage||msg->type()==ui::kMouseUpMessage||msg->type()==ui::kFocusLeaveMessage)){NativePointerFrame::flush(*this);flushBrushSizePreferences();}
+    // Captured panel scrolling needs only the final pointer, without tool hit tests.
+    if(panelScrollDrag_.active()&&(msg->type()==ui::kMouseMoveMessage||msg->type()==ui::kMouseUpMessage))return processScrollDrag(msg);
     if(routeTouchInput(*this,msg))return true;
     if(routeDeviceTool(*this,msg))return true;
     // Transform previews depend on the latest pointer/modifiers, unlike lasso
@@ -126,22 +158,6 @@ bool Editor::onProcessMessage(ui::Message* msg) {
             selectionSyntheticMove_=true;onProcessMessage(&move);
           }
         }
-      }
-    }
-    auto applyPan=[this](gfx::Point point){
-      if(!navigation_.pan_.active || !hasCapture())return;
-      const auto origin=navigation_.pan_.move({point.x,point.y});const auto previous=currentView().canvas;
-      if(runtimePreferences_.index("editing.rotationIndicatorPosition.Select")!=1){const auto d=currentView().rotation.inverse({double(origin.x-navigation_.pan_.origin.x),double(origin.y-navigation_.pan_.origin.y)},{0,0});currentView().canvas.x=navigation_.pan_.origin.x+int(std::lround(d.x));currentView().canvas.y=navigation_.pan_.origin.y+int(std::lround(d.y));}
-      else{currentView().canvas.x=origin.x;currentView().canvas.y=origin.y;}
-      constrainCanvas();if(currentView().canvas!=previous)invalidatePanMovement(gfx::Point(currentView().canvas.origin()-previous.origin()));
-    };
-    // A captured pan has no brush/selection/shortcut pointer work. Keep every
-    // press/release/key event on its existing route, but paint the latest move
-    // once after the OS batch, like legacy schedulePanPreview.
-    if(msg->type()==ui::kMouseMoveMessage && navigation_.pan_.active && hasCapture()){
-      const auto mouse=static_cast<ui::MouseMessage*>(msg);
-      if(!mouse->display() || mouse->display()==display()){
-        const auto point=mouse->position();NativePointerFrame::queue(*this,[applyPan,point]{applyPan(point);});return true;
       }
     }
     if(navigation_.pan_.active && dynamic_cast<ui::KeyMessage*>(msg))NativePointerFrame::flush(*this);
@@ -417,7 +433,9 @@ bool Editor::onProcessMessage(ui::Message* msg) {
       if(symmetryDragging_)finishSymmetryDrag(true);eyedropperHeld_=false;paletteSamplingHeld_=false;if(eyedropperGesture_.active())finishEyedropper();spaceHeld_=false;if(drawingAnchorDragging_){currentView().drawingAnchor=drawingAnchorDragBefore_;drawingAnchorDragging_=false;if(hasCapture())releaseMouse();}if(selectionPivotDragging_){currentView().pivot=selectionPivotStart_;selectionPivotDragging_=false;if(hasCapture())releaseMouse();}if(selectionDragging_ || floatingDragging_)endSelectionGesture(true);// Owned free-tile property dialogs keep previews until their normal close.
       // A released confirmation gradient is not an in-progress pointer stroke.
       // Legacy keeps it registered through menu/window focus changes until a choice/context invalidates it.
-      const bool hasGesture=hasCapture()||currentDocument().active()||currentPlayback().playing||
+      // Playback is not a pointer gesture. A queued focus transfer from the
+      // canvas to its Play button must not cancel the playback just started.
+      const bool hasGesture=hasCapture()||currentDocument().active()||
         currentTools().temporaryBrushCapture||navigation_.pan_.active||sliceDrag_||moveDragging_||
         liquifyDragging_||smoothDragging_||airbrushDragging_||magicEraserDragging_||
         shapeDragging_||shapeRequest_||gradientDragging_||gradientPending_||gradientRequest_||fillDragging_||
@@ -908,7 +926,7 @@ bool Editor::onProcessMessage(ui::Message* msg) {
       if(processMagicEraserInput(msg))return true;
       if(fillDragging_){if(msg->type()==ui::kMouseUpMessage && mouse->button()==strokeButton_){fillDragging_=false;fillCommitted_=false;if(hasCapture())releaseMouse();refresh();}return true;}
 
-      if(currentTools().fillTool && msg->type()==ui::kMouseDownMessage && (mouse->left() || mouse->right()) && !spaceHeld_ && !currentTools().handTool && canvasViewport().contains(mouse->position()) && canvasDocumentContains(mouse->position())){hideTimelineSelectionGuides();paletteFocused_=false;currentDocument().clearPaletteSelection();requestFocus();currentPlayback().playing=false;strokeButton_=mouse->button();try{Point fillPoint=p;if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);if(!mapped)return true;fillPoint={int(mapped->local.x),int(mapped->local.y)};}fillPoint=gridSnapPoint(fillPoint);fillCommitted_=currentDocument().fillPatternPixels(fillPoint,mouse->right()?currentDocument().palette().secondary:ink_,currentTools().fillPattern,currentTools().fillOptions);if(fillCommitted_){recentDrag_.reset();paintedRecent(RecentPaintKind::Fill,mouse->right()?currentDocument().palette().secondary:ink_,true);publishNativeOperation(*this,"fill.completed",currentDocument().identity());}fillDragging_=fillCommitted_;if(fillDragging_)captureMouse();}catch(const std::exception& e){status_=U"填充失败："+unicodeText(e.what());}refresh();return true;}
+      if(currentTools().fillTool && msg->type()==ui::kMouseDownMessage && (mouse->left() || mouse->right()) && !spaceHeld_ && !currentTools().handTool && canvasViewport().contains(mouse->position()) && canvasDocumentContains(mouse->position())){hideTimelineSelectionGuides();paletteFocused_=false;currentDocument().clearPaletteSelection();requestFocus();currentPlayback().playing=false;strokeButton_=mouse->button();try{Point fillPoint=p;if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);if(!mapped)return true;fillPoint={int(mapped->local.x),int(mapped->local.y)};}fillPoint=gridSnapPoint(fillPoint);fillCommitted_=currentDocument().fillPatternPixels(fillPoint,mouse->right()?currentDocument().palette().secondary:ink_,currentTools().fillPattern,currentTools().fillOptions);if(fillCommitted_){recentDrag_.reset();paintedRecent(RecentPaintKind::Fill,mouse->right()?currentDocument().palette().secondary:ink_,true);publishNativeOperation(*this,"fill.completed",currentDocument().identity());}fillDragging_=fillCommitted_;if(fillDragging_)captureMouse();}catch(const std::exception& e){diagnostics::recordGlobal("error","fill.failed",{{"message",std::string(e.what())},{"canvasWidth",std::int64_t(currentDocument().width())},{"canvasHeight",std::int64_t(currentDocument().height())}});status_=U"填充失败："+unicodeText(e.what());}refresh();return true;}
 
       if(msg->type()==ui::kMouseDownMessage && (!currentDocument().active() || currentDocument().floating()) && !selectionDragging_ && !floatingDragging_ && canvasViewport().contains(mouse->position()) &&
 
@@ -1008,9 +1026,11 @@ bool Editor::onProcessMessage(ui::Message* msg) {
         // Resource loading belongs to selection/session restore, never mouse-down.
         currentPlayback().playing=false;const auto anchor=mouse->left() && moveModifierHeld("lineConnectionMode",*mouse) && ordinaryBrushTool()?brushLineAnchor():nullptr;
 
+        const bool constrained=anchor&&moveModifierHeld("constrainLineDirections",*mouse);
+        const bool stairLine=constrained&&runtimePreferences_.flag("tools.balancedShiftLineEnabled");
         Point target=isoSnapBrush(mouse->position()),lineStart=target;
         const auto lineRepeat=tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off;
-        if(anchor){const auto nearest=repeat::nearestEquivalent({double(anchor->point.x),double(anchor->point.y)},{double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),lineRepeat);const auto line=resolveBrushLine({int(nearest.x),int(nearest.y)},p,moveModifierHeld("constrainLineDirections",*mouse));lineStart=line.first;target=line.second;}
+        if(anchor){const auto nearest=repeat::nearestEquivalent({double(anchor->point.x),double(anchor->point.y)},{double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),lineRepeat);const auto line=resolveBrushLine({int(nearest.x),int(nearest.y)},p,constrained);lineStart=line.first;target=line.second;}
         const auto wrappedTarget=repeat::wrap({double(target.x),double(target.y)},currentDocument().width(),currentDocument().height(),lineRepeat);const Point anchorTarget{int(wrappedTarget.x),int(wrappedTarget.y)};
 
         if(anchor&&currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="free-tile"){
@@ -1028,7 +1048,16 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
         if(anchor){
 
-          if(isoBrushStroke_){auto from=isoBrushLast_,to=from;from.x=lineStart.x;from.y=lineStart.y;to.x=target.x;to.y=target.y;currentDocument().paintAlignedStrokePath({from,to},true);}else updateDynamicBrush(mouse,target);auto baseline=currentDocument().strokeBaseline();const bool merge=anchor->mergeWithNext && brushLineBaseline(anchor);
+          if(isoBrushStroke_){auto from=isoBrushLast_,to=from;from.x=lineStart.x;from.y=lineStart.y;to.x=target.x;to.y=target.y;currentDocument().paintAlignedStrokePath({from,to},true);}
+          else if(stairLine&&!(currentDocument().activeMaskId().empty()&&currentDocument().layer().kind=="tilemap"&&currentDocument().tilemapMode()==tiles::Mode::Paint)){
+            const auto brush=activeStrokeBrush();
+            const auto values=resolveDynamics(true);
+            const double angle=dynamics::wrapAngle(currentTools().pencilImageBrushAngle+values.angle);
+            const int opacity=dynamics::rounded(brush.opacity*values.opacity);
+            const auto gradient=currentTools().eraser?std::nullopt:values.gradient;
+            currentDocument().paintAlignedStrokePath({{lineStart.x,lineStart.y,values.size,opacity,angle,gradient},{target.x,target.y,values.size,opacity,angle,gradient}},true);
+          }else updateDynamicBrush(mouse,target);
+          auto baseline=currentDocument().strokeBaseline();const bool merge=anchor->mergeWithNext && brushLineBaseline(anchor);
 
           if(([&]{Document::HistoryLabelScope historyLabel(currentDocument(),currentTools().eraser?U"橡皮擦":U"绘制");return currentDocument().commitStroke();})()){publishNativeStroke(*this,currentDocument().identity(),activeRailTool());usageStatistics_.recordDrawing(true,std::max<usage::Milliseconds>(1,usage::now()-usageStrokeStarted_));if(merge)currentDocument().mergeLastStrokeEdits();brushFeedback_.brushLineAnchors_[currentTools().eraser?1:0]=BrushLineAnchor{anchorTarget,currentDocument().identity(),currentDocument().revision(),currentDocument().activeMaskId().empty()?currentDocument().layer().id:currentDocument().activeMaskId(),currentDocument().frame().id,std::move(baseline),false};}
 
@@ -1085,7 +1114,26 @@ bool Editor::onProcessMessage(ui::Message* msg) {
     }
 
     return ui::Widget::onProcessMessage(msg);
-
+  } catch(const std::exception& error) {
+    // Painting/layout failures are not safely recoverable as input failures.
+    // A rejected input must not escape manager.run and destroy the document.
+    if(msg->type()!=ui::kMouseDownMessage&&msg->type()!=ui::kMouseUpMessage&&
+       msg->type()!=ui::kMouseMoveMessage&&msg->type()!=ui::kMouseWheelMessage&&msg->type()!=ui::kDoubleClickMessage&&
+       msg->type()!=ui::kKeyDownMessage&&msg->type()!=ui::kKeyUpMessage)throw;
+    try {
+      diagnostics::recordGlobal("error","editor.input-recovered",{{"message",std::string(error.what())},
+        {"event",std::int64_t(msg->type())},{"tool",activeRailTool()},
+        {"canvasWidth",std::int64_t(currentDocument().width())},
+        {"canvasHeight",std::int64_t(currentDocument().height())},
+        {"memoryBudget",std::int64_t(raster_memory::byteLimit())}});
+    }catch(...){}
+    try{cancelStroke();}catch(const std::exception& cleanup){
+      try{diagnostics::recordGlobal("error","editor.input-cleanup",{{"message",std::string(cleanup.what())}});}catch(...){}
+    }
+    if(hasCapture())releaseMouse();
+    try{status_=U"操作未完成："+unicodeText(error.what());refresh();}catch(...){}
+    return true;
   }
+}
 
 }

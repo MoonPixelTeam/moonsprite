@@ -12,6 +12,36 @@ int wmain(int argc,wchar_t** argv){RoInitialize(RO_INIT_MULTITHREADED);try{
  const auto path=std::filesystem::path(argv[1])/("requests-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64())+".json");Storage storage(path);FileDropRouter drops;RuntimeRegistry registry;int events=0;auto stop=registry.registerRuntime("one",[&](const auto&){++events;});
  RequestHost one({"one",true,false},{"storage","runtime","io","commands","menus"},storage,drops,registry,{},{{"go","runtime","go",false}}),two({"two",true,false},{"storage"},storage,drops,registry);
  auto call=[&](RequestHost& host,const std::string& method,const std::string& params="{}",std::optional<std::string> encoded={}){auto raw=JsonValue::Parse(winrt::to_hstring("{\"type\":\"moonsprite-extension-request\",\"requestId\":\"r\",\"method\":\""+method+"\",\"params\":"+params+"}"));auto result=host.handle(raw,true,"ja-JP",encoded);check(bool(result),"Missing response");return *result;};
+ // Export requires explicit read permission and a stable active project snapshot.
+ {
+  RequestHost exports({"exports",true,false},{"document.read"},storage,drops,registry);WorkspaceServices workspace;int count=0;
+  workspace.active=[]()->std::optional<ProjectSummary>{return ProjectSummary{L"export",L"preview",L"rgba",2,3,1,1,true,7};};
+  workspace.exportImage=[&](const auto& id,std::uint64_t revision){check(id==L"export"&&revision==7,"Export snapshot identity/revision");++count;return ExportImageData{"data:image/png;base64,YQ==","digest"};};exports.setWorkspaceServices(workspace);
+  check(!call(two,"document.exportImage").GetNamedBoolean(L"ok")&&count==0,"Export read permission required");
+  auto image=call(exports,"document.exportImage").GetNamedObject(L"result");check(count==1&&image.GetNamedString(L"sha256")==L"digest"&&image.GetNamedObject(L"project").GetNamedString(L"id")==L"export","Export callback metadata");
+  workspace.active=[]()->std::optional<ProjectSummary>{return {};};exports.setWorkspaceServices(workspace);check(!call(exports,"document.exportImage").GetNamedBoolean(L"ok")&&count==1,"No active document must reject export");
+ }
+ // Isolated OS vault resource; never read or alter real extension credentials.
+ {
+  const auto identity="vault-test-"+std::to_string(GetCurrentProcessId());RequestHost vault({identity,true,false},{"credentials"},storage,drops,registry);
+  check(!call(two,"credentials.get",R"({"key":"test"})").GetNamedBoolean(L"ok"),"Vault permission required");
+  check(call(vault,"credentials.set",R"({"key":"test","value":"temporary-test-secret"})").GetNamedBoolean(L"ok"),"Vault set");
+  auto secret=call(vault,"credentials.get",R"({"key":"test"})");
+  auto removed=call(vault,"credentials.remove",R"({"key":"test"})");
+  check(secret.GetNamedString(L"result")==L"temporary-test-secret"&&removed.GetNamedBoolean(L"ok"),"Vault read/remove");
+  check(call(vault,"credentials.get",R"({"key":"test"})").GetNamedValue(L"result").ValueType()==JsonValueType::Null,"Missing vault credential returns null");
+ }
+ // New generic image admission: a rejected request must never invoke the editor.
+ {
+  RequestHost images({"images",true,false},{"workspace.write"},storage,drops,registry);int imports=0;
+  WorkspaceServices workspace;workspace.openImage=[&](const auto& bytes,const auto& name){++imports;check(bytes.size()==33&&name==L"月光","Image callback payload");return ProjectSummary{L"new",name,L"rgba",1,1,1,1,false,0};};images.setWorkspaceServices(workspace);
+  const std::string valid=R"({"name":"月光","bytes":[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,0,0,0,0]})";
+  check(!call(two,"workspace.openImage",valid).GetNamedBoolean(L"ok"),"Image permission required");
+  check(!call(images,"workspace.openImage",R"({"bytes":[1,2,3]})").GetNamedBoolean(L"ok")&&imports==0,"Short image rejected before editor");
+  auto bad=JsonObject::Parse(winrt::to_hstring(valid));bad.GetNamedArray(L"bytes").SetAt(0,JsonValue::CreateNumberValue(-1));check(!call(images,"workspace.openImage",winrt::to_string(bad.Stringify())).GetNamedBoolean(L"ok")&&imports==0,"Invalid byte rejected");
+  bad=JsonObject::Parse(winrt::to_hstring(valid));bad.GetNamedArray(L"bytes").SetAt(18,JsonValue::CreateNumberValue(32));check(!call(images,"workspace.openImage",winrt::to_string(bad.Stringify())).GetNamedBoolean(L"ok")&&imports==0,"Oversized dimensions rejected");
+  check(call(images,"workspace.openImage",valid).GetNamedObject(L"result").GetNamedString(L"id")==L"new"&&imports==1,"Image delegates once and returns new project");
+ }
  if(argc==4&&std::wstring(argv[2])==L"--services"){
   std::ifstream input(std::filesystem::path(argv[3]),std::ios::binary);check(bool(input),"Service oracle missing");const std::string bytes{std::istreambuf_iterator<char>(input),{}};const auto cases=JsonObject::Parse(winrt::to_hstring(bytes)).GetNamedArray(L"cases");check(cases.Size()==472,"Service oracle count");
   for(const auto& item:cases){const auto c=item.GetObject(),expected=c.GetNamedObject(L"expected");std::vector<std::pair<winrt::hstring,winrt::hstring>> trace;

@@ -91,6 +91,10 @@ IJsonValue images(const std::string& method,const JsonObject& p,const std::share
  if(method=="images.decode")return decodeUpload(p,token);
  if(method=="images.compose")return compose(p,token);
  check(token);const auto src=string(p,L"src");require(src.size()<=dataLimit,"Image source exceeds 8 MiB");auto source=decodeFormImage(src,token);check(token);
+ if(method=="images.cover"){
+  const int size=integer(p,L"size",16,512);const int side=std::min(source.width,source.height);auto surface=SkSurfaces::Raster(SkImageInfo::MakeN32Premul(size,size));if(!surface)throw std::bad_alloc();auto canvas=surface->getCanvas();canvas->clear(SK_ColorTRANSPARENT);
+  canvas->drawImageRect(image(source),SkRect::MakeXYWH(float(source.width-side)/2,float(source.height-side)/2,float(side),float(side)),SkRect::MakeWH(float(size),float(size)),SkSamplingOptions(),nullptr,SkCanvas::kStrict_SrcRectConstraint);check(token);return JsonValue::CreateStringValue(png(surface));
+ }
  if(method=="images.inspect"){JsonObject result;result.Insert(L"width",JsonValue::CreateNumberValue(source.width));result.Insert(L"height",JsonValue::CreateNumberValue(source.height));return result;}
  const auto w=integer(p,L"frameWidth",1,512),h=integer(p,L"frameHeight",1,512);require(source.width==w&&source.height%h==0,"Sprite dimensions do not match its frame size");const int count=source.height/h;require(count<=1024&&std::uint64_t(source.width)*source.height<=16000000,"Sprite exceeds legacy pixel/frame limits");
  require(p.HasKey(L"frames")&&p.GetNamedValue(L"frames").ValueType()==JsonValueType::Array,"Sprite frame indices must be an array");auto frames=p.GetNamedArray(L"frames");require(frames.Size()<=1024,"Too many sprite frame indices");
@@ -113,7 +117,7 @@ struct Queue {
 };
 Queue& queue(){static auto* value=new Queue;return *value;}
 }
-bool mediaMethod(const std::string& method){return method=="crypto.randomBytes"||method=="crypto.aesGcmEncrypt"||method=="crypto.aesGcmDecrypt"||method=="images.inspect"||method=="images.preview"||method=="images.compose"||method=="images.decode";}
+bool mediaMethod(const std::string& method){return method=="crypto.randomBytes"||method=="crypto.aesGcmEncrypt"||method=="crypto.aesGcmDecrypt"||method=="images.cover"||method=="images.inspect"||method=="images.preview"||method=="images.compose"||method=="images.decode";}
 MediaTask startMediaRequest(std::string method,std::wstring params){
  require(mediaMethod(method),"Unknown extension media method");require(params.size()<=24u*1024u*1024u,"Extension media request exceeds transport budget");auto promise=std::make_shared<std::promise<std::wstring>>();MediaTask task{promise->get_future(),std::make_shared<std::atomic<bool>>(false)};auto token=task.cancelled;const auto weight=params.size()*sizeof(wchar_t);
  auto run=[promise,token,method=std::move(method),params=std::move(params)]{try{check(token);winrt::init_apartment(winrt::apartment_type::multi_threaded);struct Apartment{~Apartment(){winrt::uninit_apartment();}}apartment;auto p=JsonObject::Parse(params);auto result=method.rfind("crypto.",0)==0?crypto(method,p):images(method,p,token);check(token);promise->set_value(std::wstring(result.Stringify()));}catch(...){promise->set_exception(std::current_exception());}};

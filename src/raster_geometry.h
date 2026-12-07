@@ -1,4 +1,5 @@
 #pragma once
+#include "raster_memory.h"
 #include "timeline_model.h"
 #include <algorithm>
 #include <limits>
@@ -15,7 +16,7 @@ inline timeline::Pixel readLocal(const timeline::Surface& s,std::int64_t x,std::
 inline timeline::Pixel readWorld(const timeline::Surface& s,std::int64_t x,std::int64_t y){auto i=worldIndex(s,x,y);if(!i)return 0;if(*i>=s.pixels.size())throw std::invalid_argument("Invalid RGBA surface storage");return s.pixels[*i];}
 inline bool fullCanvas(const timeline::Surface& s,int w,int h){return s.width==w&&s.height==h&&s.offsetX==0&&s.offsetY==0&&s.pixels.size()==std::uint64_t(w)*h;}
 // Detached candidate only. Installation must pass through owner/history/revision.
-inline std::optional<timeline::Surface> expanded(const timeline::Surface& s,Rect64 requested,std::size_t availableBytes=256*1024*1024,std::size_t maxPixels=64*1024*1024){
+inline std::optional<timeline::Surface> expanded(const timeline::Surface& s,Rect64 requested,std::size_t availableBytes=raster_memory::byteLimit(),std::size_t maxPixels=raster_memory::pixelLimit()){
  validate(s);if(requested.right<=requested.left||requested.bottom<=requested.top)throw std::invalid_argument("Invalid raster expansion rectangle");const bool placeholder=s.width==1&&s.height==1&&(s.format==timeline::RasterFormat::Indexed?s.pixels[0]==0:(s.pixels[0]>>24)==0);
  Rect64 r=requested;if(!placeholder){r.left=std::min(r.left,std::int64_t(s.offsetX));r.top=std::min(r.top,std::int64_t(s.offsetY));r.right=std::max(r.right,std::int64_t(s.offsetX)+s.width);r.bottom=std::max(r.bottom,std::int64_t(s.offsetY)+s.height);}
  coordinate(r.left);coordinate(r.top);coordinate(r.right);coordinate(r.bottom);const auto w=r.right-r.left,h=r.bottom-r.top;if(w<1||h<1||w>std::numeric_limits<int>::max()||h>std::numeric_limits<int>::max())throw std::length_error("Raster expansion exceeds native dimensions");if(!placeholder&&r.left==s.offsetX&&r.top==s.offsetY&&w==s.width&&h==s.height)return {};

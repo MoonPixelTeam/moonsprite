@@ -1,3 +1,4 @@
+#include "raster_memory.h"
 #include "lua_script_result.h"
 #include "history_label_language.h"
 #include "raster_geometry.h"
@@ -95,7 +96,7 @@ struct ScriptDocumentBuilder {
  static Document build(const script::CreatedDocument& value){
   if(!color_mode::supportedMode(value.colorMode))throw std::invalid_argument("Native Lua document color mode is not yet supported");
   if(value.name.empty()||value.width<1||value.height<1||std::uint64_t(value.width)*value.height>script::InvocationCapture::maxImagePixels||value.layers.empty())throw std::invalid_argument("Invalid Lua created document");
-  constexpr std::uint64_t limit=256ull*1024*1024;std::uint64_t bytes=std::uint64_t(value.width)*value.height*sizeof(Pixel);std::size_t frames=1;std::unordered_set<std::string> ids;
+  const std::uint64_t limit=raster_memory::byteLimit();std::uint64_t bytes=std::uint64_t(value.width)*value.height*sizeof(Pixel);std::size_t frames=1;std::unordered_set<std::string> ids;
   for(const auto& l:value.layers){const auto& s=l.surface;if(s.format!=(value.colorMode=="indexed"?timeline::RasterFormat::Indexed:timeline::RasterFormat::Rgba))throw std::invalid_argument("Lua created raster format differs from document mode");if(l.id.empty()||l.name.empty()||!ids.insert(l.id).second||l.opacity<0||l.opacity>255||!std::isfinite(l.frameNumber)||l.frameNumber<1||std::floor(l.frameNumber)!=l.frameNumber||l.frameNumber>double(limit/sizeof(DocumentFrame))||!s.pixels||s.width<1||s.height<1||std::uint64_t(s.width)*s.height!=s.pixels->size()||s.pixels->size()>script::InvocationCapture::maxImagePixels)throw std::invalid_argument("Invalid Lua created document layer");
    raster::coordinate(std::int64_t(s.x)+s.width);raster::coordinate(std::int64_t(s.y)+s.height);frames=std::max(frames,std::size_t(l.frameNumber));const auto n=s.pixels->size()*sizeof(Pixel);if(n>limit-bytes)throw std::length_error("Lua created document exceeds native budget");bytes+=n;
   }
@@ -131,7 +132,7 @@ void Document::commitScriptCreatedLayer(const script::CreatedLayer& value,std::u
  raster::coordinate(std::int64_t(s.x)+s.width);raster::coordinate(std::int64_t(s.y)+s.height);
  // Candidate construction uses the existing native structural transaction.
  // Admit live+candidate+history surface before making any full-state copy.
- constexpr std::uint64_t limit=256ull*1024*1024;std::uint64_t used=0;
+ const std::uint64_t limit=raster_memory::byteLimit();std::uint64_t used=0;
  auto admit=[&](std::uint64_t bytes){if(bytes>limit-used)throw std::length_error("Lua layer creation exceeds native working budget");used+=bytes;};
  for(const auto& c:timeline_.state().cels)if(c.surface)admit(c.surface->pixels.size()*sizeof(Pixel)*2ull);
  for(const auto& m:timeline_.state().masks)admit(m.mask.surface.pixels.size()*sizeof(Pixel)*2ull);
@@ -190,7 +191,7 @@ bool Document::commitScriptRasterBatch(const script::RasterBatch& batch){Literal
   projectActiveCelOpacities();change_={0,0,width_,height_};publishChange();return true;
  }
  std::vector<timeline::Surface*> synchronizedTargets;std::vector<timeline::Surface> synchronizedReplacements;std::unordered_set<std::string> synchronizedIds;
- std::size_t synchronizedBytes=0;for(const auto& o:batch.synchronizedOwners){const auto bytes=(o.before.pixels.size()+o.after.pixels.size())*sizeof(Pixel)*2ull;if(bytes>256ull*1024*1024-synchronizedBytes)throw std::length_error("Lua synchronized history exceeds native budget");synchronizedBytes+=bytes;auto r=timeline_.resolveSurface(o.ownerId);if(!r.source||!r.surface||r.source->id!=o.ownerId||!synchronizedIds.insert(o.ownerId).second||(resolved.source&&resolved.source->id==o.ownerId)||r.surface->width!=o.before.width||r.surface->height!=o.before.height||r.surface->offsetX!=o.before.offsetX||r.surface->offsetY!=o.before.offsetY||r.surface->pixels!=o.before.pixels)throw std::logic_error("Lua synchronized owner baseline changed");raster::validate(o.after);edit.contentHistory.surfaceChanges.push_back({o.ownerId,o.before,o.after});synchronizedReplacements.push_back(o.after);}
+ std::size_t synchronizedBytes=0;for(const auto& o:batch.synchronizedOwners){const auto bytes=(o.before.pixels.size()+o.after.pixels.size())*sizeof(Pixel)*2ull;if(bytes>raster_memory::byteLimit()-synchronizedBytes)throw std::length_error("Lua synchronized history exceeds native budget");synchronizedBytes+=bytes;auto r=timeline_.resolveSurface(o.ownerId);if(!r.source||!r.surface||r.source->id!=o.ownerId||!synchronizedIds.insert(o.ownerId).second||(resolved.source&&resolved.source->id==o.ownerId)||r.surface->width!=o.before.width||r.surface->height!=o.before.height||r.surface->offsetX!=o.before.offsetX||r.surface->offsetY!=o.before.offsetY||r.surface->pixels!=o.before.pixels)throw std::logic_error("Lua synchronized owner baseline changed");raster::validate(o.after);edit.contentHistory.surfaceChanges.push_back({o.ownerId,o.before,o.after});synchronizedReplacements.push_back(o.after);}
  std::vector<std::optional<timeline::ColorOverlayStyle>*> styleTargets;auto styleValues=batch.styles;std::unordered_set<std::string> styleIds;
  if(!styleValues.empty()){captureGroupEdit(edit,false);captureGroupEdit(edit,true);for(const auto& [id,value]:styleValues){if(!timeline_.hasLayer(id)||!styleIds.insert(id).second)throw std::invalid_argument("Invalid Lua style target");auto& layer=timeline_.state_.layers[timeline_.layerIndex(id)];if(layer.kind=="adjustment")throw std::invalid_argument("Invalid Lua adjustment style target");styleTargets.push_back(&layer.layerStyles);for(auto& l:edit.layerHistory.afterLayerStructure->layers)if(l.id==id)l.layerStyles=value;}}
  auto swapStyles=[&]{for(std::size_t i=0;i<styleTargets.size();++i)std::swap(*styleTargets[i],styleValues[i].second);};
@@ -212,7 +213,7 @@ bool Document::commitScriptRasterBatch(const script::RasterBatch& batch){Literal
  if(!batch.after&&!changed){for(const auto& o:batch.synchronizedOwners){auto* target=timeline_.mutableOwnedSurface(o.ownerId);if(!target)throw std::logic_error("Missing Lua secondary owner");synchronizedTargets.push_back(target);}edit.documentChanged=!batch.styles.empty()||slicesChanged||paletteChanged||animationChanged||!batch.synchronizedOwners.empty();edit.afterState=edit.documentChanged?nextState_:state_;reserveHistoryEntries();auto replacement=slicesChanged?*batch.slices:SliceState{};auto paletteReplacement=paletteChanged?*batch.palette:PaletteState{};auto selectionReplacement=selectionChanged?*batch.selection:std::optional<SelectionMask>{};if(slicesChanged)std::swap(sliceState_,replacement);if(paletteChanged)std::swap(palette_,paletteReplacement);if(selectionChanged)swapSelectionValue(selectionReplacement);swapAnimation();swapStyles();for(std::size_t i=0;i<synchronizedTargets.size();++i)std::swap(*synchronizedTargets[i],synchronizedReplacements[i]);const auto beforeRevision=revision_;try{pushEdit(std::move(edit),batch.label);}catch(...){if(revision_==beforeRevision){for(std::size_t i=0;i<synchronizedTargets.size();++i)std::swap(*synchronizedTargets[i],synchronizedReplacements[i]);swapAnimation();swapStyles();if(slicesChanged)std::swap(sliceState_,replacement);if(paletteChanged)std::swap(palette_,paletteReplacement);if(selectionChanged)swapSelectionValue(selectionReplacement);}throw;}change_={0,0,width_,height_};publishChange();return true;}
  // Admission before history/owner copies. Match existing surface-edit working
  // budget and deduplicate linked storage; do not copy an entire project.
- constexpr std::size_t limit=256*1024*1024;std::size_t used=synchronizedBytes;std::set<std::string> seen;
+ const std::size_t limit=raster_memory::byteLimit();std::size_t used=synchronizedBytes;std::set<std::string> seen;
  auto admit=[&](std::size_t bytes){if(bytes>limit-used)throw std::length_error("Lua raster transaction exceeds native working budget");used+=bytes;};
  for(const auto& c:timeline_.state().cels)if(c.surface&&seen.insert(timeline_.linkedStorageKey(c.id)).second)admit(c.surface->pixels.size()*sizeof(Pixel));
  for(const auto& m:timeline_.state().masks)admit(m.mask.surface.pixels.size()*sizeof(Pixel));

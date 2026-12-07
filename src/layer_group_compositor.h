@@ -1,4 +1,5 @@
 #pragma once
+#include "raster_memory.h"
 #include "attached_mask_lookup.h"
 #include "layer_compositor.h"
 #include "layer_style_sampler.h"
@@ -17,7 +18,7 @@ namespace moon {
 template<class RenderLeaf>
 std::vector<timeline::Pixel> compositeGroupedRegion(const timeline::Timeline& timeline,const std::string& frameId,CompositeRegion region,timeline::AttachedMaskLookup& masks,RenderLeaf&& leaf,const timeline::AttachedMask* maskPreview=nullptr,const std::string& previewLayer={},const std::vector<timeline::Pixel>* preview=nullptr,int previewWidth=0,int previewX=0,int previewY=0,const timeline::Surface* maskPixelsPreview=nullptr,const RasterColorContext* colors=nullptr){
  using Pixel=timeline::Pixel;if(!timeline.hasFrame(frameId))throw std::invalid_argument("Unknown composite frame");
- if(region.width<0||region.height<0||std::int64_t(region.x)+region.width>std::numeric_limits<int>::max()||std::int64_t(region.y)+region.height>std::numeric_limits<int>::max()||std::uint64_t(region.width)*region.height>64*1024*1024)throw std::invalid_argument("Invalid composite region");
+ if(region.width<0||region.height<0||std::int64_t(region.x)+region.width>std::numeric_limits<int>::max()||std::int64_t(region.y)+region.height>std::numeric_limits<int>::max()||std::uint64_t(region.width)*region.height>raster_memory::pixelLimit())throw std::invalid_argument("Invalid composite region");
  const auto& state=timeline.state();
  std::unordered_map<std::string,CompositeRegion> gradientBounds;
  auto groupMask=[&](const std::string& id){const auto* mask=masks.resolve(id,frameId);return mask&&maskPreview&&mask->id==maskPreview->id?maskPreview:mask;};struct Node{bool adjustment=false,layer=false;std::size_t index=0;int z=0;std::size_t isolationDepth=0;std::vector<std::size_t> children;};std::vector<Node> nodes(1);std::unordered_map<std::string,std::size_t> layerById,groupById;
@@ -32,7 +33,7 @@ std::vector<timeline::Pixel> compositeGroupedRegion(const timeline::Timeline& ti
  maxIsolationDepth=0;for(std::size_t i=0;i<nodes.size();++i)if(!nodes[i].layer){auto& n=nodes[i];for(auto child:n.children){nodes[child].isolationDepth=n.isolationDepth+std::size_t(child&&!nodes[child].layer&&(nodes[child].adjustment||state.groups[nodes[child].index].opacity!=1||state.groups[nodes[child].index].blendMode!="normal"||groupMask(state.groups[nodes[child].index].id)||timeline::styleVisible(state.groups[nodes[child].index].layerStyles)));maxIsolationDepth=std::max(maxIsolationDepth,nodes[child].isolationDepth);}}
  for(auto& node:nodes){std::reverse(node.children.begin(),node.children.end());std::stable_sort(node.children.begin(),node.children.end(),[&](auto a,auto b){return nodes[a].z<nodes[b].z;});}
  std::vector<Pixel> output(std::size_t(region.width)*region.height,0);if(!region.width||!region.height)return output;
- constexpr std::size_t scratchPixels=64*1024*1024;const auto levels=maxIsolationDepth+1,width=std::size_t(region.width);if(levels>scratchPixels/width)throw std::length_error("Group composite scratch budget exceeded");const auto tileRows=std::min<std::size_t>(128,scratchPixels/width/levels);std::vector<std::vector<Pixel>> buffers(levels);
+ const std::size_t scratchPixels=raster_memory::pixelLimit();const auto levels=maxIsolationDepth+1,width=std::size_t(region.width);if(levels>scratchPixels/width)throw std::length_error("Group composite scratch budget exceeded");const auto tileRows=std::min<std::size_t>(128,scratchPixels/width/levels);std::vector<std::vector<Pixel>> buffers(levels);
  struct Event{std::size_t node,target;bool exit;};std::vector<Event> events;
  for(int y=0;y<region.height;){const auto height=std::min<std::size_t>(tileRows,std::size_t(region.height-y));CompositeRegion tile{region.x,region.y+y,region.width,int(height)};const auto count=width*height;buffers[0].assign(count,0);events.clear();events.push_back({0,0,false});
   while(!events.empty()){const auto event=events.back();events.pop_back();const auto& node=nodes[event.node];if(node.layer){leaf(node.index,tile,buffers[event.target]);continue;}auto target=event.target;if(event.node){const auto& group=state.groups[node.index];if(!group.visible||group.opacity<=0)continue;const auto mode=*parseLayerBlendMode(group.blendMode);const bool isolated=node.adjustment||group.opacity!=1||mode!=LayerBlendMode::Normal||groupMask(group.id)||timeline::styleVisible(group.layerStyles);if(event.exit){
@@ -80,12 +81,12 @@ std::vector<timeline::Pixel> compositeClippingRegion(const timeline::Timeline& t
  auto mode=[&](std::size_t id){const auto& n=nodes[id];return *parseLayerBlendMode(n.layer?state.layers[n.index].blendMode:state.groups[n.index].blendMode);};
  std::vector<Pixel> output(std::size_t(region.width)*region.height,0);if(!region.width||!region.height)return output;
  // Each nested container retains at most a chain, alpha snapshot and member.
- constexpr std::size_t budget=64*1024*1024;const auto levels=4*(depth+2),width=std::size_t(region.width);if(levels>budget/width)throw std::length_error("Clipping composite scratch budget exceeded");const auto rows=std::min<std::size_t>(128,budget/width/levels);
+ const std::size_t budget=raster_memory::pixelLimit();const auto levels=4*(depth+2),width=std::size_t(region.width);if(levels>budget/width)throw std::length_error("Clipping composite scratch budget exceeded");const auto rows=std::min<std::size_t>(128,budget/width/levels);
  for(int y=0;y<region.height;){const auto h=std::min(rows,std::size_t(region.height-y));CompositeRegion tile{region.x,region.y+y,region.width,int(h)};const auto count=width*h;
   // Region is explicit through the existing clipping traversal. A styled
   // group reads its child stack with a halo before cropping the output tile.
   std::function<void(std::size_t,std::vector<Pixel>&,CompositeRegion)> container;
-  auto checkArea=[](CompositeRegion area){if(area.width<0||area.height<0||std::uint64_t(area.width)*area.height>64*1024*1024)throw std::length_error("Style halo scratch budget exceeded");};
+  auto checkArea=[](CompositeRegion area){if(area.width<0||area.height<0||std::uint64_t(area.width)*area.height>raster_memory::pixelLimit())throw std::length_error("Style halo scratch budget exceeded");};
   std::function<std::vector<Pixel>(std::size_t,CompositeRegion)> source=[&](std::size_t id,CompositeRegion area){checkArea(area);const auto count=std::size_t(area.width)*area.height;std::vector<Pixel> pixels(count,0);if(!visible(id))return pixels;const auto& n=nodes[id];if(n.layer)rawLeaf(n.index,area,pixels);else{const auto& group=state.groups[n.index];const int halo=layerStyleHalo(group.layerStyles);CompositeRegion input=area;if(halo){if(std::int64_t(area.x)-halo<std::numeric_limits<int>::min()||std::int64_t(area.y)-halo<std::numeric_limits<int>::min()||std::int64_t(area.x)+area.width+halo>std::numeric_limits<int>::max()||std::int64_t(area.y)+area.height+halo>std::numeric_limits<int>::max())throw std::length_error("Style halo coordinate overflow");input={area.x-halo,area.y-halo,area.width+2*halo,area.height+2*halo};}checkArea(input);std::vector<Pixel> raw(std::size_t(input.width)*input.height,0);container(id,raw,input);applyCompositeMask(mask(group.id),raw,input.x,input.y,input.width,input.height,maskPreview,maskPixelsPreview);auto read=[&](int x,int y){const auto sx=std::int64_t(x)-input.x,sy=std::int64_t(y)-input.y;return sx>=0&&sy>=0&&sx<input.width&&sy<input.height?raw[std::size_t(sy)*input.width+std::size_t(sx)]:Pixel(0);};LayerStyleSampler sampler(group.layerStyles,colors);CompositeRegion geometry,outputBounds;
     bool clipToOutput=false;
     if(sampling){

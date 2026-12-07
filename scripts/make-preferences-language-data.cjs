@@ -2,6 +2,11 @@ const fs=require('node:fs'),path=require('node:path');const {createLegacySourceL
 const root=path.resolve(__dirname,'..'),base=path.join(root,'legacy/src/renderer/src'),loader=createLegacySourceLoader(base),locales=['zh-CN','en-US','ja-JP','ko-KR','fr-FR','de-DE','es-ES','pt-BR','ru-RU'];
 const catalogs=locales.map(locale=>Object.values(loader.load(path.join(base,'locales',locale+'.ts'))).find(c=>c&&'preferences.title' in c));
 const aliases={'快捷命令':'preferences.sections.quickCommands','数位板':'preferences.sections.tablet','文件':'preferences.sections.files','指针':'preferences.sections.cursor','Pen input test':'tablet.test','Clear test strokes':'tablet.clear','笔输入测试区':'tablet.test','清空测试笔迹':'tablet.clear','卸载扩展':'preferences.extensions.uninstall','双指轻点撤销／三指轻点重做':'tablet.gestureUndo','接近直角时吸附旋转':'tablet.rotationSnap','导航模式下单指长按取色':'tablet.longPress','最小 · 50%':'preferences.eyedropperMagnifierSize.minimum','较小 · 75%':'preferences.eyedropperMagnifierSize.small','中等 · 100%':'preferences.eyedropperMagnifierSize.medium','较大 · 125%':'preferences.eyedropperMagnifierSize.large','搜索设置':'preferences.search','展开指令列表':'quickCommands.expand','折叠指令列表':'quickCommands.collapse'};
+const interfaceFontLabels={
+ '界面字体':['界面字体','Interface font','UIフォント','인터페이스 글꼴','Police de l’interface','Oberflächenschrift','Fuente de interfaz','Fonte da interface','Шрифт интерфейса'],
+ '像素字体':['像素字体','Pixel font','ピクセルフォント','픽셀 글꼴','Police pixel','Pixelschrift','Fuente de píxeles','Fonte pixelada','Пиксельный шрифт'],
+ '系统字体':['系统字体','System font','システムフォント','시스템 글꼴','Police système','Systemschrift','Fuente del sistema','Fonte do sistema','Системный шрифт']
+};
 const normalize=s=>s.replace(/[\s／/·（）()：:]/g,'');const keys=Object.keys(catalogs[0]).sort((a,b)=>Number(b.startsWith('preferences.'))-Number(a.startsWith('preferences.')));
 Object.assign(aliases,{'快速 · 80 ms':'preferences.moveLayerClickFlashDuration.fast','较长 · 180 ms':'preferences.moveLayerClickFlashDuration.long','合成图像':'toolOptions.eyedropperSourceComposite','调色板':'panel.palette'});
 const nativeLabels={'默认快捷指令栏':'Default quick command bar','编辑快捷指令栏':'Editing quick command bar','快捷指令栏1':'Quick command bar 1','快捷指令栏2':'Quick command bar 2','棋盘格：恢复主题颜色':'Checkerboard: restore theme colors','像素网格：恢复主题颜色':'Pixel grid: restore theme colors','网格：恢复主题颜色':'Grid: restore theme colors','动画播放':'Animation playback','结束后返回':'Return after playback','灰色项尚未接入':'Gray settings are not connected yet','搜索：不匹配项已淡化':'Search: unmatched settings are dimmed'};
@@ -9,6 +14,7 @@ const raw=fs.readFileSync(path.join(root,'src/preferences_catalog.h'),'utf8');co
 for(const value of values){let key=aliases[value];if(key&&!catalogs[0][key])key=undefined;key??=keys.find(k=>catalogs[0][k]===value);key??=keys.find(k=>normalize(catalogs[0][k])===normalize(value));
  if(key){rows.push({source:value,values:catalogs.map((c,i)=>i===0?value:c[key]??catalogs[0][key])});continue;}
  const seconds=value.match(/^([\d.]+) 秒$/);if(seconds){rows.push({source:value,values:catalogs.map((c,i)=>i===0?value:(c['usageStats.seconds']??'{count} s').replace('{count}',seconds[1]))});continue;}
+ if(interfaceFontLabels[value]){rows.push({source:value,values:interfaceFontLabels[value],nativeFallback:true});continue;}
  if(nativeLabels[value]){rows.push({source:value,values:locales.map((_,i)=>i===0?value:nativeLabels[value]),nativeFallback:true});continue;}
  unmapped.push(value);
 }

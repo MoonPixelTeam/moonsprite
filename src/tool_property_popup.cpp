@@ -13,7 +13,7 @@ void ToolPropertyPopup::place(ui::Widget* widget,gfx::Rect rect) {auto found=std
 
 void ToolPropertyPopup::onResize(ui::ResizeEvent& ev) {setBoundsQuietly(ev.bounds());for(auto& item:controls_)item.first->setBounds(uiPhysical(item.second).offset(bounds().origin()));}
 
-gfx::Size ToolPropertyPopup::minimumDialogSize(int)const {int w=font_.measure(title_)+12,h=title_.empty()?12:DialogLayout::bodyTop+6;for(const auto& item:controls_){if(item.first->hasFlags(ui::HIDDEN))continue;w=std::max(w,item.second.x2()+6);h=std::max(h,item.second.y2()+6);}return {w*uiScale,h*uiScale};}
+gfx::Size ToolPropertyPopup::minimumDialogSize(int)const {const int inset=getProperty("moonsprite.popup.anchored-menu")?2*UiSpacing::related:DialogLayout::inset;int w=font_.measure(title_)+2*inset,h=title_.empty()?2*inset:DialogLayout::bodyTop+inset;for(const auto& item:controls_){if(item.first->hasFlags(ui::HIDDEN))continue;w=std::max(w,item.second.x2()+inset);h=std::max(h,item.second.y2()+inset);}return {w*uiScale,h*uiScale};}
 
 void ToolPropertyPopup::paintDialogContents(ui::PaintEvent& ev) {auto& g=*ev.graphics();UiPaintScale scale(g);auto r=uiLogical(clientBounds());if(!title_.empty())drawDialogTitle(font_,g,r,title_);}
 }

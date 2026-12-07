@@ -1,3 +1,4 @@
+#include "raster_memory.h"
 #include "document.h"
 #include "raster_geometry.h"
 #include "smooth_brush.h"
@@ -27,7 +28,7 @@ bool Document::beginLiquify(liquify::Point p,liquify::Options options){
   if(!liquifyAfterCels_.empty()){Edit e{{},state_,nextState_};e.contentHistory.afterCels=liquifyAfterCels_;applyCelEdit(e,true);}
   const auto r=timeline_.resolveSurface(cel().id);if(r.issue!=timeline::LinkIssue::None||!r.source||!r.surface)throw std::logic_error("Invalid liquify owner");liquifyOwner_=r.source->id;auto* owner=timeline_.mutableOwnedSurface(liquifyOwner_);raster::validate(*owner);
   const bool covers=owner->offsetX<=0&&owner->offsetY<=0&&std::int64_t(owner->offsetX)+owner->width>=width_&&std::int64_t(owner->offsetY)+owner->height>=height_;
-  if(!covers){constexpr std::size_t limit=256*1024*1024;std::size_t used=0;for(const auto& c:timeline_.state().cels)if(c.surface){if(c.surface->pixels.size()>(limit-used)/sizeof(Pixel))throw std::length_error("Liquify expansion exceeds document pixel budget");used+=c.surface->pixels.size()*sizeof(Pixel);}auto expanded=raster::expanded(*owner,{0,0,width_,height_},limit-used);if(expanded){liquifyGeometry_=std::move(*owner);*owner=std::move(*expanded);}}
+  if(!covers){const std::size_t limit=raster_memory::byteLimit();std::size_t used=0;for(const auto& c:timeline_.state().cels)if(c.surface){if(c.surface->pixels.size()>(limit-used)/sizeof(Pixel))throw std::length_error("Liquify expansion exceeds document pixel budget");used+=c.surface->pixels.size()*sizeof(Pixel);}auto expanded=raster::expanded(*owner,{0,0,width_,height_},limit-used);if(expanded){liquifyGeometry_=std::move(*owner);*owner=std::move(*expanded);}}
   liquifyOptions_=liquify::normalize(options);liquifyLast_=p;liquifyStroke_.emplace();active_=true;change_={};projectStrokeStarted_=std::chrono::steady_clock::now();return true;
  }catch(...){cancelLiquify();throw;}
 }

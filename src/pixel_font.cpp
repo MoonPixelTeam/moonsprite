@@ -2,6 +2,10 @@
 #include "ui/graphics.h"
 #include "ui/paint.h"
 #include "include/core/SkColorFilter.h"
+#include "include/core/SkFont.h"
+#include "include/core/SkFontMgr.h"
+#include "include/ports/SkTypeface_win.h"
+#include "os/skia/skia_surface.h"
 #include "ui_scale.h"
 #include <fstream>
 #include <filesystem>
@@ -16,8 +20,51 @@
 namespace moon {
 namespace {
 double textScale(){return compactUiText?.8:1.;}
+bool uiSystemFont=false;
+
+struct SystemGlyph {
+  SkFont font;
+  SkGlyphID id=0;
+  SkRect ink=SkRect::MakeEmpty();
+  float advance=0;
+};
+
+const SystemGlyph& systemGlyph(char32_t code,int cellAdvance){
+  static const auto manager=SkFontMgr_New_DirectWrite();
+  static const auto primary=manager?manager->matchFamilyStyle("Segoe UI",SkFontStyle()):nullptr;
+  static std::map<char32_t,SystemGlyph> glyphs;
+  auto [it,inserted]=glyphs.try_emplace(code);
+  auto& glyph=it->second;
+  if(inserted){
+    auto face=primary;
+    if(manager&&(!face||!face->unicharToGlyph(code)))
+      face=manager->matchFamilyStyleCharacter(nullptr,SkFontStyle(),nullptr,0,code);
+    if(face){
+      glyph.font=SkFont(face,10);
+      glyph.font.setEdging(SkFont::Edging::kAntiAlias);
+      glyph.font.setSubpixel(true);
+      glyph.font.setEmbeddedBitmaps(false);
+      glyph.id=glyph.font.unicharToGlyph(code);
+      glyph.font.getWidthsBounds(&glyph.id,1,&glyph.advance,&glyph.ink,nullptr);
+      if(cellAdvance>0&&glyph.advance>cellAdvance){
+        glyph.font.setScaleX(cellAdvance/glyph.advance);
+        glyph.font.getWidthsBounds(&glyph.id,1,&glyph.advance,&glyph.ink,nullptr);
+      }
+    }
+  }
+  return glyph;
 }
-void setUiBodyFontScale(int){} // Retained ABI; user retired independent font sizing.
+
+float systemGlyphOffset(const SystemGlyph& glyph,int cellAdvance){
+  return (cellAdvance-glyph.advance)*.5f;
+}
+}
+bool usesUiSystemFont(){return uiSystemFont;}
+bool setUiSystemFont(bool enabled){
+  if(uiSystemFont==enabled)return false;
+  uiSystemFont=enabled;
+  return true;
+}
 PixelFont::PixelFont(const std::string& path) {
   load(path,false);
   load((std::filesystem::u8path(path).parent_path()/"moonsprite-ui-fallback-10px.bdf").u8string(),true);
@@ -65,10 +112,19 @@ void PixelFont::draw(ui::Graphics& g,const std::u32string& text,int x,int y,gfx:
   const float s=float(textScale());const bool scaled=s!=1.f;
   if(scaled){g.save();g.concat(gfx::Matrix::MakeAll(s,0,(x+g.getInternalDeltaX())*(1-s),0,s,(y+g.getInternalDeltaY())*(1-s)+(compactUiText?1:0),0,0,1));
   }
+  const int startX=x;
+  auto* surface=uiSystemFont?dynamic_cast<os::SkiaSurface*>(g.getInternalSurface()):nullptr;
   for(char32_t c:text) {
     const auto it=glyphs_.find(c);
     const auto& glyph=it==glyphs_.end()?glyphs_.at(65534):it->second;
-    if(!scaled && gfx::geta(color)!=255) {
+    const auto* smooth=surface?&systemGlyph(c,glyph.advance):nullptr;
+    if(smooth&&smooth->id){
+      SkPaint paint;
+      paint.setColor(SkColorSetARGB(gfx::geta(color),gfx::getr(color),gfx::getg(color),gfx::getb(color)));
+      const SkPoint origin={x+g.getInternalDeltaX()+systemGlyphOffset(*smooth,glyph.advance),
+                            float(y+g.getInternalDeltaY()+9)};
+      surface->canvas().drawGlyphs(1,&smooth->id,&origin,{0,0},smooth->font,paint);
+    }else if(!scaled && gfx::geta(color)!=255) {
       // laf's color filter rounds translucent overlaps differently from the
       // original rectangles. Keep that uncommon path pixel-exact.
       // Adjacent opaque mask pixels on one row have disjoint coverage;
@@ -97,6 +153,7 @@ void PixelFont::draw(ui::Graphics& g,const std::u32string& text,int x,int y,gfx:
     x+=glyph.advance;
   }
   if(scaled)g.restore();
+  if(surface&&x>startX)g.invalidate({startX-2,y-3,x-startX+4,17});
 }
 void PixelFont::smokeRasterEquivalent() const {
   {CompactUiTextScope compact(true);const auto color=gfx::rgba(70,130,220);auto image=os::instance()->makeRgbaSurface(80,20);image->clear();{ui::Graphics graphics(image);draw(graphics,U"COLOR",1,1,color);}bool checked=false;os::SurfaceLock lock(image.get());for(int y=0;y<20;++y)for(int x=0;x<80;++x){const auto sample=image->getPixel(x,y);if(gfx::geta(sample)>200){if(std::abs(gfx::getr(sample)-70)>2||std::abs(gfx::getb(sample)-220)>2)throw std::runtime_error("Compact font tint swaps color channels");checked=true;}}if(!checked)throw std::runtime_error("Compact tint probe is empty");}
@@ -138,7 +195,7 @@ void PixelFont::smokeRasterEquivalent() const {
 }
 int PixelFont::measure(const std::u32string& text) const {
   int width=0;
-  for(auto c:text) {const auto it=glyphs_.find(c);width+=it==glyphs_.end()?10:it->second.advance;}
+  for(auto c:text) {const auto it=glyphs_.find(c);width+=it==glyphs_.end()?glyphs_.at(65534).advance:it->second.advance;}
   return int(std::ceil(width*textScale()));
 }
 gfx::Rect PixelFont::inkBounds(const std::u32string& text) const {
@@ -146,8 +203,20 @@ gfx::Rect PixelFont::inkBounds(const std::u32string& text) const {
   for(auto c:text) {
     const auto it=glyphs_.find(c);
     const auto& glyph=it==glyphs_.end()?glyphs_.at(65534):it->second;
-    if(!glyph.ink.isEmpty()){
-      const auto bounds=gfx::Rect(glyph.ink).offset(pen,0);
+    auto glyphInk=glyph.ink;
+    if(uiSystemFont){
+      const auto& smooth=systemGlyph(c,glyph.advance);
+      if(smooth.id){
+        glyphInk={};
+        if(!smooth.ink.isEmpty()){
+          const float dx=systemGlyphOffset(smooth,glyph.advance);
+          const int left=int(std::floor(smooth.ink.left()+dx)),top=int(std::floor(smooth.ink.top()))+9;
+          glyphInk={left,top,int(std::ceil(smooth.ink.right()+dx))-left,int(std::ceil(smooth.ink.bottom()))+9-top};
+        }
+      }
+    }
+    if(!glyphInk.isEmpty()){
+      const auto bounds=gfx::Rect(glyphInk).offset(pen,0);
       ink=ink.isEmpty()?bounds:ink.createUnion(bounds);
     }
     pen+=glyph.advance;

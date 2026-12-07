@@ -390,7 +390,7 @@ public:
   struct FrameClipboardSnapshot {std::vector<FrameClipboardItem> items;std::vector<DocumentLayer> layers;std::uint64_t sourceIdentity=0;int width=0,height=0;std::vector<tiles::Tileset> tilesets;std::vector<timeline::Group> groups;std::vector<std::array<int,4>> layerGeometry;};
   FrameClipboardSnapshot exportFrameClipboard()const;
   bool pasteFrameClipboard(const FrameClipboardSnapshot& snapshot);
-  bool importGifAnimationLayer(const Document& source,int startFrameIndex,const std::vector<MaskSlotKey>* maskSelection=nullptr,const std::optional<MaskSlotKey>* maskAnchor=nullptr);
+  bool importGifAnimationLayer(const Document& source,int startFrameIndex,const std::vector<MaskSlotKey>* maskSelection=nullptr,const std::optional<MaskSlotKey>* maskAnchor=nullptr,const LayerPanelDropTarget* placement=nullptr);
   bool hasFrameClipboard() const{return !frameClipboard_.empty();}
   bool copySelectedFrames();
   bool cutSelectedFrames();
@@ -640,6 +640,7 @@ public:
   };
   std::optional<GradientMapTask> captureGradientMapTask() const;
   static bool runGradientMapTask(GradientMapTask&,const GradientMapSettings&,const std::function<bool()>& cancelled);
+  static bool runColorAdjustmentTask(GradientMapTask&,const ColorAdjustment&,const std::function<bool()>& cancelled);
   bool publishGradientMapTask(GradientMapTask&&);
   bool restoreGradientMapBaseline();
   struct ConvolutionSurfaceTask {
@@ -686,6 +687,14 @@ public:
   bool applyLcdScreenFilter(int width=1,int height=1);
   bool filterPreviewActive()const{return filterPreview_.has_value();}
   const timeline::Timeline& displayTimeline()const;
+  std::vector<std::string> previewCompositeOwners() const {
+    if(adjustment_)return adjustment_->targets;
+    std::vector<std::string> layers,owners;
+    if(opacityBefore_)for(const auto& item:opacityValuesBefore_)layers.push_back(item.first);
+    if(layerStyleBaseline_)for(const auto& item:*layerStyleBaseline_)layers.push_back(item.first);
+    for(const auto& id:layers){if(findGroup(id))return {};const auto* cel=timeline_.findCel(id,frame().id);if(cel){const auto source=timeline_.resolveSurface(cel->id);if(source.source)owners.push_back(source.source->id);}}
+    return owners;
+  }
   bool colorAdjustmentActive()const{return adjustment_.has_value();}
   std::uint64_t colorAdjustmentSession()const{return adjustment_?adjustment_->session:0;}
   bool beginGradient(Point seed,WandOptions options={});

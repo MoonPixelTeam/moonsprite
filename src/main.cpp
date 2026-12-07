@@ -1,4 +1,5 @@
 #include "native_selection_interaction.h"
+#include "raster_memory.h"
 #include "editor.h"
 #include "legacy_extension_adapter.h"
 #include "native_workspace_import.h"
@@ -10,8 +11,11 @@
 #include "recovery_store.h"
 #include "project_import.h"
 #include "os/os.h"
+#include "os/event.h"
+#include "os/event_queue.h"
 #include "ui/system.h"
 #include <commctrl.h>
+#include <psapi.h>
 #include <fstream>
 #include "pixel_theme.h"
 #include "editor_theme.h"
@@ -58,6 +62,27 @@ LRESULT CALLBACK resizeLimits(HWND hwnd,UINT message,WPARAM wp,LPARAM lp,UINT_PT
 }
 
 int app_main(int argc,char* argv[]) {
+  raster_memory::setProvider(+[]() noexcept -> std::size_t {
+    // Pointer/cursor events share a short-lived resource sample; querying the
+    // OS on every mouse move would itself add latency to the input path.
+    static thread_local std::chrono::steady_clock::time_point sampledAt{};
+    static thread_local std::size_t sampledBytes=0;
+    const auto now=std::chrono::steady_clock::now();
+    if(sampledBytes&&now-sampledAt<std::chrono::milliseconds(250))return sampledBytes;
+    MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};
+    PROCESS_MEMORY_COUNTERS_EX process{};process.cb=sizeof(process);
+    if(!GlobalMemoryStatusEx(&memory))return raster_memory::addressableBytes;
+    const auto owned=K32GetProcessMemoryInfo(GetCurrentProcess(),reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&process),sizeof(process))?std::uint64_t(process.PrivateUsage):0;
+    const auto available=std::uint64_t(memory.ullAvailPageFile);
+    // Already owned document storage is included; reserve one eighth of the
+    // remaining commit capacity for UI, exception handling and rollback.
+    sampledAt=now;
+    sampledBytes=std::size_t(std::min<std::uint64_t>(available-available/8+owned,raster_memory::addressableBytes));
+    return sampledBytes;
+  });
+  // The editor is destroyed during exception unwinding. Retain its recorder
+  // so the top-level failure still has a live sink after that destruction.
+  std::shared_ptr<diagnostics::Recorder> failureRecorder;
 
   try {
     if(argc==3&&std::string_view(argv[1])=="--fatal-diagnostics-check"){
@@ -147,7 +172,8 @@ int app_main(int argc,char* argv[]) {
 
     // Device-pixel framebuffer/input; skins and Fusion font alone paint at 2x.
 
-    os::WindowSpec spec(1280,960,1); spec.resizable(true); spec.maximizable(true);
+    const bool physicalDisplayCheck=automatedLaunch&&std::getenv("MOONSPRITE_LARGE_DISPLAY_CHECK");
+    os::WindowSpec spec(physicalDisplayCheck?GetSystemMetrics(SM_CXSCREEN):1280,physicalDisplayCheck?GetSystemMetrics(SM_CYSCREEN):960,1); spec.resizable(true); spec.maximizable(true);
 
     auto window=system->makeWindow(spec);
 
@@ -215,12 +241,13 @@ int app_main(int argc,char* argv[]) {
 
     manager.refreshCursor=[&] {
 
-      const auto pos=window->pointFromScreen(ui::get_mouse_position());
+      const auto screen=ui::get_mouse_position();
+      const auto pos=window->pointFromScreen(screen);
 
       const auto editor=desktop.editor;
 
       const auto capture=manager.getCapture();
-      const auto picked=capture?nullptr:manager.pickFromScreenPos(ui::get_mouse_position());
+      const auto picked=capture?nullptr:manager.pickFromScreenPos(screen);
 
       // Legacy styles.css range inputs, thumb and track all use the default
 
@@ -232,17 +259,30 @@ int app_main(int argc,char* argv[]) {
 
       const auto cursorOwner=capture?capture:picked;
 
-      const auto popup=cursorOwner?dynamic_cast<PixelPopupWindow*>(cursorOwner->window()):nullptr;
-
-      const auto popupPos=popup && popup->display() && popup->display()->nativeWindow()?popup->display()->nativeWindow()->pointFromScreen(ui::get_mouse_position()):pos;
+      const auto ownerWindow=cursorOwner?cursorOwner->window():nullptr;
+      const auto ownerDisplay=ownerWindow?ownerWindow->display():nullptr;
+      auto* cursorWindow=ownerDisplay&&ownerDisplay->nativeWindow()?ownerDisplay->nativeWindow():window.get();
+      const auto popup=dynamic_cast<PixelPopupWindow*>(ownerWindow);
+      const auto ownerPos=cursorWindow->pointFromScreen(screen);
       const auto formCursor=extension::FormWindow::controlCursor(cursorOwner);
-      const auto front=manager.getTopWindow();const bool blockedCanvasCursor=front&&front->getProperty("moonsprite.block-canvas-cursor")&&!popup;
-      const char* id=blockedCanvasCursor?"default":selectionMoveCursor(cursorOwner,pos)?"move":formCursor?formCursor:sliderPointer?"default":popup?popup->geometryCursor(popupPos):editor && (manager.getCapture()==editor || editor->panelHasCapture() || (picked && (picked==editor || picked->hasAncestor(editor))))?editor->cursorAt(pos):"default";
+      const auto front=manager.getTopWindow();
+      const bool editorOwner=editor&&cursorOwner&&
+        (cursorOwner==editor||cursorOwner->hasAncestor(editor));
+      const bool editorCursor=editorOwner&&
+        !(front&&front->getProperty("moonsprite.block-canvas-cursor"));
 
-      // setCursor is also needed after the OS resets it on entering the window.
+      const char* id="default";
+      if(sliderPointer)id="default";
+      else if(formCursor)id=formCursor;
+      else if(popup)id=popup->geometryCursor(ownerPos);
+      else if(selectionMoveCursor(cursorOwner,ownerPos))id="move";
+      else if(editorCursor)id=editor->cursorAt(pos);
 
-      const bool software=!popup&&!blockedCanvasCursor&&editor&&editor->paintingPointerPlan(pos,id).visible;
-      if(!(software&&applyNativePaintingPointer(*editor,*window,pos,id)))applyLegacyCursor(*window,cursors,software?"none":id,editor?editor->preferredCursorScale():1,editor&&editor->preferredLocalCursors());
+      // WM_SETCURSOR restores the cursor stored by the HWND under the pointer.
+      // A native popup owns that state independently of the canvas window.
+      const bool software=editorCursor&&editor->paintingPointerPlan(pos,id).visible;
+      if(!(software&&applyNativePaintingPointer(*editor,*cursorWindow,pos,id)))
+        applyLegacyCursor(*cursorWindow,cursors,software?"none":id,editor?editor->preferredCursorScale():1,editor&&editor->preferredLocalCursors());
 
       if(editor&&(!capture||!capture->getProperty("moonsprite.geometry-capture")))editor->refreshCanvasPointerFeedback();
 
@@ -259,7 +299,7 @@ int app_main(int argc,char* argv[]) {
     auto editor=new Editor(font,skin,assets,manager.refreshCursor,recoveryRoot,toolRailCheck||(argc>1&&std::string(argv[1])=="--free-tile-transform-check")); desktop.editor=editor;
     if(sessionState)editor->setProperty(sessionState);
     editor->setProperty(std::make_shared<PaintingCursorMaterials>(cursors.source("pencil-black"),cursors.source("pixel-cross"),cursors.focus("pencil-black"),cursors.focus("pixel-cross")));
-    bool usageTesting=false;for(int i=1;i<argc;++i){const std::string a=argv[i];if(a.find("--")==0&&(a.find("check")!=std::string::npos||a.find("smoke")!=std::string::npos||a.find("test")!=std::string::npos))usageTesting=true;}editor->initializeUsageStatistics(usageTesting);editor->initializeDiagnostics(usageTesting);editor->initializeGallery(usageTesting);editor->initializeHomeBanner(usageTesting);
+    bool usageTesting=false;for(int i=1;i<argc;++i){const std::string a=argv[i];if(a.find("--")==0&&(a.find("check")!=std::string::npos||a.find("smoke")!=std::string::npos||a.find("test")!=std::string::npos))usageTesting=true;}editor->initializeUsageStatistics(usageTesting);editor->initializeDiagnostics(usageTesting);failureRecorder=diagnostics::global();editor->initializeGallery(usageTesting);editor->initializeHomeBanner(usageTesting);
     if(argc>1&&std::string(argv[1])=="--desktop-startup-check"){desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{editor->smokeDesktopStartup();}catch(const std::exception& e){std::ofstream("native-desktop-startup-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
 
     if(argc>1 && std::string(argv[1])=="--export-dialog-check") {desktop.addChild(editor);desktop.setBounds(manager.bounds());desktop.openWindow();try{editor->smokeStaticExport();}catch(const std::exception& e){std::ofstream("native-export-dialog-error.txt")<<e.what();delete editor;desktop.editor=nullptr;return 1;}delete editor;desktop.editor=nullptr;return 0;}
@@ -544,11 +584,48 @@ int app_main(int argc,char* argv[]) {
     const bool extensionFormCheck=argc>1&&std::string(argv[1])=="--extension-form-check";
     std::unique_ptr<extension::FormWindow> extensionForm;Skin extensionFormIcons;ui::Timer extensionFormTimer(50,editor);
     if(extensionFormCheck){
+      auto checkpoint=[](const char* value){std::ofstream("build/extension-form-check-stage.txt")<<value;};checkpoint("begin");
       for(const auto suffix:{"","-disabled"})extensionFormIcons.assets.patches[std::string("close")+suffix]=importSkinPng(assets/"utility-icons"/(std::string("close")+suffix+".png"),32);
       extensionFormIcons.assets.patches["check"]=importSkinPng(assets/"utility-icons"/"check.png",32);
       using namespace winrt::Windows::Data::Json;
       {auto* display=editor->display();const auto count=display->getWindows().size();{auto host=std::make_unique<extension::FormWindow>(font,skin,extensionFormIcons,U"未打开窗口生命周期",nullptr,nullptr);host->setDisplay(display,false);host->setBounds({0,0,440*uiScale,300*uiScale});if(display->getWindows().size()!=count+1)throw std::runtime_error("Unopened form display registration missing");}if(display->getWindows().size()!=count)throw std::runtime_error("Destroyed unopened form retained by display");editor->invalidate();}
-      auto model=JsonObject::Parse(LR"({"nodes":[{"id":"name","type":"input","label":"名称","value":"initial"},{"id":"scale","type":"number","label":"缩放","value":0,"min":0,"max":4},{"id":"event","type":"select","label":"条件","value":"idle","options":[{"value":"invalid","label":"坏项","description":3},{"value":"idle","label":"空闲","description":"保持空闲"},{"value":"tool","label":"工具","description":"选择工具后显示"}]},{"id":"dependent","type":"text","label":"工具条件","visibleWhen":{"event":"tool"}},{"id":"save","type":"button","label":"保存","action":{"type":"save"}},{"id":"toggle","type":"toggle","label":"显示","value":false,"action":{"type":"toggle"}}]})");
+      {auto fitted=std::make_unique<extension::FormWindow>(font,skin,extensionFormIcons,U"紧凑表单间距与缩放",nullptr,nullptr);
+       fitted->setDisplay(editor->display(),false);const auto screen=editor->display()->bounds();fitted->setBounds({screen.x+20,screen.y+20,360*uiScale,300*uiScale});
+       auto view=JsonObject::Parse(LR"({"fitContent":true,"customFooter":true,"padding":2,"contentWidth":220,"nodes":[{"id":"title","type":"heading","label":"标题","compact":true,"gapAfter":2},{"id":"done","type":"button","label":"完成","gapAfter":0}]})");
+       fitted->receive(view,0);fitted->pump();auto* done=fitted->controlForCheck(L"done");const auto frame=skin.assets.patches.at("dialog_frame");
+       if(done->bounds().x-fitted->bounds().x!=(frame.left+UiSpacing::related)*uiScale||fitted->bounds().x2()-done->bounds().x2()!=(frame.right+UiSpacing::related)*uiScale||fitted->bounds().y2()-done->bounds().y2()!=DialogLayout::inset*uiScale)throw std::runtime_error("Fitted form material-relative sides or common footer inset");
+       fitted->openWindow();auto resized=fitted->bounds();resized.w+=60*uiScale;resized.h+=40*uiScale;fitted->setBounds(resized);fitted->pump();fitted->receive(view,0);fitted->pump();if(fitted->bounds()!=resized)throw std::runtime_error("Fitted form overwrote user resize on model refresh");
+       resized.w-=90*uiScale;resized.h-=20*uiScale;fitted->setBounds(resized);fitted->pump();if(fitted->bounds()!=resized)throw std::runtime_error("Fitted form could not shrink after enlargement");
+       const auto managerBefore=manager.bounds();const gfx::Rect smallViewport{managerBefore.x+23,managerBefore.y+17,800,600};manager.setBounds(smallViewport);fitted->viewportForCheck(smallViewport);auto centered=fitted->bounds();centered.x=smallViewport.x+(smallViewport.w-centered.w)/2;centered.y=smallViewport.y+(smallViewport.h-centered.h)/2;fitted->setBounds(centered);
+       const gfx::Rect largeViewport{smallViewport.x-13,smallViewport.y-9,1200,840};manager.setBounds(largeViewport);fitted->viewportForCheck(largeViewport);const auto maximized=fitted->bounds();if(std::abs(maximized.center().x-largeViewport.center().x)>1||std::abs(maximized.center().y-largeViewport.center().y)>1)throw std::runtime_error("Extension dialog was positioned twice after viewport enlargement");
+       manager.setBounds(smallViewport);fitted->viewportForCheck(smallViewport);if(fitted->bounds()!=centered)throw std::runtime_error("Extension dialog did not retain center after viewport restoration");fitted->closeFromHost();manager.setBounds(managerBefore);}
+
+      // Community dialogs opt into a content floor; enlargement must not raise it.
+      {auto bounded=std::make_unique<extension::FormWindow>(font,skin,extensionFormIcons,U"社区弹窗最小尺寸",nullptr,nullptr);bounded->setDisplay(editor->display(),false);bounded->setBounds({20,20,400*uiScale,300*uiScale});
+       auto view=JsonObject::Parse(LR"({"fitContent":true,"minimumContentSize":true,"customFooter":true,"contentWidth":304,"padding":6,"nodes":[{"id":"title","type":"input","label":"标题","compact":true},{"id":"description","type":"input","label":"简介","compact":true},{"id":"tags","type":"input","label":"标签","compact":true},{"id":"actions","type":"row","compact":true,"align":"end","children":[{"id":"close","type":"button","label":"关闭"},{"id":"publish","type":"button","label":"发布作品"}]}]})");
+       bounded->receive(view,0);bounded->pump();const auto floor=bounded->minimumDialogSize(bounded->bounds().w);if(floor.w<=304*uiScale||floor.h<130*uiScale)throw std::runtime_error("Community content minimum omitted material or controls");
+       bounded->openWindow();auto enlarged=bounded->bounds();enlarged.w+=100*uiScale;enlarged.h+=100*uiScale;bounded->setBounds(enlarged);bounded->pump();if(bounded->minimumDialogSize(enlarged.w)!=floor)throw std::runtime_error("Community minimum grew with user enlargement");
+       auto tiny=bounded->bounds();tiny.w=80*uiScale;tiny.h=40*uiScale;bounded->setBounds(tiny);bounded->pump();if(bounded->bounds().w<floor.w||bounded->bounds().h<floor.h)throw std::runtime_error("Community dialog shrank through its content floor");bounded->closeFromHost();}
+
+      checkpoint("async-start");
+      // Async extension dialogs must have the same input barrier as native
+      // Aseprite foreground windows, without blocking host response pumping.
+      {struct BackgroundProbe final:PixelButton{int input=0;BackgroundProbe(const PixelFont& font,const Skin& skin):PixelButton(font,skin,U"background",[]{}){}bool onProcessMessage(ui::Message* message)override{if(message->type()==ui::kMouseDownMessage||message->type()==ui::kMouseWheelMessage||message->type()==ui::kKeyDownMessage)++input;return PixelButton::onProcessMessage(message);}};
+       const auto area=editor->display()->bounds();ui::Window background(ui::Window::WithoutTitleBar);background.setDisplay(editor->display(),false);background.setAutoRemap(false);background.setBounds({area.x2()-140*uiScale,area.y2()-90*uiScale,120*uiScale,60*uiScale});BackgroundProbe probe(font,skin);background.addChild(&probe);probe.setBounds(background.bounds());background.openWindow();
+       int sent=0;auto host=std::make_unique<extension::FormWindow>(font,skin,extensionFormIcons,U"异步模态输入检查",[&](JsonObject){++sent;},[]{});host->setDisplay(editor->display(),false);host->setBounds({area.x+20,area.y+20,320*uiScale,260*uiScale});host->receive(JsonObject::Parse(LR"({"nodes":[{"id":"draft","type":"input","label":"标题","value":""},{"id":"description","type":"input","label":"简介","multiline":true,"height":48,"maxLength":1000,"value":"第一行\n第二行"},{"id":"send","type":"button","label":"提交","action":{"type":"send"}}]})"),0);host->pump();host->openWindow();
+       if(!host->isForeground()||manager.getForegroundWindow()!=host.get()||manager.isWidgetClickable(&probe)||manager.isWidgetClickable(editor)||!manager.isWidgetClickable(host->controlForCheck(L"draft")))throw std::runtime_error("Async extension dialog has no native modal ownership");
+       auto pointer=[&](os::Event::Type type,gfx::Point point){os::Event event;event.setType(type);os::WindowRef nativeWindow;nativeWindow.reset(editor->display()->nativeWindow());event.setWindow(nativeWindow);event.setPosition(point);event.setPointerType(os::PointerType::Mouse);event.setModifiers(os::kKeyNoneModifier);event.setButton(os::Event::LeftButton);event.setWheelDelta({0,1});os::EventQueue::instance()->queueEvent(event);};
+       auto click=[&](gfx::Point point){pointer(os::Event::MouseMove,point);pointer(os::Event::MouseDown,point);pointer(os::Event::MouseUp,point);manager.generateMessages();manager.dispatchMessages();};
+       checkpoint("background-input");click(probe.bounds().center());pointer(os::Event::MouseWheel,probe.bounds().center());manager.generateMessages();manager.dispatchMessages();
+       auto key=new ui::KeyMessage(ui::kKeyDownMessage,ui::kKeyZ,ui::kKeyCtrlModifier,'z',0);key->setRecipient(&manager);key->setDisplay(editor->display());manager.enqueueMessage(key);manager.dispatchMessages();if(probe.input)throw std::runtime_error("Modal extension dialog leaked background click/wheel/key");
+       checkpoint("foreground-input");auto entry=dynamic_cast<PixelEntry*>(host->controlForCheck(L"draft"));click(entry->bounds().center());entry->requestFocus();key=new ui::KeyMessage(ui::kKeyDownMessage,ui::kKeyA,ui::kKeyNoneModifier,'a',0);key->setRecipient(&manager);key->setDisplay(editor->display());manager.enqueueMessage(key);manager.dispatchMessages();if(entry->text()!="a")throw std::runtime_error("Modal extension dialog blocked its own text input");
+       checkpoint("multiline-input");auto* areaInput=dynamic_cast<PixelTextArea*>(host->controlForCheck(L"description"));auto* grip=dynamic_cast<TextAreaResizeGrip*>(host->controlForCheck(L"description-resize"));if(!areaInput||!grip||areaInput->value()!=U"第一行\n第二行")throw std::runtime_error("Shared multiline input missing or lost newline");areaInput->requestFocus();ui::KeyMessage insert(ui::kKeyDownMessage,ui::kKeyX,ui::kKeyNoneModifier,'x',0);areaInput->sendMessage(&insert);const auto edited=areaInput->value();const auto inputBounds=areaInput->bounds();const auto gripPoint=grip->bounds().center();const auto cursor=host->geometryCursor(gripPoint);if(!cursor||std::string(cursor)!="ns-resize")throw std::runtime_error("Textarea resize pointer missing");
+       checkpoint("multiline-drag");ui::MouseMessage press(ui::kMouseDownMessage,ui::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,gripPoint);press.setDisplay(editor->display());grip->sendMessage(&press);ui::MouseMessage drag(ui::kMouseMoveMessage,ui::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,{gripPoint.x,gripPoint.y+24*uiScale});drag.setDisplay(editor->display());grip->sendMessage(&drag);host->pump();if(host->controlForCheck(L"description")!=areaInput||areaInput->value()!=edited||areaInput->bounds().h!=inputBounds.h+24*uiScale)throw std::runtime_error("Textarea drag rebuilt control or lost text/height");ui::MouseMessage release(ui::kMouseUpMessage,ui::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,{gripPoint.x,gripPoint.y+24*uiScale});release.setDisplay(editor->display());grip->sendMessage(&release);auto wider=host->bounds();wider.w+=30*uiScale;host->setBounds(wider);host->pump();if(host->controlForCheck(L"description")!=areaInput||!areaInput->undoLocal()||areaInput->value()!=U"第一行\n第二行")throw std::runtime_error("Multiline resize lost control or local Undo");
+       checkpoint("foreground-submit");click(host->controlForCheck(L"send")->bounds().center());host->pump();if(sent!=1)throw std::runtime_error("Modal extension dialog failed async callback pumping");host->closeFromHost();if(host->isForeground()||!manager.isWidgetClickable(&probe))throw std::runtime_error("Async modal close did not restore background ownership");click(probe.bounds().center());if(probe.input==0)throw std::runtime_error("Background stayed blocked after modal close");background.closeWindow(nullptr);}
+
+      checkpoint("compact-notice");{auto compact=std::make_unique<extension::FormWindow>(font,skin,extensionFormIcons,U"发布作品至社区",nullptr,nullptr);compact->setDisplay(editor->display(),false);compact->setBounds({20,20,600*uiScale,400*uiScale});auto view=JsonObject::Parse(LR"({"fitContent":true,"customFooter":true,"minimumContentSize":true,"autoContentWidth":true,"layoutKey":"success","padding":6,"contentWidth":256,"nodes":[{"id":"status","type":"message","label":"已提交，等待审核"},{"id":"actions","type":"row","compact":true,"align":"end","children":[{"id":"close","type":"button","label":"关闭"}]}]})");compact->receive(view,0);compact->pump();if(compact->bounds().w>=240*uiScale||compact->bounds().h>=120*uiScale)throw std::runtime_error("Short community notice kept empty fixed-size space");compact->closeFromHost();}
+
+      checkpoint("existing-regressions");auto model=JsonObject::Parse(LR"({"nodes":[{"id":"name","type":"input","label":"名称","value":"initial"},{"id":"scale","type":"number","label":"缩放","value":0,"min":0,"max":4},{"id":"event","type":"select","label":"条件","value":"idle","options":[{"value":"invalid","label":"坏项","description":3},{"value":"idle","label":"空闲","description":"保持空闲"},{"value":"tool","label":"工具","description":"选择工具后显示"}]},{"id":"dependent","type":"text","label":"工具条件","visibleWhen":{"event":"tool"}},{"id":"save","type":"button","label":"保存","action":{"type":"save"}},{"id":"toggle","type":"toggle","label":"显示","value":false,"action":{"type":"toggle"}}]})");
       {auto nodes=model.GetNamedArray(L"nodes");auto save=nodes.GetObjectAt(4);save.Insert(L"tooltip",JsonValue::CreateStringValue(L"保存当前草稿"));auto slot=JsonObject::Parse(LR"({"id":"slot","type":"slot","label":"文件槽位","description":"右键清空当前槽位","contextAction":{"type":"clear"},"children":[]})");slot.GetNamedArray(L"children").Append(save);nodes.SetAt(4,slot);}
       {auto image=JsonObject::Parse(LR"({"id":"preview","type":"image","label":"预览","width":64,"height":32,"src":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAD0lEQVR4nGP4z8DwHwgbABB5A359Y87XAAAAAElFTkSuQmCC"})");model.GetNamedArray(L"nodes").Append(image);}
       {int actions=0;auto layout=std::make_unique<extension::FormWindow>(font,skin,extensionFormIcons,U"布局检查",[&](JsonObject message){if(message.GetNamedObject(L"values").GetNamedString(L"draft")!=L"retained")throw std::runtime_error("Resize lost form draft");++actions;},[]{});
@@ -751,7 +828,7 @@ int app_main(int argc,char* argv[]) {
     if(historyPanelCheck){historyPanelTimer.Tick.connect([&]{historyPanelTimer.stop();try{editor->smokeHistoryPanel();desktop.approved=true;desktop.closeWindow(editor);}catch(const std::exception& e){std::ofstream("native-history-panel-error.txt")<<e.what();std::exit(1);}});historyPanelTimer.start();}
 
     ui::Timer canvasResizeTimer(180,editor);
-    if(canvasResizeCheck){canvasResizeTimer.Tick.connect([&]{canvasResizeTimer.stop();try{editor->smokeTemporaryBrushCapture();editor->smokeCanvasResize();desktop.approved=true;desktop.closeWindow(editor);}catch(const std::exception& e){std::ofstream("native-canvas-resize-error.txt")<<e.what();std::exit(1);}});canvasResizeTimer.start();}
+    if(canvasResizeCheck){canvasResizeTimer.Tick.connect([&]{canvasResizeTimer.stop();try{editor->smokeTemporaryBrushCapture();editor->smokeCanvasResize();desktop.approved=true;desktop.closeWindow(editor);}catch(const std::exception& e){{std::ofstream error("native-canvas-resize-error.txt");error<<e.what();}if(failureRecorder){failureRecorder->record("error","check.canvas-resize",{{"message",std::string(e.what())}});failureRecorder->flush();}std::_Exit(1);}});canvasResizeTimer.start();}
 
     const bool windowInputCheck=argc>1 && std::string(argv[1])=="--window-input-check";
 
@@ -1089,7 +1166,7 @@ int app_main(int argc,char* argv[]) {
 
   } catch(const std::exception& e) {
     if(argc>1&&(std::string(argv[1])=="--import-legacy-data"||std::string(argv[1])=="--background-grid-check"||std::string(argv[1])=="--workspace-builtins-check")){std::fprintf(stderr,"%s\n",e.what());return 1;}
-    diagnostics::recordGlobal("error","native.unhandled",{{"message",std::string(e.what())}});if(auto recorder=diagnostics::global())recorder->flush();
+    if(failureRecorder){failureRecorder->record("error","native.unhandled",{{"message",std::string(e.what())}});failureRecorder->flush();}else{diagnostics::recordGlobal("error","native.unhandled",{{"message",std::string(e.what())}});if(auto recorder=diagnostics::global())recorder->flush();}
 
     if(argc>1 && (std::string(argv[1])=="--deselect-check" || std::string(argv[1])=="--focus-resume-check" || std::string(argv[1])=="--selection-check" || std::string(argv[1])=="--smoke" || std::string(argv[1])=="--home-check" || std::string(argv[1])=="--palette-mouse-check" || std::string(argv[1])=="--workspace-check" || std::string(argv[1])=="--layer-context-check" || std::string(argv[1])=="--layers-check" || std::string(argv[1])=="--skin-resize-check" || std::string(argv[1])=="--animation-check" || std::string(argv[1])=="--docking-check")) {std::ofstream("native-smoke-error.txt")<<e.what();std::fprintf(stderr,"%s\n",e.what());return 1;}
 

@@ -47,9 +47,17 @@ void Editor::applyHistoryAction(const workspace::HistoryRequest& request){
  const auto target=request.action==workspace::HistoryAction::Jump?request.position:action==workspace::HistoryAction::Undo?currentDocument().historyPosition()-1:currentDocument().historyPosition()+1;
  if(!currentDocument().canvasReferenceHistoryRange(target)){cancelStroke();currentPlayback().loop={};}
  else if(action==workspace::HistoryAction::Undo&&!currentDocument().floating()){currentPlayback().playing=false;currentPlayback().loop={};}
+ const auto beforeWidth=currentDocument().width(),beforeHeight=currentDocument().height();
  const auto before=currentDocument().historyPosition();
  if(request.action==workspace::HistoryAction::Jump)currentDocument().setHistoryPosition(request.position);
  else if(action==workspace::HistoryAction::Undo)currentDocument().undo();else currentDocument().redo();
+ if(beforeWidth!=currentDocument().width()||beforeHeight!=currentDocument().height()){
+   // History restores model dimensions; the display rectangle is session state.
+   // Keep pan/zoom, but do not leave the resized canvas bounds on screen.
+   currentView().canvas.w=currentDocument().width()*canvasScale();
+   currentView().canvas.h=currentDocument().height()*canvasScale();
+   layoutCanvasScrollBars();
+ }
  const auto after=currentDocument().historyPosition();for(auto step=std::min(before,after);step<std::max(before,after);++step)publishNativeOperation(*this,after<before?"history.undo":"history.redo",currentDocument().identity());
  refresh();
 }

@@ -63,6 +63,14 @@ void QuickCommandBar::onInvalidateRegion(const gfx::Region& region){
  ui::Widget::onInvalidateRegion(region);invalidating_=previous;
 }
 void QuickCommandBar::sync(const quick::Bar& bar,gfx::Rect viewport,bool translucent,bool interactive){
+ // A document-window translation keeps the entire control state and local
+ // composition unchanged. Move the existing controls without rebuilding tips
+ // or invalidating the full canvas under the toolbar.
+ if(parent()&&parent()->hasProperty("moonsprite.document-translation")&&!moving_&&!controls_.empty()&&viewport.size()==viewport_.size()){
+  const auto delta=viewport.origin()-viewport_.origin();viewport_=viewport;
+  if(delta!=gfx::Point())offsetWidgets(delta.x,delta.y);
+  return;
+ }
  if(!moving_)bar_=bar;viewport_=viewport;if(translucent_!=translucent){translucent_=translucent;invalidate();for(auto b:controls_)b->invalidate();}
  if(controls_.empty()){
   auto add=[&](const std::string& id,const std::string& icon,const std::u32string& label){auto b=new Control(*this,id,icon);addChild(b);controls_.push_back(b);tips_->addTooltipFor(b,utf8Text(label));};

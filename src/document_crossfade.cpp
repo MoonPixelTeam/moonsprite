@@ -1,3 +1,4 @@
+#include "raster_memory.h"
 #include "document.h"
 #include "raster_geometry.h"
 #include "raster_color_context.h"
@@ -15,7 +16,7 @@ bool Document::generateCrossfadeTween(const std::string& start,const std::string
  commitFloatingPaste();if(active())throw std::runtime_error("Finish the active edit before generating tween frames");
  validateCrossfadeTweenOptions(options);const auto& original=timeline_.state();
  if(original.frames.size()+std::size_t(options.frameCount)>10000)throw std::length_error("Tween exceeds native frame limit");
- constexpr std::uint64_t workingLimit=256ull*1024*1024,outputLimit=128ull*1024*1024;std::uint64_t stored=0;
+ const std::uint64_t workingLimit=raster_memory::byteLimit(),outputLimit=raster_memory::byteLimit();std::uint64_t stored=0;
  for(const auto& c:original.cels)if(c.surface){raster::validate(*c.surface);const auto bytes=std::uint64_t(c.surface->pixels.size())*sizeof(Pixel);if(bytes>workingLimit-stored)throw std::length_error("Tween exceeds native document pixel budget");stored+=bytes;}
  if(stored>workingLimit/2)throw std::length_error("Tween exceeds native working budget");
  const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);const auto source=prepareCrossfadeTweenSource(timeline_,start,layerId,options.layerScope,selected,options.betweenMode,&colors);std::uint64_t shapeBytes=0;for(const auto& part:source.layers)if(part.morph)shapeBytes+=part.morph->byteLength();
@@ -25,11 +26,11 @@ bool Document::generateCrossfadeTween(const std::string& start,const std::string
  std::vector<timeline::MaskSlot> generatedMasks;
  auto next=nextFrameId_;auto fresh=[&](const char* prefix){std::string id;do{id=std::string(prefix)+std::to_string(identity_)+"-"+std::to_string(++next);}while(!used.insert(id).second);return id;};
  edit.frameHistory.detachedFrames.reserve(options.frameCount);edit.contentHistory.detachedCels.reserve(std::size_t(options.frameCount)*original.layers.size());std::vector<std::string> ids;ids.reserve(options.frameCount);
- for(int step=1;step<=options.frameCount;++step){DocumentFrame f{fresh("frame-native-"),options.duration};ids.push_back(f.id);auto output=prepareCrossfadeTweenFrame(timeline_,width_,height_,source,options,step,&remaining,std::min<std::size_t>(16*1024*1024,remaining/sizeof(Pixel)),&colors,[&](Pixel color){return colors.colorId(color);});for(auto& c:output.cels){c.id=fresh("cel-tween-native-");c.frameId=f.id;c.linkedCelId.reset();c.runtimeSharedCelId.reset();edit.contentHistory.detachedCels.push_back(std::move(c));}for(auto& mask:output.masks){mask.frameId=f.id;mask.mask.id=fresh("mask-tween-native-");generatedMasks.push_back(std::move(mask));}edit.frameHistory.detachedFrames.push_back(std::move(f));}
+ for(int step=1;step<=options.frameCount;++step){DocumentFrame f{fresh("frame-native-"),options.duration};ids.push_back(f.id);auto output=prepareCrossfadeTweenFrame(timeline_,width_,height_,source,options,step,&remaining,std::min<std::size_t>(raster_memory::pixelLimit(),remaining/sizeof(Pixel)),&colors,[&](Pixel color){return colors.colorId(color);});for(auto& c:output.cels){c.id=fresh("cel-tween-native-");c.frameId=f.id;c.linkedCelId.reset();c.runtimeSharedCelId.reset();edit.contentHistory.detachedCels.push_back(std::move(c));}for(auto& mask:output.masks){mask.frameId=f.id;mask.mask.id=fresh("mask-tween-native-");generatedMasks.push_back(std::move(mask));}edit.frameHistory.detachedFrames.push_back(std::move(f));}
  TweenRegion canvas{0,0,width_,height_};if(options.autoCropCanvas)canvas=transformTweenCanvasBounds(timeline_,edit.contentHistory.detachedCels,width_,height_,&colors);
  // Match prepareAnimationTween: only auto-fit applies the tween canvas cap;
  // ordinary frame insertion leaves the admitted document dimensions intact.
- if(options.autoCropCanvas&&(canvas.width<1||canvas.height<1||canvas.width>16384||canvas.height>16384||std::uint64_t(canvas.width)*canvas.height>16ull*1024*1024))throw std::length_error("Tween auto-fit canvas exceeds 16384 or 16 Mi pixels");
+ if(options.autoCropCanvas&&(canvas.width<1||canvas.height<1||std::uint64_t(canvas.width)*canvas.height>raster_memory::pixelLimit()))throw std::length_error("Tween auto-fit canvas exceeds available memory");
  const bool resized=canvas.x!=0||canvas.y!=0||canvas.width!=width_||canvas.height!=height_;std::unordered_set<std::string> shiftedOwners;
  if(resized&&!resources){
   edit.snapshotHistory.beforeDimensions={{width_,height_}};edit.snapshotHistory.afterDimensions={{canvas.width,canvas.height}};edit.pixelSelectionHistory.pixelSelectionEdit=true;edit.pixelSelectionHistory.beforePixelsSelection=selection_;

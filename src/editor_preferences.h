@@ -22,7 +22,7 @@ inline bool removedSetting(const std::string& key) {
 // Actual consumers are in Editor. Entries without consumers stay unavailable.
 // Legacy: file-preferences.ts parsers/defaults and PreferencesDialog.persist.
 inline bool runtimeSetting(const std::string& key) {
-  if(key=="theme.activeThemeId"||key=="theme.followSystem"||key=="general.uiScale.Select"||key=="general.language.Select")return true;
+  if(key=="theme.activeThemeId"||key=="theme.followSystem"||key=="general.uiScale.Select"||key=="general.language.Select"||key=="general.interfaceFont.Select")return true;
   // Legacy stores these flags but does not consume them in drawing. Raw test
   // telemetry is independent of both flags (TabletInputSettings.tsx).
   if(key=="tablet.tablet.tiltEnabled"||key=="tablet.tablet.twistEnabled")return true;

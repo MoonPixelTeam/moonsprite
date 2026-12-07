@@ -30,7 +30,7 @@ public:
   // Visible next row closes only the colored ancestor bands that end here.
   int timelineNextRowDepth=0;
   using PixelButton::PixelButton;
-  void paintTimelineContent(ui::Graphics& g,gfx::Rect rc,gfx::Point physicalOffset={},int celOpacity=255,bool gridBorder=true);
+  void paintTimelineContent(ui::Graphics& g,gfx::Rect rc,gfx::Point physicalOffset={},int celOpacity=255,bool gridBorder=true,bool backgroundProvided=false);
   void onPaint(ui::PaintEvent& ev) override;
 };
 }

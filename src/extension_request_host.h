@@ -6,6 +6,7 @@
 #include "extension_diagnostics.h"
 #include "extension_windows.h"
 #include "extension_editor_events.h"
+#include <winrt/Windows.Security.Credentials.h>
 #include <optional>
 #include <memory>
 #include <unordered_set>
@@ -30,10 +31,13 @@ inline RuntimeColor colorParam(const winrt::Windows::Data::Json::IJsonValue& val
   return int(std::round(std::clamp(number,0.,255.)));};return {channel(L"r"),channel(L"g"),channel(L"b"),channel(L"a")};
 }
 inline winrt::Windows::Data::Json::JsonObject colorSnapshot(const RuntimeColor& color){using namespace winrt::Windows::Data::Json;JsonObject result;result.Insert(L"r",JsonValue::CreateNumberValue(color.r));result.Insert(L"g",JsonValue::CreateNumberValue(color.g));result.Insert(L"b",JsonValue::CreateNumberValue(color.b));result.Insert(L"a",JsonValue::CreateNumberValue(color.a));return result;}
+struct ExportImageData {std::string src,digest,thumbnail;};
 struct WorkspaceServices {
  std::function<std::vector<ProjectSummary>()> projects;
  std::function<std::optional<ProjectSummary>()> active;
  std::function<void(const winrt::hstring&)> activate;
+ std::function<ProjectSummary(const std::vector<std::uint8_t>&,const winrt::hstring&)> openImage;
+ std::function<ExportImageData(const winrt::hstring&,std::uint64_t)> exportImage;
  std::function<std::vector<LayerSummary>()> layers;
  std::function<std::vector<FrameSummary>()> frames;
  std::function<void()> undo,redo;
@@ -145,6 +149,28 @@ public:
    }
    else if(method=="workspace.getActiveProject"||method=="document.getSummary"){
     if(!workspace_.active)throw std::runtime_error("Native workspace is not connected");auto active=workspace_.active();if(active)result=projectSnapshot(*active);
+   }
+   else if(method=="credentials.get"||method=="credentials.set"||method=="credentials.remove"){
+    const auto name=params.GetNamedString(L"key");if(name.empty()||name.size()>80)throw std::invalid_argument("凭据名称无效。");
+    const auto resource=winrt::to_hstring("MoonSprite.extension."+extension_.id);winrt::Windows::Security::Credentials::PasswordVault vault;
+    if(method=="credentials.set"){const auto secret=params.GetNamedString(L"value");if(secret.empty()||secret.size()>4096)throw std::invalid_argument("凭据长度无效。");vault.Add(winrt::Windows::Security::Credentials::PasswordCredential(resource,name,secret));}
+    else try{auto credential=vault.Retrieve(resource,name);if(method=="credentials.remove")vault.Remove(credential);else{credential.RetrievePassword();result=JsonValue::CreateStringValue(credential.Password());}}catch(const winrt::hresult_error& e){constexpr winrt::hresult credentialNotFound{static_cast<std::int32_t>(0x80070490u)}; // HRESULT_FROM_WIN32(ERROR_NOT_FOUND)
+    if(e.code()!=credentialNotFound)throw;}
+   }
+   else if(method=="document.exportImage"){
+    if(!workspace_.active||!workspace_.exportImage)throw std::runtime_error("Native image export is not connected");auto project=workspace_.active();if(!project)throw std::runtime_error("请先打开工程。");
+    JsonObject image;const auto data=workspace_.exportImage(project->id,project->contentRevision);image.Insert(L"project",projectSnapshot(*project));image.Insert(L"src",JsonValue::CreateStringValue(winrt::to_hstring(data.src)));image.Insert(L"thumbnail",JsonValue::CreateStringValue(winrt::to_hstring(data.thumbnail)));image.Insert(L"sha256",JsonValue::CreateStringValue(winrt::to_hstring(data.digest)));image.Insert(L"mimeType",JsonValue::CreateStringValue(L"image/png"));result=image;
+   }
+   else if(method=="workspace.openImage"){
+    if(!workspace_.openImage)throw std::runtime_error("Native image import is not connected");
+    if(!params.HasKey(L"bytes")||params.GetNamedValue(L"bytes").ValueType()!=JsonValueType::Array)throw std::invalid_argument("图片 bytes 必须为数组。");
+    const auto input=params.GetNamedArray(L"bytes");if(input.Size()<33||input.Size()>2u*1024u*1024u)throw std::invalid_argument("图片必须是 2 MiB 以内的 PNG。");
+    std::vector<std::uint8_t> bytes;bytes.reserve(input.Size());for(const auto& item:input){if(item.ValueType()!=JsonValueType::Number)throw std::invalid_argument("图片字节无效。");auto n=item.GetNumber();if(!std::isfinite(n)||n<0||n>255||n!=std::floor(n))throw std::invalid_argument("图片字节无效。");bytes.push_back(std::uint8_t(n));}
+    const std::uint8_t signature[]={137,80,78,71,13,10,26,10};if(!std::equal(std::begin(signature),std::end(signature),bytes.begin())||bytes[12]!='I'||bytes[13]!='H'||bytes[14]!='D'||bytes[15]!='R')throw std::invalid_argument("图片必须是 PNG。");
+    auto dimension=[&](int offset){return (std::uint32_t(bytes[offset])<<24)|(std::uint32_t(bytes[offset+1])<<16)|(std::uint32_t(bytes[offset+2])<<8)|bytes[offset+3];};
+    const auto width=dimension(16),height=dimension(20);if(!width||!height||width>4096||height>4096)throw std::invalid_argument("图片尺寸必须在 1 至 4096 像素之间。");
+    auto name=params.GetNamedString(L"name",L"社区作品");if(name.empty()||name.size()>120)throw std::invalid_argument("图片名称应为 1 至 120 个字符。");
+    result=projectSnapshot(workspace_.openImage(bytes,name));
    }
    else if(method=="workspace.activateProject"){
     if(!params.HasKey(L"projectId")||params.GetNamedValue(L"projectId").ValueType()!=JsonValueType::String)throw std::invalid_argument("参数 projectId 必须是字符串。");

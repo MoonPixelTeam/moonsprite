@@ -1,3 +1,4 @@
+#include "raster_memory.h"
 #include "text_raster.h"
 #include "selection_transform.h"
 #include "raster_geometry.h"
@@ -16,7 +17,7 @@ Line layoutLine(const TextCelData& d,std::vector<Character> chars){
 void blendGlyph(timeline::Surface& target,const TextGlyph& glyph,int x,int y,std::uint32_t color,bool pixel){
  const int ca=color>>24;for(int gy=0;gy<glyph.height;++gy)for(int gx=0;gx<glyph.width;++gx){const int tx=x+gx,ty=y+gy;if(tx<0||ty<0||tx>=target.width||ty>=target.height)continue;const int coverage=glyph.alpha[std::size_t(gy)*glyph.width+gx];if(!coverage)continue;const int sa=pixel?ca:int(textJsRound(coverage*ca/255.));if(!sa)continue;auto& dest=target.pixels[std::size_t(ty)*target.width+tx];const int da=dest>>24,oa=sa+int(textJsRound(da*(255-sa)/255.));if(!oa)continue;std::uint32_t out=std::uint32_t(oa)<<24;for(int channel=0;channel<3;++channel){const int shift=channel*8;const double c=(((color>>shift)&255)*sa+((dest>>shift)&255)*da*(255-sa)/255.)/oa;out|=std::uint32_t(textJsRound(c))<<shift;}dest=out;}
 }
-void allocateText(timeline::Surface& out,double width,double height){if(!std::isfinite(width)||!std::isfinite(height)||width<1||height<1||width>2147483647||height>2147483647||width*height>64.*1024*1024)throw std::length_error("Text raster exceeds native pixel budget");out.width=int(width);out.height=int(height);out.pixels.assign(std::size_t(out.width)*out.height,0);}
+void allocateText(timeline::Surface& out,double width,double height){if(!std::isfinite(width)||!std::isfinite(height)||width<1||height<1||width>2147483647||height>2147483647||width*height>raster_memory::pixelLimit())throw std::length_error("Text raster exceeds native pixel budget");out.width=int(width);out.height=int(height);out.pixels.assign(std::size_t(out.width)*out.height,0);}
 timeline::Surface rasterBase(const TextCelData& d,int x,int y,const TextGlyphProvider& provider){
  std::u16string text;for(std::size_t i=0;i<d.text.size();++i){if(d.text[i]==u'\r'){text+=u'\n';if(i+1<d.text.size()&&d.text[i+1]==u'\n')++i;}else text+=d.text[i];}
  std::map<std::tuple<std::string,int,char32_t,int>,std::optional<TextGlyph>> cache;std::vector<Line> lines;const int padding=d.boxed&&d.actualSpacing?0:2;const double maxWidth=d.boxed?std::max(1,d.boxWidth-padding*2):0;

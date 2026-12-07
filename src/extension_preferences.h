@@ -12,6 +12,7 @@ public:
  int contentHeight(int logicalWidth);
  void viewport(gfx::Rect);
  void refresh();
+ void actions(std::function<void()> add,std::function<void(const std::filesystem::path&)> openFolder);
  void setLanguage(int locale);
  bool busy()const;
  bool onProcessMessage(ui::Message*)override;

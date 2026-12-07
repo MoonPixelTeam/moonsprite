@@ -12,7 +12,8 @@ class ExtensionMenuAdapter {
 public:
  ExtensionMenuAdapter(const PixelFont&,const Skin&,const Skin&,ui::Widget*,ui::MenuBar*,std::filesystem::path,std::function<bool()>,std::function<bool()>,std::function<bool()>,std::function<void(const std::string&)>,std::function<void()>,std::function<void(const std::u32string&)>);
  ~ExtensionMenuAdapter();
- void request(const std::string&);void pump();
+ void request(const std::string&);
+ void pump(bool publishWhilePreferencesOpen=false);
  // Bind an already-open native session; this does not create a JS executor.
  bool bindRuntime(std::shared_ptr<extension::SessionHost>,const std::string&,std::uint64_t);
  void unbindRuntime(const std::string&);

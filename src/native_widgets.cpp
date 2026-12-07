@@ -7,6 +7,7 @@
 #include <fstream>
 #include <locale.h>
 #include "native_widgets.h"
+#include "modal_shade.h"
 #include "floating_panel_geometry.h"
 #include "canvas_adaptive_contrast.h"
 #include "canvas_renderer.h"
@@ -115,14 +116,17 @@ void PixelPopupWindow::setBounds(const gfx::Rect& requested) {
     mgr->invalidateRegion(exposed);
     if(!hasCapture()||!geometryDrag_)mgr->_updateMouseWidgets();
   }
+  // Clip changes and moved dialog pixels must be presented in the same frame.
+  ModalShade::syncDisplay(display());
 }
 int PixelPopupWindow::geometryEdges(gfx::Point p) const {
-  if(getProperty("moonsprite.dialog.fixed-size"))return 0;
+  if(getProperty("moonsprite.dialog.fixed-size")||getProperty("moonsprite.popup.anchored-menu"))return 0;
   auto r=bounds();if(!r.contains(p))return 0;const int edge=3*uiScale;
   return (p.x<r.x+edge?1:p.x>=r.x2()-edge?2:0)|(p.y<r.y+edge?4:p.y>=r.y2()-edge?8:0);
 }
 namespace {
 bool popupMoveHandle(const PixelPopupWindow& popup,gfx::Point point){
+  if(popup.getProperty("moonsprite.popup.anchored-menu"))return false;
   const auto frame=popup.bounds();
   if(!frame.contains(point)||point.y>=frame.y+FloatingColumnChrome::headerHeight*uiScale)return false;
   // Header actions still own their hit area, even inside a compound control.
@@ -186,8 +190,8 @@ bool PixelPopupWindow::processDialogGeometry(ui::Message* msg) {
   return false;
 }
 bool PixelPopupWindow::onProcessMessage(ui::Message* msg){return processDialogGeometry(msg)||ui::PopupWindow::onProcessMessage(msg);}
-gfx::Region dialogFrameUnderlay(const Skin& skin,const gfx::Rect& frame,const gfx::Region& damage) {
-  const auto patch=skin.assets.patches.find("dialog_frame");
+gfx::Region dialogFrameUnderlay(const Skin& skin,const gfx::Rect& frame,const gfx::Region& damage,const char* material) {
+  const auto patch=skin.assets.patches.find(material);
   if(patch==skin.assets.patches.end()||!patch->second.bitmap)return damage;
   const auto& p=patch->second;
   const auto& bitmap=*p.bitmap;
@@ -221,12 +225,25 @@ gfx::Region dialogFrameUnderlay(const Skin& skin,const gfx::Rect& frame,const gf
   return result;
 }
 
+gfx::Region dialogFrameUnderlay(const Skin& skin,const gfx::Rect& frame,const gfx::Region& damage) {
+  return dialogFrameUnderlay(skin,frame,damage,"dialog_frame");
+}
+
+void PixelDialog::useMenuFrame(){
+  menuFrame_=true;
+  setProperty(std::make_shared<ui::Property>("moonsprite.popup.anchored-menu"));
+}
+
 void PixelDialog::onPaint(ui::PaintEvent& ev) {
   if(!getProperty(WindowUnderlay::key))
     setProperty(std::make_shared<WindowUnderlay>([this](const gfx::Rect& frame,const gfx::Region& damage){
-      return dialogFrameUnderlay(dialogSkin_,frame,damage);
+      return dialogFrameUnderlay(dialogSkin_,frame,damage,menuFrame_?"menu_frame":"dialog_frame");
     }));
-  {auto& g=*ev.graphics();UiPaintScale scale(g);dialogSkin_.drawDialogBackground(g,uiLogical(clientBounds()));}
+  {
+    auto& g=*ev.graphics();UiPaintScale scale(g);const auto frame=uiLogical(clientBounds());
+    if(menuFrame_)dialogSkin_.draw(g,"menu_popup",frame);
+    else dialogSkin_.drawDialogBackground(g,frame);
+  }
   paintDialogContents(ev);
 }
 void FloatingColumnChrome::layoutHeaderButton(PixelButton* button,gfx::Rect physicalFrame){
@@ -279,6 +296,9 @@ void checkDialogGeometry(const PixelFont& font,const Skin& skin,
   int clicks=0;
   auto child=new PixelButton(font,skin,U"edge child",[&]{++clicks;});popup.addChild(child);
   popup.setBounds({70,90,300,220});popup.openWindow();
+  attachModalShade(popup);ModalShade::syncDisplay(popup.display());
+  const auto retainedShadeLayer=ModalShade::composites().at(popup.display()).layer;
+  {ModalShade nested(popup,true);nested.foreground=&popup;nested.sync();if(ModalShade::composites().at(popup.display()).layer!=retainedShadeLayer)throw std::runtime_error("Nested modal allocated a second shade layer");}
   try {
     PixelEntry entry(font,skin);entry.setBounds({71,93,160*uiScale,textControlHeight*uiScale});entry.suffix=U"%";
     const auto text=entry.getEntryTextBounds();
@@ -318,7 +338,11 @@ void checkDialogGeometry(const PixelFont& font,const Skin& skin,
     pointer(ui::kMouseUpMessage,center);
     child->doubleClick={};
     if(clicks!=8||doubleClicks!=1||child->hasCapture())throw std::runtime_error("Rapid button clicks or release ownership regressed");
-    for(int i=1;i<=200;++i)popup.setBounds({70+i,90+i,300,220});
+    for(int i=1;i<=200;++i){popup.setBounds({70+i,90+i,300,220});
+      auto expected=gfx::Region(popup.display()->bounds());for(auto* window:popup.display()->getWindows())if(!window->isDesktop()&&window->isVisible())expected-=gfx::Region(window->bounds());
+      const auto& composite=ModalShade::composites().at(popup.display());
+      if(composite.layer!=retainedShadeLayer||!std::equal(composite.clip.begin(),composite.clip.end(),expected.begin(),expected.end())||!std::equal(composite.layer->clipRegion().begin(),composite.layer->clipRegion().end(),expected.begin(),expected.end()))throw std::runtime_error("Modal shade clip lagged behind dialog move before timer tick");
+    }
     if(popup.layouts!=layouts || popup.measurements!=measurements || child->bounds()!=gfx::Rect(childBefore).offset(200,200))throw std::runtime_error("Dialog translation reflowed content or lost child coordinates");
     // Run a native pointer burst with the button still held. The first
     // dispatch must paint the endpoint, before the fallback timer can fire.
@@ -550,8 +574,11 @@ bool Skin::draw(ui::Graphics& g,const std::string& slot,gfx::Rect rc,bool icon,i
     const int x=rc.x+dx[col],y=rc.y+dy[row];
     // Graphics offsets before the surface matrix; compare in device pixels.
     // A bounding clip is conservative even when damage has child/window holes.
-    if(!tileReference && tileMatrix.isScaleTranslate()){
-      const auto device=tileMatrix.mapRect(gfx::RectF(float(x+g.getInternalDeltaX()),float(y+g.getInternalDeltaY()),float(dw[col]),float(dh[row])));
+    if(!tileReference&&(tileMatrix.isScaleTranslate()||!std::getenv("MOONSPRITE_ROTATED_SKIN_CULL_REFERENCE"))){
+      auto device=tileMatrix.mapRect(gfx::RectF(float(x+g.getInternalDeltaX()),float(y+g.getInternalDeltaY()),float(dw[col]),float(dh[row])));
+      // Rotated strips still have a conservative device-space bounding box.
+      // Keep a pixel of coverage for sampler/edge rounding before rejecting.
+      if(!tileMatrix.isScaleTranslate())device.enlarge(1.f);
       if(device.x>=tileClip.x2() || device.y>=tileClip.y2() || device.x2()<=tileClip.x || device.y2()<=tileClip.y)continue;
     }
     if((row!=1 && col!=1) || sw[col]==1 || sh[row]==1){
@@ -648,8 +675,13 @@ PixelScrollBar::PixelScrollBar(const Skin& skin,bool vertical)
 void PixelScrollBar::configure(int total,int page,int value) {
   total=std::max(0,total);page=std::max(1,page);value=std::clamp(value,0,std::max(0,total-page));
   if(total_==total && page_==page && value_==value)return;
+  const bool extentChanged=total_!=total||page_!=page;
+  const bool positionChanged=value_!=value;
   total_=total;page_=page;value_=value;
-  setSize(total_);setPos(value_);
+  // Scrolling changes the thumb position, not its extent. setSize also
+  // invalidates the widget, so do not issue that second repaint every tick.
+  if(extentChanged)setSize(total_);
+  if(positionChanged)setPos(value_);
 }
 void PixelScrollBar::setDockBounds(gfx::Rect track) {
   // Layout reserves six pixels: the seventh shares the content's outer edge.
@@ -672,9 +704,26 @@ void PixelScrollBar::setMaterialOpacity(int opacity,int hoverOpacity) {
 gfx::Rect PixelScrollBar::gridBounds(gfx::Rect viewport,bool vertical) {
   return vertical?gfx::Rect(viewport.x2(),viewport.y-uiScale,7*uiScale,viewport.h+2*uiScale):gfx::Rect(viewport.x,viewport.y2(),viewport.w,7*uiScale);
 }
+namespace {
+struct ScrollDelivery final:ui::Property {
+ bool queued=false;int value=0;
+ ScrollDelivery():ui::Property("moonsprite.scroll-delivery"){}
+};
+thread_local PixelScrollBar* inputScroll=nullptr;
+void flushScroll(PixelScrollBar& bar){
+ auto state=std::dynamic_pointer_cast<ScrollDelivery>(bar.getProperty("moonsprite.scroll-delivery"));
+ if(state&&state->queued){state->queued=false;if(bar.changed)bar.changed(state->value);}
+}
+}
 void PixelScrollBar::setViewScroll(const gfx::Point& point) {
   const int next=std::clamp(vertical_?point.y:point.x,0,std::max(0,total_-page_));
-  if(next==value_)return;value_=next;setPos(next);if(changed)changed(next);
+  if(next==value_)return;value_=next;setPos(next);
+  if(inputScroll!=this){auto pending=std::dynamic_pointer_cast<ScrollDelivery>(getProperty("moonsprite.scroll-delivery"));if(pending)pending->queued=false;if(changed)changed(next);return;}
+  auto state=std::dynamic_pointer_cast<ScrollDelivery>(getProperty("moonsprite.scroll-delivery"));
+  if(!state){state=std::make_shared<ScrollDelivery>();setProperty(state);}
+  state->value=next;if(state->queued)return;state->queued=true;
+  auto* update=new ui::CallbackMessage([this,weak=std::weak_ptr<ScrollDelivery>(state)]{if(auto live=weak.lock();live&&live->queued)flushScroll(*this);});
+  update->setRecipient(ui::Manager::getDefault());ui::Manager::getDefault()->enqueueMessage(update);
 }
 gfx::Rect PixelScrollBar::thumbBounds() {
   int pos=0,len=0;getScrollBarThemeInfo(&pos,&len);auto r=clientBounds();
@@ -703,6 +752,13 @@ void PixelScrollBar::onPaint(ui::PaintEvent& ev) {
   g.drawSurface(materialSurface_.get(),rc,rc,os::Sampling(),&opacity);
 }
 bool PixelScrollBar::onProcessMessage(ui::Message* msg) {
+  static const bool eagerScroll=std::getenv("MOONSPRITE_SCROLL_EAGER_REFERENCE")!=nullptr;
+  // Defer expensive content layout until the OS input batch has settled.
+  // The thumb value stays immediate; release/blur always delivers the endpoint.
+  if(msg->type()==ui::kSetCursorMessage||msg->type()==ui::kMouseUpMessage||msg->type()==ui::kFocusLeaveMessage)flushScroll(*this);
+  struct InputScope {PixelScrollBar* previous;InputScope(PixelScrollBar* value):previous(inputScroll){inputScroll=value;}~InputScope(){inputScroll=previous;}} scope(
+    !eagerScroll&&((msg->type()==ui::kMouseMoveMessage&&hasCapture())||msg->type()==ui::kMouseWheelMessage)?this:nullptr);
+
   if(!isEnabled()){if(hasCapture())releaseMouse();return ui::Widget::onProcessMessage(msg);}
   if(msg->type()==ui::kMouseDownMessage && !static_cast<ui::MouseMessage*>(msg)->left())return false;
   if(msg->type()==ui::kMouseMoveMessage || msg->type()==ui::kMouseEnterMessage || msg->type()==ui::kMouseLeaveMessage){
@@ -1468,6 +1524,12 @@ gfx::Border menuRowInsets() {
   return gfx::Border(uiGap,uiGap,uiGap,uiGap);
 }
 constexpr int menuIconSize=11;
+void paintMenuRow(ui::Widget& widget,ui::Graphics& g,const Skin& skin,gfx::Rect row,bool highlighted){
+  ui_motion::stateMaterials(widget,g,"menu-material",highlighted?"hover":"normal",ui_motion::Channel::Fast,[&](const auto& visual){
+    skin.draw(g,"menu_item",row);
+    if(visual=="hover"&&!skin.draw(g,"menu_item_hover",row))g.fillRect(skin["panel"],row);
+  });
+}
 gfx::Rect menuIconBounds(const gfx::Rect& content,int x,int size) {
   const gfx::Rect container(x,content.y+(content.h-menuIconSize)/2,menuIconSize,menuIconSize);
   return gfx::Rect(container.x+(container.w-size)/2,container.y+(container.h-size)/2,size,size);
@@ -1543,12 +1605,8 @@ void PixelMenuItem::onPaint(ui::PaintEvent& ev) {
   tooltips::PaintedText tooltipText(*this,font_,rc);
   // Each menu item owns its paint region; cover content behind the popup.
   g.fillRect(skin_["background"],rc);
-  if(inBar()) g.fillRect(skin_["background"],rc); else skin_.draw(g,"menu_item",rc);
   const bool highlighted=(isHighlighted()||(inBar()&&hasMouse()))&&isEnabled();
-  ui_motion::stateMaterials(*this,g,"menu-material",highlighted?"hover":"normal",ui_motion::Channel::Fast,[&](const auto& visual){
-    if(inBar())g.fillRect(skin_["background"],rc);else skin_.draw(g,"menu_item",rc);
-    if(visual=="hover"&&!inBar()&&!skin_.draw(g,"menu_item_hover",rc))g.fillRect(skin_["panel"],rc);
-  });
+  if(!inBar())paintMenuRow(*this,g,skin_,rc,highlighted);
   const auto inset=inBar()?menuBarInsets(skin_,barInsetReduction):menuRowInsets();
   const gfx::Rect content(rc.x+inset.left(),rc.y+inset.top(),rc.w-inset.width(),rc.h-inset.height());
   const auto captionInk=font_.inkBounds(caption_),shortcutInk=font_.inkBounds(shortcut_);
@@ -1820,9 +1878,17 @@ void PixelButton::onPaint(ui::PaintEvent& ev) {
     tooltipText.restoreClip();g.restoreClip();return;
   }
   if(skinStyle=="menu-row") {
-    g.fillRect(skin_["background"],rc);ui_motion::stateMaterials(*this,g,"menu-row",isEnabled()&&(active||hasMouse()||isSelected())?"hover":"normal",ui_motion::Channel::Fast,[&](const auto& visual){skin_.draw(g,"menu_item",rc);if(visual=="hover"&&!skin_.draw(g,"menu_item_hover",rc))g.fillRect(skin_["panel"],rc);});
+    paintMenuRow(*this,g,skin_,rc,isEnabled()&&(active||hasMouse()||isSelected()));
     const auto inset=menuRowInsets();
-    const gfx::Rect content(rc.x+inset.left(),rc.y+inset.top(),rc.w-inset.width(),rc.h-inset.height());
+    gfx::Rect content(rc.x+inset.left(),rc.y+inset.top(),rc.w-inset.width(),rc.h-inset.height());
+    if(iconSkin&&!icon.empty()){
+      if(icon!="checkboxUnchecked"){
+        const int size=icon=="check"?7:menuIconSize;
+        iconSkin->draw(g,icon,menuIconBounds(content,content.x,size),true,isEnabled()?255:128);
+      }
+      content.x+=menuIconSize+uiGap;
+      content.w=std::max(0,content.w-menuIconSize-uiGap);
+    }
     const auto ink=font_.inkBounds(caption);
     tooltipText.draw(g,caption,content.x-ink.x,content.y+(content.h-ink.h)/2-ink.y,labelColor(skin_[isEnabled()?"text":"muted"]));
     return;
@@ -1865,7 +1931,7 @@ void PixelButton::onPaint(ui::PaintEvent& ev) {
       if(it!=iconSkin->assets.patches.end()){const auto& bitmap=*it->second.bitmap;iconSkin->draw(g,name,gfx::Rect(rc.x+(rc.w-bitmap.width)/2,rc.y+(rc.h-bitmap.height)/2+1,bitmap.width,bitmap.height).offset(0,tabAdd?ui_motion::iconPressOffset(*this,isEnabled()&&isSelected(),live):0),true,contentOpacity);}}
     return;
 }
-  if(labelOnly) {if(!transparentLabel)g.fillRect(skin_["panel"],rc);const auto ink=font_.inkBounds(caption);tooltipText.draw(g,caption,rc.x-ink.x,rc.y+(rc.h-ink.h)/2-ink.y,skin_[isEnabled()?"text":"muted"]);return;}
+  if(labelOnly) {if(!transparentLabel)g.fillRect(skin_["panel"],rc);const auto ink=font_.inkBounds(caption);tooltipText.draw(g,caption,rc.x+(centerCaption?(rc.w-ink.w)/2:0)-ink.x,rc.y+(rc.h-ink.h)/2-ink.y,skin_[isEnabled()?"text":"muted"]);return;}
   if(bareIconNoBackground && iconSkin) {
     const auto name=icon+(isEnabled()?"":"-disabled");const auto it=iconSkin->assets.patches.find(name);const int iw=it==iconSkin->assets.patches.end()?11:it->second.bitmap->width,ih=it==iconSkin->assets.patches.end()?11:it->second.bitmap->height;
     iconSkin->draw(g,name,gfx::Rect(rc.x+(rc.w-iw)/2,rc.y+(rc.h-ih)/2,iw,ih),true,contentOpacity);return;

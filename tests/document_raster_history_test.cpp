@@ -1,9 +1,18 @@
+#include "move_input_support.h"
+#include "layer_move_composite_cache.h"
+#include "gradient_row_sampler.h"
+#include "selection_region_fast.h"
 #include "document.h"
+#include "floating_transform_cells.h"
+#include "raster_memory.h"
+#include "image_import_limits.h"
+#include "image_resize.h"
 #include "local_history_edit.h"
 #include "layer_compositor.h"
 #include "raster_geometry.h"
 #include "selection_pattern_brush.h"
 #include "layer_compositor.h"
+#include <cstdlib>
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -840,8 +849,18 @@ __declspec(noinline) void verifyAbsentSmooth(){
  for(bool backdrop:{false,true})for(int strength:{0,1,50,100})for(int mask=0;mask<3;++mask){auto document=std::make_unique<Document>(8,6),oracle=std::make_unique<Document>(8,6);auto& d=*document;auto& r=*oracle;if(backdrop){RasterHistoryFixture::fillBackdrop(d);RasterHistoryFixture::fillBackdrop(r);}RasterHistoryFixture::emptyOnlyActiveSlot(d);std::optional<SelectionMask> selection;if(mask){selection=SelectionMask{1,1,4,3,{}};if(mask==2)selection->mask={1,0,1,0,0,1,0,1,1,0,1,0};}d.previewSelection(selection);r.previewSelection(selection);d.markSaved();const auto h=d.historySize(),rev=d.revision(),content=d.contentRevision(),count=d.timeline().state().cels.size();const auto before=compositeNormalRegion(d.timeline(),d.frame().id,{0,0,8,6});std::vector<std::size_t> visited;for(std::size_t i=0;i<48;++i)visited.push_back(i);CHECK(!d.applySmoothBrush(visited,strength)&&!r.applySmoothBrush(visited,strength));CHECK(!d.activeSurfaceIfPresent()&&!d.active()&&d.timeline().state().cels.size()==count&&d.historySize()==h&&d.revision()==rev&&d.contentRevision()==content&&!d.dirty()&&selectionEqual(d.selection(),selection)&&compositeNormalRegion(d.timeline(),d.frame().id,{0,0,8,6})==before);bool rejected=false;try{d.applySmoothBrush({48},strength);}catch(const std::invalid_argument&){rejected=true;}CHECK(rejected&&!d.activeSurfaceIfPresent());}
 }
 __declspec(noinline) void verifyAbsentStrokeBudget(){
- auto document=std::make_unique<Document>(8,6);auto& d=*document;RasterHistoryFixture::fillStrokeBudget(d);d.markSaved();const auto h=d.historySize(),rev=d.revision(),content=d.contentRevision(),count=d.timeline().state().cels.size();const auto& stored=*d.timeline().state().cels.front().surface;const auto identity=stored.pixels.identity(),data=static_cast<const void*>(stored.pixels.data());const auto storageRevision=stored.pixels.revision();bool rejected=false;try{d.beginStroke({2,3},0xff123456);}catch(const std::length_error&){rejected=true;}CHECK(rejected&&!d.active()&&!d.activeSurfaceIfPresent()&&d.timeline().state().cels.size()==count&&d.historySize()==h&&d.revision()==rev&&d.contentRevision()==content&&!d.dirty());CHECK(stored.pixels.identity()==identity&&stored.pixels.data()==data&&stored.pixels.revision()==storageRevision);
- RasterHistoryFixture::releaseStrokeBudgetRow(d);d.beginStroke({2,3},0xff123456);CHECK(d.active()&&d.canvasPixels()[26]==0xff123456&&d.timeline().state().cels.size()==count);d.cancelStroke();CHECK(!d.active()&&!d.activeSurfaceIfPresent()&&d.historySize()==h&&!d.dirty());
+ auto document=std::make_unique<Document>(8,6);auto& d=*document;
+ RasterHistoryFixture::fillStrokeBudget(d);d.markSaved();
+ const auto count=d.timeline().state().cels.size(),history=d.historySize();
+ const auto identity=d.timeline().state().cels.front().surface->pixels.identity();
+ d.beginStroke({2,3},0xff123456);
+ CHECK(d.active()&&d.canvasPixels()[26]==0xff123456);
+ d.cancelStroke();
+ CHECK(!d.activeSurfaceIfPresent()&&!d.dirty()&&d.historySize()==history);
+ d.beginStroke({2,3},0xff123456);CHECK(d.commitStroke());
+ CHECK(d.timeline().state().cels.size()==count+1);
+ CHECK(d.timeline().state().cels.front().surface->pixels.identity()==identity);
+ d.undo();CHECK(d.canvasPixels()[26]==0);d.redo();CHECK(d.canvasPixels()[26]==0xff123456);
 }
 __declspec(noinline) void verifyPasteMissingAnchorDirect(){
  auto document=std::make_unique<Document>(8,6);auto& d=*document;d.selectTimelineCel(d.cel().id);CHECK(d.copySelectedCels());RasterHistoryFixture::emptyOnlyActiveSlot(d);d.clearTimelineSelection();d.markSaved();const auto h=d.historySize(),revision=d.revision(),content=d.contentRevision();CHECK(!d.pasteCopiedCels());Document::CelClipboardItem selected;selected.selectionPixels=SelectionClipboard{1,1,2,3,{0xff123456},{1}};CHECK(!d.beginCelSelectionPaste({selected}));CHECK(!d.activeSurfaceIfPresent()&&!d.floating()&&d.timeline().state().cels.empty()&&d.historySize()==h&&d.revision()==revision&&d.contentRevision()==content&&!d.dirty()&&d.hasCelClipboard());
@@ -1252,7 +1271,179 @@ __declspec(noinline) void verifyExistingLocalBrushStorage(){
  CHECK(sparse->canvasPixels()==expected);
 }
 
-int main(){try{verifyExistingLocalBrushStorage();verifyLargeAbsentBrushStorage();RasterHistoryFixture::groupPreparationAtomicity();RasterHistoryFixture::localTerminalPreparation();RasterHistoryFixture::leafRetainedCompensation();RasterHistoryFixture::leafRetainedReapply();RasterHistoryFixture::leafLinkedWriteOrdering();RasterHistoryFixture::palettePreparedOwnership();RasterHistoryFixture::rollbackLateFailure();RasterHistoryFixture::structuralSiblingFailure();RasterHistoryFixture::replayFailureFocus();RasterHistoryFixture::structuralLateFailure();RasterHistoryFixture::scalarLateFailure();RasterHistoryFixture::snapshotLateFailure();RasterHistoryFixture::structuralSurfaceTransferFailure();RasterHistoryFixture::animationSelectionSnapshot();RasterHistoryFixture::snapshotPreflightFailure();RasterHistoryFixture::celMetadataFailure();RasterHistoryFixture::indexPreparationFailure();RasterHistoryFixture::celMetadataSuccess();RasterHistoryFixture::contentTargetFailure();RasterHistoryFixture::contentTargetSuccess();RasterHistoryFixture::frameReplayFailure();RasterHistoryFixture::frameReplaySuccess();RasterHistoryFixture::historyShapeFailure();RasterHistoryFixture::compoundReplayCompensation();RasterHistoryFixture::resourceReplayPreparation();RasterHistoryFixture::pixelReplayFailure();RasterHistoryFixture::terminalHistoryContract();RasterHistoryFixture::historyDamageBoundary();RasterHistoryFixture::surfaceReplayFailure();RasterHistoryFixture::surfaceReplaySuccess();verifyAbsentBrushBindings();verifyRepeatedClipboardRegions();verifyFreeTileBlankFrameFromAbsent();verifyAbsentGradientBudget();verifyLinkedAbsentTools();verifyLinkedAbsentBrush();verifyUnrelatedLinkedLayersAbsentTools();verifyPasteMissingAnchorDirect();verifySelectionPasteInactiveMissing();verifyCelPasteMissingDestination();verifyCompactFrameBudget();verifyLinkedFrameAbsentTarget();verifyBlankFrameGeometry();verifyFrameFromAbsentSlot();verifyConnectAcrossAbsentSlot();verifyAbsentGeometryRollback();verifyAbsentFrameGeometry();verifyAbsentDisconnect();verifyAbsentStrokeBudget();verifyAbsentSmooth();verifyAbsentFloatingCenter();verifyAbsentPaste();verifyAbsentHoverComposition();verifyAbsentSelectionBrush();verifySparseMigration();constexpr Pixel ink=0xfff07929;
+// Compare the snapshot-only commit with the complete per-pixel reference.
+// Exercise overlap/no-op, holes, hidden RGB, off-canvas storage and Undo/Redo.
+static void deferredSnapshotCommitOracle(){
+ auto reference=[](bool enabled){
+#ifdef _WIN32
+  _putenv_s("MOONSPRITE_FLOATING_DELTA_REFERENCE",enabled?"1":"");
+#else
+  if(enabled)setenv("MOONSPRITE_FLOATING_DELTA_REFERENCE","1",1);else unsetenv("MOONSPRITE_FLOATING_DELTA_REFERENCE");
+#endif
+ };
+ for(int mode=0;mode<4;++mode){
+  auto run=[&](bool old){reference(old);auto owned=std::make_unique<moon::Document>(340,340);auto& d=*owned;
+   moon::timeline::Surface src;src.width=342;src.height=340;src.offsetX=-1;src.pixels.resize(342*340);
+   for(std::size_t i=0;i<src.pixels.size();++i)src.pixels[i]=i%7?0xff000000u|unsigned(i*7919u)&0xffffffu:0x00030201u;
+   moon::RasterHistoryFixture::install(d,src);moon::SelectionMask selection{10,10,300,300,{}};
+   selection.mask.assign(90000,1);for(std::size_t i=0;i<selection.mask.size();i+=13)selection.mask[i]=0;
+   d.previewSelection(selection);d.markSaved();const auto before=d.canvasPixels();const auto history=d.historySize();
+   CHECK(d.beginSelectionContentMove(false)&&d.floatingDeferred());auto t=*d.floatingTransform();
+   if(mode==1){t.width+=17;t.height-=9;}if(mode==2)t.angle=32;if(mode==3)t.shearX=29;
+   d.transformFloatingPaste(t,false);const bool changed=d.commitFloatingPaste();const auto after=d.canvasPixels();const auto selected=d.selection();
+   if(changed){CHECK(d.historySize()==history+1);d.undo();CHECK(d.canvasPixels()==before);d.redo();CHECK(d.canvasPixels()==after&&moon::selectionEqual(d.selection(),selected));}
+   else CHECK(after==before);
+   return std::make_pair(after,changed);
+  };
+  const auto expected=run(true),actual=run(false);CHECK(expected==actual);
+ }
+ reference(false);
+}
+static void toolReference(bool old){
+#ifdef _WIN32
+ _putenv_s("MOONSPRITE_TOOL_REFERENCE",old?"1":"");
+#else
+ if(old)setenv("MOONSPRITE_TOOL_REFERENCE","1",1);else unsetenv("MOONSPRITE_TOOL_REFERENCE");
+#endif
+}
+static void toolRegionOracles(){
+ toolReference(false);
+ for(int i=0;i<160;++i){GradientSpec spec;spec.start={-3.5,2.25};spec.end={double(i%9),double(i%13)};spec.radial=i%2;spec.angle=i*7.;spec.dither=i%9;spec.fromCenter=i%3==0;spec.proportional=i%5==0;spec.first=0x12773399;spec.last=0xffabcdef;if(i%4==0)spec.stops={{0,0x12345678},{.31,0xff998811},{1,0x10779922}};if(i%7==0)spec.geometry=GradientGeometry{{2.5,-1.5},double(i%3),double(i%11)};GradientSampler old(spec);PreparedGradientSampler fast(spec);std::vector<Pixel> a(47),b(47);for(int y=-3;y<18;++y){old.row(y,-9,38,a.data());fast.row(y,-9,38,b.data());CHECK(a==b);}}
+ std::uint32_t random=7319;
+ auto next=[&]{random=random*1664525u+1013904223u;return random;};
+ for(int trial=0;trial<1200;++trial){GradientSpec spec;spec.start={double(int(next()%3000)-1500)/7.,double(int(next()%3000)-1500)/9.};spec.end={double(int(next()%3000)-1500)/11.,double(int(next()%3000)-1500)/13.};if(trial%17==0)spec.end=spec.start;spec.first=next();spec.last=next();if(trial%5==0)spec.first&=0xffffff;if(trial%7==0)spec.last&=0xffffff;GradientSampler reference(spec);PreparedGradientSampler optimized(spec);std::vector<Pixel> a(257),b(257);for(int y:{-99,0,171}){reference.row(y,-121,136,a.data());optimized.row(y,-121,136,b.data());CHECK(a==b);}}
+ for(int trial=0;trial<400000;++trial){const auto source=next();auto base=next();if(trial%3==0)base|=0xff000000u;else if(trial%3==1)base&=0x00ffffffu;CHECK(gradientPreviewOver(base,source)==brushComposite(base,source,100));}
+ {std::vector<Pixel> base(100001),source(base.size()),output(base.size());for(std::size_t i=0;i<base.size();++i){base[i]=next();if(i%4)base[i]|=0xff000000u;source[i]=next();if(i%7==0)source[i]&=0xffffff;}gradientPreviewRow(output.data(),base.data(),source.data(),base.size());for(std::size_t i=0;i<base.size();++i)CHECK(output[i]==((source[i]>>24)?brushComposite(base[i],source[i],100):base[i]));}
+ {const int w=2048,h=768;std::vector<Pixel> baseline(w*h);for(auto& p:baseline)p=next();SelectionMask region{0,0,w,h,{}},selection=region;region.mask.assign(w*h,1);selection.mask.assign(w*h,1);for(std::size_t i=0;i<region.mask.size();++i){if(i%11==0)region.mask[i]=0;if(i%37==0)selection.mask[i]=0;}
+  for(bool radial:{false,true})for(int dither:{0,3}){GradientSpec spec;spec.start={17.25,12.5};spec.end={1701.5,619.75};spec.radial=radial;spec.angle=27;spec.dither=dither;spec.first=0x50445566;spec.last=0xffabcdef;auto expected=baseline,actual=baseline;PreparedGradientSampler sampler(spec);std::vector<Pixel> row(w);visitGradientRuns(region,selection,[&](int y,int l,int r){sampler.row(y,l,r,row.data());gradientPreviewRow(expected.data()+std::size_t(y)*w+l,baseline.data()+std::size_t(y)*w+l,row.data(),r-l);});paintGradientRgbaPreview(spec,region,selection,baseline.data(),actual.data(),w);CHECK(actual==expected);}
+ }
+ for(int trial=0;trial<240;++trial){const int w=23,h=19;std::vector<Pixel> pixels(w*h);for(auto& p:pixels){const auto n=next();p=(n%5)?0xff000000u|(n%4)*0x303030u:n&0x00ffffffu;}
+  WandOptions options;options.tolerance=trial%3?0:49;options.contiguous=trial%4!=0;options.connectivity=trial%2?4:8;options.gapClosing=trial%17==0;
+  std::optional<SelectionMask> domain;if(trial%3==0){domain=SelectionMask{2,3,18,13,{}};if(trial%2){domain->mask.resize(18*13);for(auto& p:domain->mask)p=next()%3;}}
+  const int x=next()%w,y=next()%h;const auto old=magicWandSelection(pixels,w,h,x,y,options,domain),result=fastRegionSelection(pixels,w,h,x,y,options,domain);
+  CHECK(selectionEqual(old,result));
+ }
+ // Full-size solid/holed regions exercise compact fill, regional gradients,
+ // option changes and translation without per-move mask allocation.
+ for(int sparse=0;sparse<2;++sparse){
+  auto run=[&](bool old){toolReference(old);auto ptr=std::make_unique<Document>(540,520);auto& d=*ptr;timeline::Surface src;src.width=sparse?542:540;src.height=520;src.offsetX=sparse?-1:0;src.pixels.assign(std::size_t(src.width)*src.height,0xff302010);
+   for(int y=80;y<200;++y)for(int x=90;x<110;++x)src.pixels[std::size_t(y)*src.width+x]=0x00123456;
+   RasterHistoryFixture::install(d,src);SelectionMask selected{8,9,521,501,{}};selected.mask.assign(std::size_t(selected.width)*selected.height,1);for(std::size_t i=0;i<selected.mask.size();i+=23)selected.mask[i]=0;d.previewSelection(selected);
+   const auto baseline=d.canvasPixels();CHECK(d.beginLayerMove({d.cel().id}));const auto* mask=d.selection()->mask.data();for(int i=1;i<9;++i)CHECK(d.previewLayerMove(i,i+1));CHECK(old||d.selection()->mask.data()==mask);d.cancelLayerMove();CHECK(d.canvasPixels()==baseline&&selectionEqual(d.selection(),selected));
+   WandOptions options;CHECK(d.fillPixels({30,30},0xffc0b080,options));const auto filled=d.canvasPixels();d.undo();CHECK(d.canvasPixels()==baseline);d.redo();CHECK(d.canvasPixels()==filled);d.undo();
+   CHECK(d.beginGradient({30,30},options));std::vector<std::vector<Pixel>> previous;
+   for(int i=0;i<5;++i){GradientSpec spec;spec.start={10.,20.};spec.end={400.+i*11,390.-i*7};spec.first=0x70337799;spec.last=i==4?0x00123456:0xffaaccee;spec.radial=i%2;spec.dither=i%3;options.contiguous=i<3;options.tolerance=i==3?90:0;CHECK(d.updateGradient(spec,options));previous.push_back(*d.gradientPreviewPixels());}
+   CHECK(d.commitGradient());const auto gradient=d.canvasPixels();d.undo();CHECK(d.canvasPixels()==baseline);d.redo();CHECK(d.canvasPixels()==gradient);
+   previous.push_back(gradient);return std::make_pair(filled,previous);
+  };const auto old=run(true),result=run(false);CHECK(old==result);
+ }
+ toolReference(false);
+}
+static void moveInputOracle(){
+ for(int trial=0;trial<24;++trial){timeline::Surface s;s.width=71;s.height=43;s.offsetX=trial-13;s.offsetY=4-trial;s.pixels.resize(71*43);for(int y=0;y<s.height;++y)for(int x=0;x<s.width;++x)s.pixels[y*s.width+x]=(x>trial&&x<60-trial&&y>trial/2&&y<40-trial/2)?0x70112233u:0x00112233u;
+  timeline::Timeline::StorageStamp stamp{std::make_shared<int>(1),s.pixels.revision()};AlignmentBoundsCache reference,fast;RasterColorContext colors;const auto a=reference.bounds(s,stamp,&colors),b=moveInputBounds(fast,s,stamp,colors);CHECK(bool(a)==bool(b));if(a)CHECK(a->x==b->x&&a->y==b->y&&a->width==b->width&&a->height==b->height);
+ }
+ std::uint32_t random=8831;auto next=[&]{random=random*1664525u+1013904223u;return random;};std::vector<Pixel> source(300000),base(source.size());for(std::size_t i=0;i<source.size();++i){source[i]=next();base[i]=i%3?next()|0xff000000u:next();}auto expected=base,actual=base;
+#ifdef _WIN32
+ _putenv_s("MOONSPRITE_MOVE_INPUT_REFERENCE","1");
+#else
+ setenv("MOONSPRITE_MOVE_INPUT_REFERENCE","1",1);
+#endif
+ compositeOpaqueRgbaRow(expected.data(),source.data(),source.size());
+#ifdef _WIN32
+ _putenv_s("MOONSPRITE_MOVE_INPUT_REFERENCE","");
+#else
+ unsetenv("MOONSPRITE_MOVE_INPUT_REFERENCE");
+#endif
+ compositeOpaqueRgbaRow(actual.data(),source.data(),source.size());CHECK(expected==actual);
+}
+static void sharedMoveRowsOracle(){
+ auto& store=LayerMoveCompositeCache::rowStore();store.values.clear();store.bytes=0;
+ timeline::Surface surface;surface.width=31;surface.height=23;surface.pixels.assign(31*23,0x00030201);surface.pixels[4*31+2]=0xff112233;surface.pixels[4*31+9]=0x40112233;
+ const auto scans=LayerMoveCompositeCache::rowScans;LayerMoveCompositeCache a,b;
+ auto first=a.rowsFor(surface),second=b.rowsFor(surface);CHECK(first&&first==second&&LayerMoveCompositeCache::rowScans==scans);
+ CHECK(first->range(surface,4)==std::make_pair(2,10));CHECK(LayerMoveCompositeCache::rowScans==scans+1);
+ CHECK(second->range(surface,4)==std::make_pair(2,10));CHECK(LayerMoveCompositeCache::rowScans==scans+1);
+ a.reset();CHECK(a.rowsFor(surface)==first);CHECK(first->range(surface,5)==std::make_pair(31,31));
+ surface.pixels[4*31+2]=0;surface.pixels[4*31+14]=0xff445566;auto edited=a.rowsFor(surface);CHECK(edited&&edited!=first&&edited->range(surface,4)==std::make_pair(9,15));
+ surface.width=surface.height=7;surface.pixels.assign(49,0);surface.pixels[6*7+6]=0xffabcdef;auto resized=b.rowsFor(surface);CHECK(resized&&resized!=edited&&resized->range(surface,6)==std::make_pair(6,7));
+}
+static void layerMoveBackdropOracle(){
+ const auto hitsBefore=layerMoveCacheHits;
+ for(bool grouped:{false,true})for(bool isolated:{false,true})for(const auto blend:{"normal","multiply","screen","color"})for(const auto opacity:{1.,.3,.001})for(int moving=0;moving<4;++moving){
+  Document paletteSource(40,30);timeline::State state;state.canvasWidth=40;state.canvasHeight=30;state.frames={{"f",100}};
+  if(grouped){timeline::Group g;g.id="g";g.opacity=isolated?.6:1.;state.groups.push_back(g);}
+  for(int n=0;n<4;++n){timeline::Layer layer;layer.id="l"+std::to_string(n);if(n%2){layer.blendMode=blend;layer.opacity=opacity;}if(grouped)layer.groupId="g";state.layers.push_back(layer);timeline::Cel cel;cel.id="c"+std::to_string(n);cel.layerId=layer.id;cel.frameId="f";timeline::Surface surface;surface.width=43;surface.height=31;surface.offsetX=-2;surface.offsetY=-1;surface.pixels.resize(43*31);for(std::size_t i=0;i<surface.pixels.size();++i)surface.pixels[i]=(i%7?(i%3?0xff000000u:0x60000000u):0u)|unsigned((i*7879+n*134623)&0xffffff);cel.surface=std::move(surface);state.cels.push_back(std::move(cel));}
+  auto doc=std::make_unique<Document>(Document::fromImported(40,30,std::move(state),paletteSource.palette(),"move-cache",U"Move cache",std::make_shared<const std::vector<std::uint8_t>>()));auto& d=*doc;d.selectLayer("l"+std::to_string(moving));const auto ordinary=compositeNormalRegion(d.timeline(),d.frame().id,{0,0,40,30});const auto warm=compositeNormalRegion(d.timeline(),d.frame().id,{0,0,40,30},{},nullptr,0,0,0,true);CHECK(warm==ordinary);CHECK(d.beginLayerMove({d.cel().id}));LayerMoveCompositeCache cache;cache.owners={d.cel().id};
+  for(int step=0;step<5;++step){CHECK(d.previewLayerMove(step-2,2-step));const CompositeRegion region{step==4?4:0,step==4?3:0,step==4?27:40,step==4?22:30};std::vector<Pixel> actual;{LayerMoveCompositeScope scope(&cache);actual=compositeNormalRegion(d.timeline(),d.frame().id,region);}const auto expected=compositeNormalRegion(d.timeline(),d.frame().id,region);CHECK(actual==expected);}
+  d.cancelLayerMove();{LayerMoveCompositeScope scope(&cache);CHECK(compositeNormalRegion(d.timeline(),d.frame().id,{0,0,40,30})==[&]{LayerMoveCompositeScope direct(nullptr);return compositeNormalRegion(d.timeline(),d.frame().id,{0,0,40,30});}());}
+  cache.reset();cache.owners={d.cel().id};std::vector<Pixel> preview(40*30);
+  for(int step=0;step<4;++step){for(std::size_t i=0;i<preview.size();++i)preview[i]=unsigned(i*78193+step*7311);const CompositeRegion region{step==3?3:0,step==3?2:0,step==3?31:40,step==3?23:30};std::vector<Pixel> actual;{LayerMoveCompositeScope scope(&cache);actual=compositeNormalRegion(d.timeline(),d.frame().id,region,d.layer().id,&preview,40);}const auto expected=compositeNormalRegion(d.timeline(),d.frame().id,region,d.layer().id,&preview,40);if(actual!=expected){const auto at=std::mismatch(actual.begin(),actual.end(),expected.begin()).first-actual.begin();throw std::runtime_error("Gradient suffix oracle group="+std::to_string(grouped)+" isolated="+std::to_string(isolated)+" blend="+blend+" opacity="+std::to_string(opacity)+" moving="+std::to_string(moving)+" step="+std::to_string(step)+" pixel="+std::to_string(at)+" actual="+std::to_string(actual[at])+" expected="+std::to_string(expected[at]));}}
+  d.selectLayer("l"+std::to_string((moving+1)%4));
+  for(int edit=0;edit<2;++edit){d.beginStroke({6,6},edit?0xffaa1177:0xff2277cc);d.commitStroke();std::vector<Pixel> actual;{LayerMoveCompositeScope scope(&cache);actual=compositeNormalRegion(d.timeline(),d.frame().id,{3,2,31,23});}CHECK(actual==compositeNormalRegion(d.timeline(),d.frame().id,{3,2,31,23}));}
+ }
+ CHECK(layerMoveCacheHits>hitsBefore);
+}
+int main(){try{
+ {
+   Document d(8,6);d.beginStroke({2,2},0xff123456);d.commitStroke();const auto stationary=d.cel().id;
+   d.addLayer();d.beginStroke({3,3},0xff654321);d.commitStroke();const auto edited=d.layer().id;
+   const auto linked=d.createLinkedLayer(edited);d.selectLayer(edited);const auto original=d.canvasPixels();
+   CHECK(d.beginColorAdjustment());const auto storage=d.displayTimeline().resolveSurface(stationary).surface->pixels.identity();
+   for(int brightness:{11,37,-24}){ColorAdjustment options;options.kind=ColorAdjustmentKind::BrightnessContrast;options.brightness=brightness;
+     auto task=d.captureGradientMapTask();CHECK(task&&Document::runColorAdjustmentTask(*task,options,{}));CHECK(d.publishGradientMapTask(std::move(*task)));
+     CHECK(d.displayTimeline().resolveSurface(stationary).surface->pixels.identity()==storage);
+     const auto& view=d.displayTimeline();const auto* alias=view.findCel(linked,d.frame().id);CHECK(alias);
+     CHECK(view.resolveSurface(alias->id).surface->pixels==view.resolveSurface(d.cel().id).surface->pixels);
+   }
+   d.cancelColorAdjustment();CHECK(d.canvasPixels()==original);
+ }
+ {for(auto kind:{ColorAdjustmentKind::Invert,ColorAdjustmentKind::BrightnessContrast,ColorAdjustmentKind::HueSaturation,ColorAdjustmentKind::ColorBalance,ColorAdjustmentKind::Curves}){
+   Document d(8,6);timeline::Surface pixels;pixels.width=7;pixels.height=5;pixels.offsetX=-2;pixels.offsetY=1;pixels.pixels.resize(35);for(int i=0;i<35;++i)pixels.pixels[i]=(unsigned(i*37)<<24)|unsigned(i*7131);RasterHistoryFixture::install(d,pixels);
+   d.previewSelection(SelectionMask{0,2,4,3,{}});ColorAdjustment options;options.kind=kind;options.brightness=17;options.contrast=-23;options.hue=31;options.saturation=-13;options.balance[1][2]=21;options.curves[0]={{0,0},{130,177},{255,255}};
+   CHECK(d.beginColorAdjustment());CHECK(d.updateColorAdjustment(options));const auto expected=*d.displayTimeline().resolveSurface(d.cel().id).surface;d.cancelColorAdjustment();CHECK(d.beginColorAdjustment());auto task=d.captureGradientMapTask();CHECK(task);CHECK(Document::runColorAdjustmentTask(*task,options,{}));CHECK(d.publishGradientMapTask(std::move(*task)));const auto actual=*d.displayTimeline().resolveSurface(d.cel().id).surface;CHECK(actual.pixels==expected.pixels&&actual.offsetX==expected.offsetX&&actual.offsetY==expected.offsetY);
+   auto cancelled=d.captureGradientMapTask();CHECK(cancelled);CHECK(!Document::runColorAdjustmentTask(*cancelled,options,[]{return true;}));CHECK(!d.publishGradientMapTask(std::move(*cancelled)));
+   auto stale=d.captureGradientMapTask();CHECK(stale);CHECK(Document::runColorAdjustmentTask(*stale,options,{}));d.cancelColorAdjustment();CHECK(!d.publishGradientMapTask(std::move(*stale)));CHECK(d.timeline().resolveSurface(d.cel().id).surface->pixels==pixels.pixels);
+ }}
+
+ moveInputOracle();
+ sharedMoveRowsOracle();
+ layerMoveBackdropOracle();
+ toolRegionOracles();
+ deferredSnapshotCommitOracle();
+ // Compare the streamed preview to the established column-major oracle,
+ // including preserving rotation, holes, alpha, flips, scaling and shear.
+ for(int trial=0;trial<80;++trial){SelectionClipboard source;source.width=7;source.height=6;source.pixels.resize(42);source.mask.resize(42);
+  for(int i=0;i<42;++i){source.pixels[i]=(i%4?0xff123400u:0u)+i;source.mask[i]=(i+trial)%5!=0;}
+  SelectionTransform t{-3.+trial%4,-2.,7.,6.};t.angle=trial%4?33.:0.;if(trial%3==0)t.width=9.;if(trial%7==0)t.shearX=2.;if(trial%11==0)t.flipHorizontal=true;
+  for(bool geometry:{false,true})for(bool clip:{false,true}){auto expected=fastSelectionTransformCells(source,t,15,14,geometry,clip);std::vector<TransformCell> actual;
+   forEachFloatingTransformCell(source,t,15,14,geometry,clip,[&](const auto& cell){actual.push_back(cell);});CHECK(actual.size()==expected.size());
+   std::vector<TransformCell> rows;forEachFloatingTransformCell(source,t,15,14,geometry,clip,[&](const auto& cell){rows.push_back(cell);},true);std::sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return a.x==b.x?a.y<b.y:a.x<b.x;});CHECK(rows.size()==expected.size());for(std::size_t i=0;i<rows.size();++i)CHECK(rows[i].x==expected[i].x&&rows[i].y==expected[i].y&&rows[i].value==expected[i].value&&rows[i].sourceOffset==expected[i].sourceOffset);
+   for(std::size_t i=0;i<actual.size();++i)CHECK(actual[i].x==expected[i].x&&actual[i].y==expected[i].y&&actual[i].value==expected[i].value&&actual[i].sourceOffset==expected[i].sourceOffset);
+  }
+ }
+
+ {SelectionClipboard source;source.width=256;source.height=192;source.pixels.assign(256*192,0xff123456);source.mask.assign(source.pixels.size(),1);
+  for(int kind=0;kind<3;++kind){SelectionTransform t{0,0,256,192};if(kind==0)t.width=300;else if(kind==1)t.angle=33;else t.shearX=70;
+   const auto a=std::chrono::steady_clock::now();const auto reference=fastSelectionTransformCells(source,t,0,0,false,false);const auto b=std::chrono::steady_clock::now();std::size_t count=0;
+   forEachFloatingTransformCell(source,t,0,0,false,false,[&](const auto&){++count;});const auto c=std::chrono::steady_clock::now();CHECK(count==reference.size());
+   std::cout<<"transform_stream_kind="<<kind<<" reference_ms="<<std::chrono::duration<double,std::milli>(b-a).count()<<" streamed_ms="<<std::chrono::duration<double,std::milli>(c-b).count()<<'\n';
+  }
+ }
+ // Admission beyond the former 256 MiB/32768-side ceiling is checked without
+ // actually allocating a giant test bitmap. Runtime low-memory tests below
+ // explicitly inject their available capacity and retain atomicity checks.
+ CHECK(editableImageDimensions(32769,1));
+ CHECK(editableImageDimensions(8192,8193));
+ CHECK(!editableImageDimensions(65536,65536));
+ {raster_memory::Scope enoughMemory(1024ull*1024*1024);
+  timeline::Surface tiny;tiny.width=tiny.height=1;tiny.pixels={0};
+  const auto plan=planImageResizeSurface(tiny,1,1,8192,8193);
+  CHECK(plan.bytes>256ull*1024*1024);
+  {raster_memory::Scope constrained(1024);CHECK(raster_memory::pixelLimit()==256);}
+  CHECK(raster_memory::byteLimit()==1024ull*1024*1024);
+ }
+ verifyExistingLocalBrushStorage();verifyLargeAbsentBrushStorage();raster_memory::Scope constrainedMemory(256ull*1024*1024);RasterHistoryFixture::groupPreparationAtomicity();RasterHistoryFixture::localTerminalPreparation();RasterHistoryFixture::leafRetainedCompensation();RasterHistoryFixture::leafRetainedReapply();RasterHistoryFixture::leafLinkedWriteOrdering();RasterHistoryFixture::palettePreparedOwnership();RasterHistoryFixture::rollbackLateFailure();RasterHistoryFixture::structuralSiblingFailure();RasterHistoryFixture::replayFailureFocus();RasterHistoryFixture::structuralLateFailure();RasterHistoryFixture::scalarLateFailure();RasterHistoryFixture::snapshotLateFailure();RasterHistoryFixture::structuralSurfaceTransferFailure();RasterHistoryFixture::animationSelectionSnapshot();RasterHistoryFixture::snapshotPreflightFailure();RasterHistoryFixture::celMetadataFailure();RasterHistoryFixture::indexPreparationFailure();RasterHistoryFixture::celMetadataSuccess();RasterHistoryFixture::contentTargetFailure();RasterHistoryFixture::contentTargetSuccess();RasterHistoryFixture::frameReplayFailure();RasterHistoryFixture::frameReplaySuccess();RasterHistoryFixture::historyShapeFailure();RasterHistoryFixture::compoundReplayCompensation();RasterHistoryFixture::resourceReplayPreparation();RasterHistoryFixture::pixelReplayFailure();RasterHistoryFixture::terminalHistoryContract();RasterHistoryFixture::historyDamageBoundary();RasterHistoryFixture::surfaceReplayFailure();RasterHistoryFixture::surfaceReplaySuccess();verifyAbsentBrushBindings();verifyRepeatedClipboardRegions();verifyFreeTileBlankFrameFromAbsent();verifyAbsentGradientBudget();verifyLinkedAbsentTools();verifyLinkedAbsentBrush();verifyUnrelatedLinkedLayersAbsentTools();verifyPasteMissingAnchorDirect();verifySelectionPasteInactiveMissing();verifyCelPasteMissingDestination();verifyCompactFrameBudget();verifyLinkedFrameAbsentTarget();verifyBlankFrameGeometry();verifyFrameFromAbsentSlot();verifyConnectAcrossAbsentSlot();verifyAbsentGeometryRollback();verifyAbsentFrameGeometry();verifyAbsentDisconnect();verifyAbsentStrokeBudget();verifyAbsentSmooth();verifyAbsentFloatingCenter();verifyAbsentPaste();verifyAbsentHoverComposition();verifyAbsentSelectionBrush();verifySparseMigration();constexpr Pixel ink=0xfff07929;
  // Original legacy history.test.ts dense RGBA expansion input and expected pixels.
  {Document d(64,64);RasterHistoryFixture::dense(d,ink);RasterHistoryFixture::expand(d,{-8,-6,64,64});d.undo();CHECK(raster::readWorld(surface(d),10,12)==0&&raster::readWorld(surface(d),41,35)==0);d.redo();CHECK(raster::readWorld(surface(d),10,12)==ink&&raster::readWorld(surface(d),41,35)==ink);CHECK(surface(d).width==72&&surface(d).offsetX==-8);}
  // Native runs can cross captured rows; splitting preserves both rows after a stride change.

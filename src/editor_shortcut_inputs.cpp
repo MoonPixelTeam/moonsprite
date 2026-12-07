@@ -5,6 +5,7 @@
 #include "interaction_profile.h"
 #include "shortcut_input.h"
 #include "ui_frame_capture.h"
+#include "tool_property_popup.h"
 #include "ui/property.h"
 namespace moon::editor {
 namespace {
@@ -63,7 +64,44 @@ currentTools().textTool=true;
 else {currentTools().shapeTool=true;if(id=="tool.shape")currentTools().shapeKind=currentTools().shapeToolKind;else if(id=="tool.line")currentTools().shapeKind=ShapeKind::Line;else if(id=="tool.curve")currentTools().shapeKind=ShapeKind::Curve;else if(id=="tool.shape.polygon")currentTools().shapeKind=ShapeKind::Polygon;else if(id=="tool.shape.freeform")currentTools().shapeKind=ShapeKind::Freeform;else if(id=="tool.shape.rectangleOutline")currentTools().shapeKind=ShapeKind::RectangleOutline;else if(id=="tool.shape.rectangle")currentTools().shapeKind=ShapeKind::Rectangle;else if(id=="tool.shape.ellipseOutline")currentTools().shapeKind=ShapeKind::EllipseOutline;else if(id=="tool.shape.ellipse")currentTools().shapeKind=ShapeKind::Ellipse;}}updateNavigationCursor();refresh(RefreshScope(unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));invalidateRect(canvasViewport());}
 bool Editor::routePointerShortcut(ui::Message* msg){auto mouse=dynamic_cast<ui::MouseMessage*>(msg);if(!mouse)return false;const auto button=int(mouse->button());if(msg->type()==ui::kMouseUpMessage&&shortcutPointerPresses_.erase(button))return true;const bool wheel=msg->type()==ui::kMouseWheelMessage,dbl=msg->type()==ui::kDoubleClickMessage,down=msg->type()==ui::kMouseDownMessage;if(!wheel&&!dbl&&!down)return false;if(shortcutInputBlocked()||hasCapture()||!canvasViewport().contains(mouse->position())||!canvasOwnsPointer(mouse->position()))return false;const auto chord=shortcuts::pointerText(*mouse,dbl,wheel,moveHeldKeys_.count("Space")!=0);if(chord.empty())return false;std::vector<std::string> owners;for(const auto& d:shortcuts::catalog())if(!d.held&&shortcutSupported(d.id)&&shortcuts::matches(shortcutBindings_,d.id,chord))owners.push_back(d.id);if(owners.empty())return false;if(down)shortcutPointerPresses_.insert(button);std::string id=owners.front();if(owners.size()>1&&std::all_of(owners.begin(),owners.end(),[](const auto& value){return shortcuts::find(value)->cycling;})){id=nextShortcutTool(owners,activeRailTool());}dispatchShortcutAction(id);return true;}
 
-void Editor::smokeShortcutInputs(){smoke_=true;replaceDocumentForSmoke(Document(8,8));currentTools()=workspace::ToolSessionState{};workspace::initializeBrushToolProfiles(currentTools());documentOpen_=true;homeOpen_=false;pending_=Pending::None;refresh();requestFocus();const auto initial=shortcutBindings_;auto check=[](bool ok,const char* reason){if(!ok)throw std::runtime_error(reason);};auto key=[&](ui::MessageType type,ui::KeyScancode code,ui::KeyModifiers mods=ui::kKeyNoneModifier){ui::KeyMessage event(type,code,mods,0,0);observeShortcutInputs(&event);syncShortcutTools(event);};shortcutBindings_["tool.hand.quick"]={"F6"};shortcutBindings_["tool.eyedropper.quick"]={"F8"};key(ui::kKeyDownMessage,ui::kKeyF6);check(spaceHeld_,"Custom quick hand press");key(ui::kKeyUpMessage,ui::kKeyF6);check(!spaceHeld_,"Custom quick hand release");key(ui::kKeyDownMessage,ui::kKeyAlt,ui::kKeyAltModifier);check(!eyedropperHeld_,"Old Alt eyedropper disabled after remap");key(ui::kKeyDownMessage,ui::kKeyF8);check(eyedropperHeld_,"Custom quick eyedropper press");key(ui::kKeyUpMessage,ui::kKeyF8);check(!eyedropperHeld_,"Custom quick eyedropper release");runShortcutCommand("tool.pencil");shortcutBindings_["tool.eraser.quick"]={"F9"};key(ui::kKeyDownMessage,ui::kKeyF9);check(currentTools().eraser,"Temporary eraser activation");key(ui::kKeyUpMessage,ui::kKeyF9);check(!currentTools().eraser,"Temporary eraser restores pencil");
+void Editor::smokeShortcutInputs(){
+ if(std::wstring(GetCommandLineW()).find(L"--tool-popups-only")!=std::wstring::npos){
+  smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;previewPanelOpen_=false;
+  replaceDocumentForSmoke(Document(48,32));fitCanvas();refresh();
+  runToolCommand("tool.pencil");
+  setProperty(std::make_shared<ui::Property>("moonsprite.verify-brush-shape"));brushShapeMenu();
+  showInkMenu(-2);showSymmetryMenu();
+  runToolCommand("tool.pencil");
+  const auto width=lineStepInput_->bounds().w;
+  showPropertyRange(lineStepInput_,1,16);
+  if(!propertyRangePopup_||!propertyRangePopup_->isVisible()||propertyRangeSlider_->maximum!=16)
+    throw std::runtime_error("Stair range did not open");
+  propertyRangeSlider_->changed(1);
+  const auto normal=resolveBrushLine({0,0},{13,7},true).second;
+  propertyRangeSlider_->changed(2);
+  const auto stair=resolveBrushLine({0,0},{13,7},true).second;
+  if(normal.x==stair.x&&normal.y==stair.y||stair.x+1!=2*(stair.y+1)||lineStepInput_->bounds().w!=width)
+    throw std::runtime_error("Stair input did not change the constrained endpoint at a stable width");
+  propertyRangePopup_->closeWindow(nullptr);
+
+  runToolCommand("tool.pencil");currentTools().brushDynamics={};
+  showDynamicsOptions();
+  manager()->dispatchMessages();
+  if(!dynamicsPopup_||!dynamicsPopup_->isVisible())throw std::runtime_error("Pressure settings did not open");
+  const auto collapsed=dynamicsPopup_->bounds();
+  dynamicsMatrix_[0][0]->Click();
+  const auto expanded=dynamicsPopup_->bounds();
+  if(expanded.h<=collapsed.h||!expanded.contains(dynamicsFields_[0]->bounds()))
+    throw std::runtime_error("Pressure details are outside the expanded panel");
+  dynamicsMatrix_[0][0]->Click();
+  if(dynamicsPopup_->bounds()!=collapsed)throw std::runtime_error("Pressure panel retained the hidden details space");
+  dynamicsPopup_->closeWindow(nullptr);
+
+  useGradientTool();showGradientStopsMenu(true);
+  runToolCommand("tool.pencil");currentTools().pencilImageBrush.reset();showBrushDitherPopup();
+  return;
+ }
+ smoke_=true;replaceDocumentForSmoke(Document(8,8));currentTools()=workspace::ToolSessionState{};workspace::initializeBrushToolProfiles(currentTools());documentOpen_=true;homeOpen_=false;pending_=Pending::None;refresh();requestFocus();const auto initial=shortcutBindings_;auto check=[](bool ok,const char* reason){if(!ok)throw std::runtime_error(reason);};auto key=[&](ui::MessageType type,ui::KeyScancode code,ui::KeyModifiers mods=ui::kKeyNoneModifier){ui::KeyMessage event(type,code,mods,0,0);observeShortcutInputs(&event);syncShortcutTools(event);};shortcutBindings_["tool.hand.quick"]={"F6"};shortcutBindings_["tool.eyedropper.quick"]={"F8"};key(ui::kKeyDownMessage,ui::kKeyF6);check(spaceHeld_,"Custom quick hand press");key(ui::kKeyUpMessage,ui::kKeyF6);check(!spaceHeld_,"Custom quick hand release");key(ui::kKeyDownMessage,ui::kKeyAlt,ui::kKeyAltModifier);check(!eyedropperHeld_,"Old Alt eyedropper disabled after remap");key(ui::kKeyDownMessage,ui::kKeyF8);check(eyedropperHeld_,"Custom quick eyedropper press");key(ui::kKeyUpMessage,ui::kKeyF8);check(!eyedropperHeld_,"Custom quick eyedropper release");runShortcutCommand("tool.pencil");shortcutBindings_["tool.eraser.quick"]={"F9"};key(ui::kKeyDownMessage,ui::kKeyF9);check(currentTools().eraser,"Temporary eraser activation");key(ui::kKeyUpMessage,ui::kKeyF9);check(!currentTools().eraser,"Temporary eraser restores pencil");
 // Legacy modifier sizing admits both line subtools and rejects unrelated tools.
 for(const char* target:{"tool.line","tool.curve","tool.smooth","tool.airbrush","tool.liquify"}){runShortcutCommand(target);check(modifierBrushSupported(),"Expected modifier size tool excluded");}
 for(const char* target:{"tool.text","tool.rotate","tool.hand","tool.move","tool.fill","tool.fill.gradient","tool.shape.rectangle"}){runShortcutCommand(target);check(!modifierBrushSupported(),"Unrelated tool admitted modifier brush sizing");}

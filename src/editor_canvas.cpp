@@ -1,6 +1,10 @@
+#include "timeline_gif_placement.h"
+#include "selection_region_fast.h"
+#include "canvas_raster_window.h"
 #include "editor_key_display.h"
 #include "editor_touch.h"
 #include "editor.h"
+#include "canvas_screen_cache_scope.h"
 #include "native_pointer_frame.h"
 #include "modifier_brush_preview.h"
 #include "legacy_tools.h"
@@ -42,6 +46,14 @@
 
 namespace moon::editor {
 namespace {
+void invalidateBrushFootprints(ui::Widget& owner,const gfx::Rect& before,const gfx::Rect& after){
+ if(before.isEmpty()){if(!after.isEmpty())owner.invalidateRect(after);return;}
+ if(after.isEmpty()){owner.invalidateRect(before);return;}
+ // Adjacent pointer samples overlap. Submit that union once instead of
+ // traversing the complete child tree twice for the same pixels.
+ if(before.intersects(after)||before==after)owner.invalidateRect(before|after);
+ else{owner.invalidateRect(before);owner.invalidateRect(after);}
+}
 // Queries within one paint share immutable tool/view state. Do not retain this
 // cache across events, edits, focus changes or another document pane's paint.
 struct PaintCursorQueries {
@@ -50,6 +62,24 @@ struct PaintCursorQueries {
  static PaintCursorQueries*& current(){static thread_local PaintCursorQueries* value=nullptr;return value;}
  explicit PaintCursorQueries(const Editor* editor):owner(editor),previous(current()){if(!std::getenv("MOONSPRITE_CURSOR_BATCH_REFERENCE"))current()=this;}
  ~PaintCursorQueries(){current()=previous;}
+};
+}
+namespace {
+struct RotationPresentation final:ui::Property {
+ bool ready=false,requested=false;std::uint64_t identity=0,revision=0;
+ VirtualCanvasRect canvas;gfx::Rect viewport;SkMatrix matrix;
+ RotationPresentation():ui::Property("moonsprite.rotation-presentation"){}
+ bool matches(const Document& doc,const VirtualCanvasRect& target,gfx::Rect clip,const SkMatrix& transform)const {
+  return ready&&identity==doc.identity()&&revision==doc.revision()&&canvas==target&&viewport==clip&&matrix==transform;
+ }
+};
+}
+namespace {
+struct BrushContrastArea {
+ std::optional<gfx::Rect> previous;
+ static std::optional<gfx::Rect>& current(){static thread_local std::optional<gfx::Rect> area;return area;}
+ explicit BrushContrastArea(std::optional<gfx::Rect> area):previous(current()){current()=area;}
+ ~BrushContrastArea(){current()=previous;}
 };
 }
 namespace {struct BrushOutlineAngle final:ui::Property {double angle=0;bool optimized=true;int width=0,height=0;BrushOutlineAngle():ui::Property("moonsprite.brush-outline-angle"){} };}
@@ -115,7 +145,7 @@ void Editor::wandTick(){
   std::optional<FreeTileSelectionRaster> freeSource;
   if(currentDocument().layer().kind=="free-tile"&&currentDocument().activeMaskId().empty())freeSource=freeTileSelectionRaster(currentDocument());
   const bool freeSelection=currentDocument().layer().kind=="free-tile"&&currentDocument().activeMaskId().empty();const auto axes=currentDocument().symmetryAxes;const auto center=currentDocument().symmetryCenter();
-  return [source,options,w,h,p,freeSelection,axes,center,freeSource=std::move(freeSource)]{return freeSelection?symmetrySelection(freeSource?freeSource->select({p.x,p.y},options,w,h):std::optional<SelectionMask>{},w,h,axes,center):magicWandSelection(*source,w,h,p.x,p.y,options);};
+  return [source,options,w,h,p,freeSelection,axes,center,freeSource=std::move(freeSource)]{return freeSelection?symmetrySelection(freeSource?freeSource->select({p.x,p.y},options,w,h):std::optional<SelectionMask>{},w,h,axes,center):fastRegionSelection(*source,w,h,p.x,p.y,options);};
  });
  if(update.kind==workspace::WandPreviewController::Update::Failed){endSelectionGesture(true);status_=U"魔棒失败："+unicodeText(update.error);refresh();return;}
  if(update.kind==workspace::WandPreviewController::Update::Preview||update.kind==workspace::WandPreviewController::Update::Commit){selectionPreview_=std::move(update.selection);invalidateRect(canvasViewport());if(update.kind==workspace::WandPreviewController::Update::Commit)endSelectionGesture(false);}
@@ -348,11 +378,11 @@ std::optional<int> Editor::timelineGifDropIndex(gfx::Point at)const{
 
     const auto grid=timelineFrameViewport(true)|timelineFrameViewport();if(!grid.contains(at))return {};
 
-    return std::clamp(currentView().frames+int(std::floor(double(at.x-grid.x+currentView().frameRemainder)/(timelineFrameWidth()*uiScale))),0,int(currentDocument().timeline().state().frames.size()));
+    return std::clamp(currentView().frames+int(std::floor(double(at.x-grid.x+currentView().frameRemainder)/(timelineFrameWidth()*uiScale))),0,9999);
 
   }
 
-void Editor::clearTimelineGifDrop(){if(gifDropTargetIndex_){gifDropTargetIndex_.reset();invalidateTimelineGrid();}}
+void Editor::clearTimelineGifDrop(){const bool changed=gifDropTargetIndex_.has_value()||hasProperty(TimelineGifPlacement::key);gifDropTargetIndex_.reset();removeProperty(TimelineGifPlacement::key);if(changed)invalidateTimelineGrid();}
 
 bool Editor::handleTimelineGifDrag(os::DragEvent& event,bool drop){
 
@@ -364,9 +394,37 @@ bool Editor::handleTimelineGifDrag(os::DragEvent& event,bool drop){
 
     if(!event.sourceSupports(os::DropOperation::Copy)){clearTimelineGifDrop();event.dropResult(os::DropOperation::None);return true;}
 
-    event.dropResult(os::DropOperation::Copy);if(!drop){if(gifDropTargetIndex_!=index){gifDropTargetIndex_=index;invalidateTimelineGrid();}return true;}
+    auto sourceInfo=std::dynamic_pointer_cast<TimelineGifSource>(getProperty(TimelineGifSource::key));
+    const auto sourcePath=std::filesystem::u8path(paths.front());
+    if(!sourceInfo||sourceInfo->path!=sourcePath){sourceInfo=std::make_shared<TimelineGifSource>(sourcePath);setProperty(sourceInfo);}
+    const TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);
+    const auto viewport=timelineRowViewport();const int step=timelineRowHeight()*uiScale;
+    const double relative=double(event.position().y-viewport.y+currentView().layerRemainder)/step;
+    const int hovered=currentView().layers+int(std::floor(relative));
+    int insertionRow=0;LayerPanelDropTarget placement{LayerPanelDropTarget::Kind::Top,LayerPanelKind::Layer,{}};
+    if(event.position().y>=viewport.y){
+      if(hovered>=rows.size()){insertionRow=rows.size();placement.kind=LayerPanelDropTarget::Kind::Bottom;}
+      else if(const auto* node=rows.at(std::max(0,hovered))){
+        const double fraction=relative-std::floor(relative);const bool below=fraction>=.5;
+        bool middle=fraction>=.2&&fraction<.8;
+        if(middle&&node->kind==LayerPanelKind::Layer){
+          const auto* layer=rows.layer(std::max(0,hovered));
+          middle=layer&&layer->kind.empty()&&!currentDocument().layerEffectivelyLocked(*layer)&&sourceInfo->frames.has_value();
+          if(middle){const auto& frames=currentDocument().timeline().state().frames;const auto end=std::min<std::size_t>(frames.size(),std::size_t(*index)+*sourceInfo->frames);for(std::size_t i=*index;i<end;++i){const auto* cel=currentDocument().timeline().findCel(layer->id,frames[i].id);if(cel&&celHasContent(cel)){middle=false;break;}}}
+        }
+        placement={middle?LayerPanelDropTarget::Kind::Inside:below?LayerPanelDropTarget::Kind::Below:LayerPanelDropTarget::Kind::Above,node->kind,rows.owner(std::max(0,hovered))};
+        // A layer-row center writes into that layer; boundaries create a sibling.
+        // Group centers retain the existing insertion-inside-group behavior.
+        if(rows.mask(std::max(0,hovered)))placement.kind=below?LayerPanelDropTarget::Kind::Below:LayerPanelDropTarget::Kind::Above;
+        insertionRow=std::max(0,hovered)+(placement.kind==LayerPanelDropTarget::Kind::Above||(middle&&node->kind==LayerPanelKind::Layer)?0:1);
+      }
+    }
+    event.dropResult(os::DropOperation::Copy);if(!drop){
+      auto previous=std::dynamic_pointer_cast<TimelineGifPlacement>(getProperty(TimelineGifPlacement::key));
+      if(gifDropTargetIndex_!=index||!previous||previous->row!=insertionRow||previous->target.kind!=placement.kind||previous->target.id!=placement.id){gifDropTargetIndex_=index;setProperty(std::make_shared<TimelineGifPlacement>(insertionRow,placement));invalidateTimelineGrid();}return true;
+    }
 
-    clearTimelineGifDrop();try{for(const auto& path:paths){auto source=openGifAnimation(std::filesystem::u8path(path));if(currentDocument().importGifAnimationLayer(source,*index,&currentView().maskSlots,&currentView().maskAnchor)){currentView().maskSlots.clear();currentView().maskAnchor.reset();clearTimelineRowSelection();currentPlayback().playing=false;currentView().frameSelection=false;timelineSelectionIdentity_=currentDocument().identity();currentView().guides=true;paletteFocused_=false;status_=U"GIF 已导入时间轴";}}}catch(const std::exception& error){status_=unicodeText(error.what());}refresh();event.acceptDrop(true);return true;
+    clearTimelineGifDrop();try{for(const auto& path:paths){auto source=std::unique_ptr<Document>(new Document(openGifAnimation(std::filesystem::u8path(path))));if(currentDocument().importGifAnimationLayer(*source,*index,&currentView().maskSlots,&currentView().maskAnchor,&placement)){currentView().maskSlots.clear();currentView().maskAnchor.reset();clearTimelineRowSelection();currentPlayback().playing=false;currentView().frameSelection=false;timelineSelectionIdentity_=currentDocument().identity();currentView().guides=true;paletteFocused_=false;status_=U"GIF 已导入时间轴";}}}catch(const std::exception& error){status_=unicodeText(error.what());}refresh();event.acceptDrop(true);return true;
 
   }
 
@@ -477,7 +535,7 @@ void Editor::setModifierBrushSize(int value) {
 
     if(brushRange_ && !brushRangeOpacity_){brushRange_->value=value;brushRange_->invalidate();}
 
-    for(const auto& damage:{oldDamage,brushPreviewDamage(paletteMousePosition_)})if(!damage.isEmpty())invalidateRect(damage);
+    invalidateBrushFootprints(*this,oldDamage,brushPreviewDamage(paletteMousePosition_));
 
     // Model/preview update immediately; repeated wheel ticks share one disk write.
 
@@ -501,16 +559,35 @@ void Editor::invalidatePanMovement(gfx::Point delta) {
     gfx::Region drawable;getDrawableRegion(drawable,ui::Widget::kCutTopWindows);
 
     drawable&=gfx::Region(viewport);
+    // Sibling document windows are stationary overlays, not part of this
+    // canvas bitmap. Exclude them from both scroll source and destination.
+    for(auto child:children())if(child->isVisible()&&child->hasProperty("moonsprite.document-pane-surface"))
+      drawable-=gfx::Region(child->bounds());
 
-    // Reuse Aseprite UI's overlap-safe software scroll, keeping dirty pixels and
 
-    // floating controls out of both source and destination. GPU repaints.
+    // Use the displayed column frames, including the areas between individual
+    // controls. These pixels belong to stationary overlays on the back layer.
+    gfx::Region floatingColumns;
+    if(!advancedActive()){
+      const auto geometry=columnGeometry(uiLogical(clientBounds()));
+      for(int id=0;id<panels::columnCount;++id){
+        if(!geometry.shown[id]||!columnFloating(id))continue;
+        const auto frame=geometry.panel[id];
+        floatingColumns|=gfx::Region(viewport.createIntersection(toDisplay({frame.x,frame.y,frame.w,frame.h})));
+      }
+    }
+    drawable-=floatingColumns;
 
-    if(navigation_.panBlit_ && display() && !display()->nativeWindow()->gpuAcceleration() && !currentPlayback().playing &&
+    bool transferred=false;
+    if(navigation_.panBlit_ && display() && !display()->nativeWindow()->gpuAcceleration() &&
+       !(currentPlayback().playing&&std::getenv("MOONSPRITE_PLAYBACK_PAN_REFERENCE")) &&
 
        !currentTools().selectionTool && !currentDocument().gradientActive() && !currentDocument().floating()) {
 
       gfx::Region valid=drawable;
+      // Playback invalidates the viewport whenever its frame advances. Those
+      // pixels cannot be copied; clean pixels between ticks can use the same
+      // overlap-safe scroll as a paused canvas (Aseprite View::setViewScroll).
       valid-=getUpdateRegion();
       valid-=display()->getInvalidRegion();
       // Fixed text and translucent tools already contain composited pixels.
@@ -522,7 +599,7 @@ void Editor::invalidatePanMovement(gfx::Point delta) {
 
       if(!source.isEmpty()){
 
-        ui::move_region(display(),source,delta.x,delta.y);++navigation_.canvasBlitMoves_;
+        ui::move_region(display(),source,delta.x,delta.y);++navigation_.canvasBlitMoves_;transferred=true;
 
         source.offset(delta.x,delta.y);drawable-=source;
 
@@ -534,6 +611,16 @@ void Editor::invalidatePanMovement(gfx::Point delta) {
 
     for(const auto& r:drawable)navigation_.canvasPanRepaintPixels_+=std::uint64_t(r.w)*r.h;
 
+    if(transferred&&(currentPlayback().playing||!floatingColumns.isEmpty())){
+      // The exposed border is often several disjoint strips around fixed
+      // controls. Render that region once at this coalesced pointer boundary,
+      // rather than repeating canvas setup for one paint message per strip.
+      ui::Graphics graphics(display(),display()->backLayer()->surface(),bounds().x,bounds().y);
+      auto local=drawable;local.offset(-bounds().origin());graphics.saveClip();graphics.clipRegion(local);
+      paintCanvas(graphics);graphics.restoreClip();
+      for(const auto& r:drawable)display()->dirtyRect(r);
+      return;
+    }
     invalidateRegion(drawable);
 
   }
@@ -574,11 +661,11 @@ ui::Widget* Editor::frontWidgetAt(gfx::Point point,bool checkParentsVisibility){
 
     if(hasFlags(ui::HIDDEN) || (checkParentsVisibility && !isVisible()) || !bounds().contains(point))return nullptr;
 
-    if(layerLabelSeparator_ && layerLabelSeparator_->isVisible() && layerLabelHit(point))return layerLabelSeparator_;
 
     const auto& widgets=children();
 
     for(auto it=widgets.rbegin();it!=widgets.rend();++it){auto child=*it;
+      if(child==layerLabelSeparator_&&child->isVisible()&&layerLabelHit(point))return child;
 
       // Widget::pick uses these same gates. Reject first, before callbacks
 
@@ -705,12 +792,21 @@ gfx::Rect Editor::brushPreviewDamage(std::optional<gfx::Point> position) {
     // Keep their existing conservative redraw until all copies are bounded.
 
     if(brushFeedback_.brushPreviewShift_ || symmetryHas(currentDocument().symmetryAxes))return canvasViewport();
-    // Skia's rotated adaptive strokes depend on the destination clip at their
-    // antialiased edges. Preserve exact coverage by repainting that viewport;
-    // the immutable rotated scene is reused, so artwork is not recomposited.
-    // Filled pixel boxes also overlap at rotated antialiased boundaries.
-    if(currentView().rotation.active())return canvasViewport();
+    // The smooth preview patch has a stable origin independent of dirty clips.
+    // Keep the prior full-view path available for pixel/performance comparison.
+    if(currentView().rotation.active()&&(std::uint64_t(bounds().w)*bounds().h>4ull*1024*1024||std::getenv("MOONSPRITE_ROTATED_PREVIEW_FULL_DAMAGE_REFERENCE")||std::getenv("MOONSPRITE_ROTATED_PREVIEW_NEAREST_REFERENCE")))return canvasViewport();
 
+    // Active strokes already collect several content/preview rectangles per
+    // input batch. One merged repaint avoids repeatedly submitting that scene.
+    if(currentView().rotation.active()&&currentDocument().active()&&std::getenv("MOONSPRITE_ROTATION_LOCAL_REFERENCE"))return canvasViewport();
+    if(currentView().rotation.active()){
+      auto cache=std::dynamic_pointer_cast<RotationPresentation>(getProperty("moonsprite.rotation-presentation"));
+      if(!cache){cache=std::make_shared<RotationPresentation>();setProperty(cache);}
+      cache->requested=true;
+      // Warm the stable presentation with one full repaint after any view or
+      // artwork change; subsequent pointer samples damage only their footprint.
+      if(!cache->matches(currentDocument(),currentView().canvas,canvasViewport(),canvasRotationMatrix().skMatrix()))return canvasViewport();
+    }
     const auto p=isoSnapBrush(*position);const auto brush=currentTools().brushProfiles[currentTools().eraser?1:0];
 
     int width=currentTools().liquifyTool?currentTools().liquifyOptions.radius*2+1:brush.size,height=width;
@@ -731,6 +827,9 @@ gfx::Rect Editor::brushPreviewDamage(std::optional<gfx::Point> position) {
       width=height=basicBrushExtent(brush,currentTools().pencilImageBrushAngle);
 
     const double scale=canvasScale();
+    // Oversized previews use the original direct painter rather than a patch.
+    // Keep their full-view invalidation, including its rotated clip semantics.
+    if(currentView().rotation.active()&&std::pow(2*std::ceil((std::max(width,height)*2+4)*scale)+17,2)>4.*1024*1024)return canvasViewport();
 
     const int x=int(std::round(currentView().canvas.x+(p.x-width/2)*scale)),y=int(std::round(currentView().canvas.y+(p.y-height/2)*scale));
 
@@ -750,7 +849,19 @@ void Editor::updatePaletteMouse(std::optional<gfx::Point> position) {Interaction
     const auto previous=paletteMousePosition_;
 
     if(previous==position)return;
-    paletteMousePosition_=position;updateDocumentPaneHeaderHover();refreshCanvasPointerFeedback();
+    paletteMousePosition_=position;
+    // Capture owns the pointer while panning. Palette, timeline and brush hit
+    // tests cannot affect this gesture; its final repaint restores feedback.
+    // Keep the coordinate readout live without repeating those hidden queries.
+    if(navigation_.pan_.active)return; // applyPan updates the readout once with the final pointer in this batch.
+    if(projectTabDragging_||documentPaneResize_||getProperty("moonsprite.pane-header-drag")||getProperty("moonsprite.pane-middle-pan"))return;
+
+    if(documentOpen_&&!homeOpen_&&hasCapture()&&currentDocument().strokeActive()&&ordinaryBrushTool()){
+      refreshCanvasPointerFeedback();invalidateRect(statusBounds());
+      invalidateBrushFootprints(*this,brushPreviewDamage(previous),brushPreviewDamage(position));
+      return;
+    }
+    updateDocumentPaneHeaderHover();refreshCanvasPointerFeedback();
     const auto oldLoop=previous?loopTrackHit(*previous).id:std::string{},newLoop=position?loopTrackHit(*position).id:std::string{};
     if(oldLoop!=newLoop){invalidateTimelineGrid();}
 
@@ -763,7 +874,7 @@ void Editor::updatePaletteMouse(std::optional<gfx::Point> position) {Interaction
 
     // Queue both regions separately so a large pointer jump does not dirty the gap.
 
-    if(!navigation_.pan_.active)for(auto p:{previous,position}){const auto damage=brushPreviewDamage(p);if(!damage.isEmpty())invalidateRect(damage);}
+    if(!navigation_.pan_.active)invalidateBrushFootprints(*this,brushPreviewDamage(previous),brushPreviewDamage(position));
 
     if(layersPanelOpen_) {
 
@@ -917,6 +1028,14 @@ const char* Editor::cursorAt(gfx::Point position) const {InteractionScope intera
  if(batch&&batch->owner==this)for(const auto& entry:batch->entries)if(entry.value&&entry.identity==identity&&entry.point==position)return entry.value;
  const auto evaluate=[&]() -> const char* {
  if(hasCapture()&&(navigation_.pan_.active||getProperty("moonsprite.pane-middle-pan")))return "grabbing";
+ if(hasCapture()&&documentPaneResize_)return documentPaneResize_->orientation==workspace::panes::Orientation::Horizontal?"ew-resize":"ns-resize";
+ if(!hasCapture()&&pending_==Pending::None&&!homeOpen_&&!advancedActive()&&const_cast<Editor*>(this)->frontWidgetAt(position,false)==this){
+  bool covered=false;for(const auto& pane:documentPanes_.floating)if(gfx::Rect(int(pane.initial.left),int(pane.initial.top),int(pane.initial.width),int(pane.initial.height)).contains(position)){covered=true;break;}
+  if(!covered)for(const auto& bar:documentPaneRegions().dividers)if(workspace::panes::inside({double(position.x),double(position.y)},bar.bounds))
+   return bar.node->orientation==workspace::panes::Orientation::Horizontal?"ew-resize":"ns-resize";
+ }
+
+ if(hasCapture()&&documentOpen_&&!homeOpen_&&pending_==Pending::None&&currentDocument().strokeActive()&&ordinaryBrushTool()&&!samplingPointerActive())return legacyPaintCursor(ink_&255,(ink_>>8)&255,(ink_>>16)&255);
  if(!documentPaneViewport_&&!advancedActive()&&!homeOpen_&&pending_==Pending::None&&documentOpen_&&
     !ui::Manager::getDefault()->getCapture()&&(documentPanes_.visible()||!documentPanes_.floating.empty())){
   auto& editor=*const_cast<Editor*>(this);
@@ -1189,11 +1308,20 @@ const char* Editor::cursorAt(gfx::Point position) const {InteractionScope intera
 
 sk_sp<SkShader> Editor::artworkContrastShader(const VirtualCanvasRect& cv,bool screen){
  auto source=dynamic_cast<os::SkiaSurface*>(renderer_.contrastSource().get());if(!source)return {};
- struct ArtworkSnapshot final:ui::Property{unsigned uploads=0;const void* source=nullptr;sk_sp<SkImage> image;ArtworkSnapshot():ui::Property("moonsprite.artwork-contrast-snapshot"){};};
+ struct ArtworkSnapshot final:ui::Property{unsigned uploads=0;const void* source=nullptr;gfx::Rect crop;os::SurfaceRef owner;sk_sp<SkImage> image;ArtworkSnapshot():ui::Property("moonsprite.artwork-contrast-snapshot"){};};
  auto cache=std::dynamic_pointer_cast<ArtworkSnapshot>(getProperty("moonsprite.artwork-contrast-snapshot"));if(!cache){cache=std::make_shared<ArtworkSnapshot>();setProperty(cache);}
- if(cache->source!=source||cache->uploads!=renderer_.uploads()||!cache->image){cache->image=SkImages::RasterFromBitmap(source->bitmap());cache->uploads=renderer_.uploads();cache->source=source;}
+ const gfx::Rect full(0,0,source->width(),source->height());
+ const auto crop=BrushContrastArea::current()?full.createIntersection(*BrushContrastArea::current()):full;
+ if(crop.isEmpty())return SkShaders::Color(SK_ColorTRANSPARENT);
+ if(cache->source!=source||cache->uploads!=renderer_.uploads()||cache->crop!=crop||!cache->image){
+   SkPixmap subset;if(!source->bitmap().pixmap().extractSubset(&subset,SkIRect::MakeXYWH(crop.x,crop.y,crop.w,crop.h)))return {};
+   // RasterFromBitmap copies mutable pixels. A brush only samples its nearby
+   // outline: copy that bounded region rather than the whole giant canvas.
+   cache->image=SkImages::RasterFromPixmapCopy(subset);cache->uploads=renderer_.uploads();cache->source=source;cache->crop=crop;cache->owner=renderer_.contrastSource();
+ }
  auto image=cache->image;
- auto matrix=SkMatrix::MakeAll(float(cv.w/source->width()),0,float(cv.x),0,float(cv.h/source->height()),float(cv.y),0,0,1);
+ const auto sx=cv.w/source->width(),sy=cv.h/source->height();
+ auto matrix=SkMatrix::MakeAll(float(sx),0,float(cv.x+crop.x*sx),0,float(sy),float(cv.y+crop.y*sy),0,0,1);
  if(screen)matrix=SkMatrix::Concat(canvasRotationMatrix().skMatrix(),matrix);
  const bool repeat=tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off;
  const auto x=repeat&&repeat::includesX(currentView().tileRepeat)?SkTileMode::kRepeat:SkTileMode::kDecal;
@@ -1281,7 +1409,16 @@ void Editor::flushPanelGeometry() {
 
   }
 
-void Editor::ensureContentCache() {InteractionScope interactionScope(7,"content-cache");auto displayedOnion=onion_;if(timelineHidden_)displayedOnion.enabled=false;renderer_.setOnionSkin(displayedOnion,currentPlayback().playing);renderer_.sync(currentDocument());}
+void Editor::ensureContentCache() {InteractionScope interactionScope(7,"content-cache");
+ std::optional<std::array<int,4>> visible;
+ if(currentView().tileRepeat==repeat::Mode::Off&&(currentDocument().layerMoveActive()||currentDocument().floatingDeferred()||currentDocument().colorAdjustmentActive()||pending_==Pending::LayerOpacity||bool(getProperty("moonsprite.layer-style-preview"))||(currentDocument().gradientActive()&&!std::getenv("MOONSPRITE_TOOL_REFERENCE")))&&std::uint64_t(currentDocument().width())*currentDocument().height()>1024*1024&&!std::getenv("MOONSPRITE_FULL_COMPOSITE_REFERENCE")){
+  const auto view=canvasViewport();double left=1e100,top=1e100,right=-1e100,bottom=-1e100;
+  for(const auto p:{view.origin(),gfx::Point(view.x2(),view.y),gfx::Point(view.x,view.y2()),gfx::Point(view.x2(),view.y2())}){const auto q=canvasDocumentPoint(p);left=std::min(left,q.x);top=std::min(top,q.y);right=std::max(right,q.x);bottom=std::max(bottom,q.y);}
+  const int x=int(std::clamp(std::floor(left)-4.,0.,double(currentDocument().width()))),y=int(std::clamp(std::floor(top)-4.,0.,double(currentDocument().height())));
+  const int r=int(std::clamp(std::ceil(right)+4.,double(x),double(currentDocument().width()))),b=int(std::clamp(std::ceil(bottom)+4.,double(y),double(currentDocument().height())));
+  visible=std::array<int,4>{x,y,r-x,b-y};
+ }
+ CanvasRasterWindowScope rasterWindow(visible);auto displayedOnion=onion_;if(timelineHidden_)displayedOnion.enabled=false;renderer_.setOnionSkin(displayedOnion,currentPlayback().playing);renderer_.sync(currentDocument());}
 
 void Editor::paintSelectionAnts(ui::Graphics& g,VirtualCanvasRect cv,gfx::Rect viewport,int phase) {
 
@@ -1432,6 +1569,7 @@ void Editor::paintSelectionSizeInfo(ui::Graphics& g,const gfx::Rect& viewport){
 }
 
 void Editor::paintBrushPreview(ui::Graphics& g,const VirtualCanvasRect& cv,bool outlinePass) {InteractionScope interactionScope(8,"brush-preview");
+    static thread_local bool renderingSmoothPreview=false;
 
     const bool selectionBrush=currentTools().selectionTool&&currentTools().selectionKind==5;
     const auto* previewImageBrush=!selectionBrush&&currentTools().pencilImageBrush?&*currentTools().pencilImageBrush:nullptr;
@@ -1464,8 +1602,57 @@ void Editor::paintBrushPreview(ui::Graphics& g,const VirtualCanvasRect& cv,bool 
     Point target=p,lineStart=target;if(anchor){const auto pointer=canvasPoint(*paletteMousePosition_);const auto nearest=repeat::nearestEquivalent({double(anchor->point.x),double(anchor->point.y)},{double(pointer.x),double(pointer.y)},currentDocument().width(),currentDocument().height(),tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);const auto line=resolveBrushLine({int(nearest.x),int(nearest.y)},pointer,bool(getProperty("moonsprite.line-direction-constraint")));lineStart=line.first;target=line.second;}
 
     const double scale=canvasScale();
+    std::optional<gfx::Rect> contrastArea;
+    if(!anchor&&!symmetryHas(currentDocument().symmetryAxes)&&!previewImageBrush&&ordinaryBrushTool()&&!(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off)&&!std::getenv("MOONSPRITE_BRUSH_CONTRAST_FULL_REFERENCE")){
+      const int extent=basicBrushExtent(brush,currentTools().pencilImageBrushAngle);
+      const int halo=8+int(std::ceil((runtimePreferences_.index("cursor.brushEdgeThickness.Number")+4)/std::max(.01,scale)));
+      contrastArea=gfx::Rect(p.x-extent/2-halo,p.y-extent/2-halo,extent+2*halo+2,extent+2*halo+2);
+    }
+    BrushContrastArea contrastScope(contrastArea);
 
-    const auto paintClip=canvasPaintViewport(g.getClipBounds());
+    const auto paintClip=renderingSmoothPreview?g.getClipBounds():canvasPaintViewport(g.getClipBounds());
+    static const bool nearestPreview=std::getenv("MOONSPRITE_ROTATED_PREVIEW_NEAREST_REFERENCE")!=nullptr;
+    if(!nearestPreview&&currentView().rotation.active()&&!renderingSmoothPreview&&!anchor&&!symmetryHas(currentDocument().symmetryAxes)){
+      // Render the same preview pixels into an unrotated display-resolution
+      // patch, then sample it linearly through the view transform.
+      const int reach=previewImageBrush?std::max(previewImageBrush->width,previewImageBrush->height)*2:basicBrushExtent(brush,currentTools().pencilImageBrushAngle)+4;
+      // Ordinary stamps need half their extent on each side of the center.
+      // Keep a halo for the outline and linear sampling, and reuse capacity
+      // while Ctrl+Alt moves through successive brush sizes.
+      static const bool patchReference=std::getenv("MOONSPRITE_BRUSH_PATCH_REFERENCE")!=nullptr;
+      const int radius=int(std::ceil(reach*scale*(previewImageBrush||patchReference?1.:.5)))+8;
+      const int x=int(std::round(cv.x+p.x*scale)),y=int(std::round(cv.y+p.y*scale));
+      gfx::Rect patch(x-radius,y-radius,2*radius+1,2*radius+1);patch&=canvasPaintViewport(canvasViewport().offset(-bounds().origin()));
+      if(patch.isEmpty())return;
+      if(std::uint64_t(patch.w)*patch.h<=4ull*1024*1024){
+        struct SmoothPreview:ui::Property{os::SurfaceRef surface,screen;SmoothPreview():ui::Property("moonsprite.smooth-brush-preview"){};};
+        auto cache=std::dynamic_pointer_cast<SmoothPreview>(getProperty("moonsprite.smooth-brush-preview"));
+        if(!cache){cache=std::make_shared<SmoothPreview>();setProperty(cache);}
+        if(!cache->surface||cache->surface->width()<patch.w||cache->surface->height()<patch.h)cache->surface=os::instance()->makeRgbaSurface((patch.w+63)/64*64,(patch.h+63)/64*64);
+        cache->surface->clear();
+        {struct Reset{bool& value;~Reset(){value=false;}} reset{renderingSmoothPreview};renderingSmoothPreview=true;
+          ui::Graphics local(nullptr,cache->surface,-patch.x,-patch.y);local.saveClip();local.clipRect(patch);paintBrushPreview(local,cv,outlinePass);local.restoreClip();
+        }
+        ui::Paint over;over.blendMode(os::BlendMode::SrcOver);over.antialias(true);
+        // Rasterize the transform before applying the repaint clip. Reusing
+        // screen pixels makes local and full repaints identical even at a
+        // fractional angle, where clipping the rotated draw changes rounding.
+        const auto total=SkMatrix::Concat(g.matrix().skMatrix(),SkMatrix::Translate(float(g.getInternalDeltaX()),float(g.getInternalDeltaY())));
+        const auto mapped=total.mapRect(SkRect::MakeXYWH(float(patch.x),float(patch.y),float(patch.w),float(patch.h)));
+        const int left=int(std::floor(mapped.left()))-2,top=int(std::floor(mapped.top()))-2;
+        const int width=int(std::ceil(mapped.right()))-left+2,height=int(std::ceil(mapped.bottom()))-top+2;
+        if(!cache->screen||cache->screen->width()<width||cache->screen->height()<height)cache->screen=os::instance()->makeRgbaSurface((width+31)/32*32,(height+31)/32*32);
+        cache->screen->clear();
+        {ui::Graphics screen(cache->screen);
+          const auto matrix=SkMatrix::Concat(SkMatrix::Translate(float(-left),float(-top)),total);
+          screen.setMatrix(gfx::Matrix(matrix));
+          screen.drawSurface(cache->surface.get(),{0,0,patch.w,patch.h},patch,os::Sampling(os::Sampling::Filter::Linear),&over);
+        }
+        g.save();g.resetMatrix();
+        g.drawSurface(cache->screen.get(),{0,0,width,height},{left-g.getInternalDeltaX(),top-g.getInternalDeltaY(),width,height},os::Sampling(),&over);
+        g.restore();return;
+      }
+    }
     if(paintClip.isEmpty())return;
     auto box=[&](int x,int y){const int l=int(std::round(cv.x+x*scale)),t=int(std::round(cv.y+y*scale));return gfx::Rect(l,t,std::max(1,int(std::round(cv.x+(x+1)*scale))-l),std::max(1,int(std::round(cv.y+(y+1)*scale))-t));};
 
@@ -1544,7 +1731,7 @@ void Editor::paintBrushPreview(ui::Graphics& g,const VirtualCanvasRect& cv,bool 
 
     }
 
-    const auto replacements=currentDocument().brushPreview(lineStart,target,currentTools().eraser?0:ink_,brush,previewImageBrush?&*previewImageBrush:nullptr,currentTools().pencilImageBrushAngle,brushLineBaseline(anchor),true,tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off,bool(anchor)&&isoLineAlignmentActive());
+    const auto replacements=currentDocument().brushPreview(lineStart,target,currentTools().eraser?0:ink_,brush,previewImageBrush?&*previewImageBrush:nullptr,currentTools().pencilImageBrushAngle,brushLineBaseline(anchor),true,tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off,bool(anchor)&&(isoLineAlignmentActive()||(getProperty("moonsprite.line-direction-constraint")&&runtimePreferences_.flag("tools.balancedShiftLineEnabled"))));
 
     if(replacements.empty()){if(configured==3&&!outlinePass)paintBrushPreview(g,cv,true);return;}
 
@@ -1602,9 +1789,9 @@ void Editor::paintBrushPreview(ui::Graphics& g,const VirtualCanvasRect& cv,bool 
 
     // Integer zoom has disjoint boxes; fractional zoom retains scalar order.
 
-    // Joining pixel boxes is exact only in an axis-aligned integer view.
-    // Rotation rasterizes shared edges differently; retain scalar box order.
-    if(brushFeedback_.brushPreviewBatch_ && !currentView().rotation.active() && !anchor && scale>=1 && scale==std::floor(scale) && std::uint64_t(region.w)*region.h<=256*256){
+    // The smooth rotated preview is first painted into an axis-aligned patch.
+    // Equal adjacent pixels can be joined there before the unchanged rotation.
+    if(brushFeedback_.brushPreviewBatch_ && (!currentView().rotation.active()||(renderingSmoothPreview&&!std::getenv("MOONSPRITE_ROTATED_BRUSH_BATCH_REFERENCE"))) && !anchor && scale>=1 && scale==std::floor(scale) && std::uint64_t(region.w)*region.h<=256*256){
 
       std::vector<std::uint8_t> occupied(std::size_t(region.w)*region.h,0);
 
@@ -1699,16 +1886,46 @@ void Editor::paintCanvas(ui::Graphics& g) {InteractionScope interactionScope(9,"
     g.fillRect(skin_["background"],viewport);
 
     if(!documentOpen_){g.restoreClip();return;}
-    viewport=canvasPaintViewport(viewport);g.save();g.concat(canvasRotationMatrix());
+    auto presentation=std::dynamic_pointer_cast<RotationPresentation>(getProperty("moonsprite.rotation-presentation"));
+    if(!presentation){presentation=std::make_shared<RotationPresentation>();setProperty(presentation);}
+    const auto rotationMatrix=canvasRotationMatrix();
+    const bool stable=presentation->matches(currentDocument(),currentView().canvas,canvasViewport(),rotationMatrix.skMatrix());
+    const bool resizingColumns=bool(documentPaneResize_)||(panelGesture_.id>=0&&panelGesture_.edges)||sizeDrag_==SizeDrag::DockWidth||sizeDrag_==SizeDrag::Timeline;
+    const bool retain=currentView().rotation.active()&&!navigation_.pan_.active&&!navigation_.zoomDragging_&&!rotationDragging_&&(resizingColumns||currentDocument().active()||stable||presentation->requested);
+    CanvasScreenCacheScope presentationScope(retain,navigation_.pan_.active&&!std::getenv("MOONSPRITE_ROTATION_PAN_REFERENCE"));
+    presentation->ready=retain;presentation->requested=false;presentation->identity=currentDocument().identity();presentation->revision=currentDocument().revision();presentation->canvas=currentView().canvas;presentation->viewport=canvasViewport();presentation->matrix=rotationMatrix.skMatrix();
+    viewport=canvasPaintViewport(viewport);g.save();g.concat(rotationMatrix);
 
     phase.next(1);
     {
 
       // Decoration remains 2x, but its origin can move by one device pixel.
 
-      const auto frame=projectCanvasDrawingBounds(cv);UiPaintScale scale(g,frame.origin());
-
-      skin_.draw(g,"document_frame",gfx::Rect(-1,-1,frame.w/uiScale+2,frame.h/uiScale+2));
+      const auto frame=projectCanvasDrawingBounds(cv);
+      auto drawFrame=[&](ui::Graphics& target){UiPaintScale scale(target,frame.origin());skin_.draw(target,"document_frame",gfx::Rect(-1,-1,frame.w/uiScale+2,frame.h/uiScale+2));};
+      const int width=g.getInternalSurface()->width(),height=g.getInternalSurface()->height();
+      const auto material=skin_.assets.patches.find("document_frame");
+      if((CanvasScreenCacheScope::enabled()||currentDocument().active())&&currentView().rotation.active()&&std::uint64_t(width)*height<=4ull*1024*1024&&material!=skin_.assets.patches.end()){
+        // Rotated nearest-neighbor frame tiles also change coverage when their
+        // rasterization is clipped. Retain their complete screen pixels so
+        // brush damage can cross the document edge without erasing the rim.
+        struct FrameImage:ui::Property{
+          os::SurfaceRef pixels;std::shared_ptr<const SkinBitmap> material;
+          gfx::Rect frame,viewport;gfx::Point delta;SkMatrix matrix;std::array<int,4> borders{};int scale=0;
+          FrameImage():ui::Property("moonsprite.rotated-frame-image"){}
+        };
+        auto cache=std::dynamic_pointer_cast<FrameImage>(getProperty("moonsprite.rotated-frame-image"));
+        if(!cache){cache=std::make_shared<FrameImage>();setProperty(cache);}
+        const auto viewport=canvasViewport().offset(-bounds().origin());
+        const gfx::Point delta(g.getInternalDeltaX(),g.getInternalDeltaY());const auto matrix=g.matrix();
+        const auto& patch=material->second;const std::array<int,4> borders{patch.left,patch.top,patch.right,patch.bottom};
+        if(!cache->pixels||cache->pixels->width()!=width||cache->pixels->height()!=height||cache->material!=patch.bitmap||cache->frame!=frame||cache->viewport!=viewport||cache->delta!=delta||cache->matrix!=matrix.skMatrix()||cache->borders!=borders||cache->scale!=uiScale){
+          if(!cache->pixels||cache->pixels->width()!=width||cache->pixels->height()!=height)cache->pixels=os::instance()->makeRgbaSurface(width,height);
+          cache->pixels->clear();{ui::Graphics target(nullptr,cache->pixels,delta.x,delta.y);target.save();target.clipRect(viewport);target.setMatrix(matrix);drawFrame(target);target.restore();}
+          cache->material=patch.bitmap;cache->frame=frame;cache->viewport=viewport;cache->delta=delta;cache->matrix=matrix.skMatrix();cache->borders=borders;cache->scale=uiScale;
+        }
+        ui::Paint over;over.blendMode(os::BlendMode::SrcOver);g.save();g.resetMatrix();g.drawSurface(cache->pixels.get(),{0,0,width,height},{-delta.x,-delta.y,width,height},os::Sampling(),&over);g.restore();
+      }else drawFrame(g);
 
 
     }
@@ -1933,7 +2150,13 @@ void Editor::onPaint(ui::PaintEvent& ev) {
        return;
       }
     }
-    if(!homeOpen_ && !touchesModal&&documentPanes_.floating.empty()){
+    bool coveredByFloatingDocument=false;
+    if(!documentPanes_.floating.empty()){
+      const auto damage=gfx::Rect(g.getClipBounds()).offset(bounds().origin());
+      for(const auto& pane:documentPanes_.floating){const auto& r=pane.initial;if(gfx::Rect(int(r.left),int(r.top),int(r.width),int(r.height)).intersects(damage)){coveredByFloatingDocument=true;break;}}
+    }
+    if(!homeOpen_ && !touchesModal&&!coveredByFloatingDocument&&
+       (documentPanes_.floating.empty()||!std::getenv("MOONSPRITE_FLOAT_PAN_REFERENCE"))){
 
       const auto ll=columnLayout(uiLogical(clientBounds()),2);
       const auto damage=g.getClipBounds();
@@ -1949,7 +2172,13 @@ void Editor::onPaint(ui::PaintEvent& ev) {
       if(timelineDamage&&!coveredByColumn){paintTimelineCached(g,ll,timelineArea);return;}
 
       auto full=documentWorkspaceViewport();full.offset(-bounds().origin());full.enlarge(uiScale);
-      if(!coveredByColumn && full.contains(damage)) {paintCanvasBackdrop(g);paintDocumentPanes(g);paintEyedropperLens(g);return;}
+      if(!coveredByColumn && full.contains(damage)) {
+        // paintCanvas supplies the opaque viewport background itself. Avoid
+        // repainting the workspace skin underneath every captured pan frame.
+        auto canvasArea=canvasViewport();canvasArea.offset(-bounds().origin());
+        if(!canvasArea.contains(damage)||std::getenv("MOONSPRITE_PAN_BACKDROP_REFERENCE"))paintCanvasBackdrop(g);
+        paintDocumentPanes(g);paintEyedropperLens(g);return;
+      }
 
       const auto layout=workspaceLayout(uiLogical(clientBounds()));
 
@@ -1963,7 +2192,7 @@ void Editor::onPaint(ui::PaintEvent& ev) {
 
     }
 
-    if(homeOpen_)paintHome(g);else{paintChrome(g,ev.isTransparentBg());paintTimelineGrid(g);paintDocumentPanes(g);paintEyedropperLens(g);}
+    if(homeOpen_)paintHome(g);else{paintChrome(g,ev.isTransparentBg());paintTimelineGrid(g);paintDocumentPanes(g);paintEyedropperLens(g); }
 
   }
 

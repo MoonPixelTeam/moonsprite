@@ -165,7 +165,7 @@ public:
   const auto runtime=manifest.GetNamedObject(L"runtime");candidate.entry=winrt::to_string(runtime.GetNamedString(L"entry"));
   ResourceCatalog::packagePath(candidate.entry);
   auto extension=std::filesystem::path(winrt::to_hstring(candidate.entry).c_str()).extension().wstring();for(auto& c:extension)if(c>=L'A'&&c<=L'Z')c=wchar_t(c-L'A'+L'a');if(extension!=L".html"&&extension!=L".htm")throw std::invalid_argument("扩展运行时页面必须是 HTML 文件。");
-  const std::vector<std::string> known={"runtime","commands","menus","ui","windows","workspace.read","workspace.write","document.read","document.write","events","storage","resources","tools","io","clipboard","notifications","network","diagnostics"};
+  const std::vector<std::string> known={"runtime","commands","menus","ui","windows","workspace.read","workspace.write","document.read","document.write","events","storage","resources","tools","io","clipboard","notifications","network","diagnostics","credentials"};
   std::set<std::string> seen;if(runtime.HasKey(L"permissions"))for(const auto& value:runtime.GetNamedArray(L"permissions")){const auto permission=winrt::to_string(value.GetString());if(std::find(known.begin(),known.end(),permission)==known.end()||!seen.insert(permission).second)throw std::invalid_argument("扩展权限无效或重复。");candidate.permissions.push_back(permission);}if(!seen.count("runtime"))throw std::invalid_argument("Extension Runtime 必须声明 runtime 权限。");
   std::map<std::string,std::string> resources;if(runtime.HasKey(L"resources"))for(const auto& item:runtime.GetNamedObject(L"resources"))resources.emplace(winrt::to_string(item.Key()),winrt::to_string(item.Value().GetString()));candidate.resources=std::make_shared<ResourceCatalog>(root,candidate.entry,std::move(resources));
   }

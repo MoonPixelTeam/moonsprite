@@ -1,0 +1,281 @@
+<meta charset="utf-8">
+<script>
+// Native QuickJS runtime. HTML is only the extension script container; no DOM.
+const API = moonsprite;
+const WINDOW = 'moonpx-daily';
+const ENDPOINT = 'https://moonpx.art/api/community/daily-best';
+let model = null, checking = false, importing = false, generation = 0;
+let pendingView=null;
+let lastAttempt = '';
+function dates(now = Date.now()) {
+  const today = new Date(now + 8 * 3600000).toISOString().slice(0, 10);
+  const yesterday = new Date(now + 8 * 3600000 - 86400000).toISOString().slice(0, 10);
+  return {today, yesterday};
+}
+function https(value) {
+  return typeof value === 'string' && /^https:\/\/[^\s/@?#]+(?::\d+)?(?:[/?#][^\s]*)?$/.test(value);
+}
+function text(value, limit) { return typeof value === 'string' ? value.slice(0, limit) : ''; }
+function parse(bytes) {
+  if (!Array.isArray(bytes) || bytes.length > 65536) throw new Error('社区接口响应过大或格式错误');
+  return JSON.parse(decodeURIComponent(bytes.map(n => '%' + n.toString(16).padStart(2, '0')).join('')));
+}
+function validate(value, date) {
+  if(value && typeof value==='object' && ('coverUrl' in value || 'time' in value)){
+    const author=value.author&&text(value.author.nickname,100),title=text(value.title,120);
+    if(!title||!author||typeof value.time!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value.time)||
+       !https(value.coverUrl)||!https(value.url))throw new Error('社区作品封面、作者或时间信息不完整');
+    return {title,author,time:value.time,coverUrl:value.coverUrl,url:value.url};
+  }
+  if (!value || value.date !== date || !value.artwork || (value.timezone && value.timezone !== 'Asia/Shanghai')) throw new Error('社区返回的评选日期或时区无效');
+  const a = value.artwork, i = a.importImage, auth = a.authorization;
+  const author = a.author && text(a.author.nickname || a.author.name, 100);
+  const notice = auth ? text(auth.notice, 1000) : text(a.usageNotice, 1000);
+  if (!a.id || !text(a.title, 120) || !author || !https(a.url) || !i || !https(i.url) || i.mimeType !== 'image/png' ||
+      !Number.isInteger(i.width) || !Number.isInteger(i.height) || i.width < 1 || i.height < 1 || i.width > 4096 || i.height > 4096 ||
+      !Number.isInteger(i.bytes) || i.bytes < 33 || i.bytes > 2097152 ||
+      (i.sha256 !== undefined && !/^[a-f0-9]{64}$/i.test(i.sha256))) throw new Error('社区作品信息不完整或 PNG 超过导入限制');
+  return {id:String(a.id), title:text(a.title,120), description:text(a.description,1000), author, url:a.url,
+    usageNotice:notice, authorization:auth || null, attribution:(auth && text(auth.attribution,500)) || author+' · '+text(a.title,120)+' · '+a.url, animatedSource:a.animatedSource===true, image:i};
+}
+// SHA-256 (FIPS 180-4): verify the advertised download identity before display/import.
+const yieldWork = () => new Promise(resolve => setTimeout(resolve, 0));
+async function sha256(bytes) {
+  const k=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+  const h=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19],w=new Int32Array(64);
+  let sliceStarted=Date.now();
+  const length=Math.ceil((bytes.length+9)/64)*64, rotate=(n,b)=>(n>>>b)|(n<<(32-b));
+  for(let offset=0;offset<length;offset+=64){
+    if(Date.now()-sliceStarted>=2){await yieldWork();sliceStarted=Date.now();}
+    for(let j=0;j<16;j++) {let word=0;for(let n=0;n<4;n++){const i=offset+j*4+n;const value=i<bytes.length?bytes[i]:i===bytes.length?128:i>=length-4?(bytes.length*8>>>((length-1-i)*8))&255:0;word=(word<<8)|value;}w[j]=word;}
+    for(let j=16;j<64;j++){const x=w[j-15],y=w[j-2];w[j]=(w[j-16]+(rotate(x,7)^rotate(x,18)^(x>>>3))+w[j-7]+(rotate(y,17)^rotate(y,19)^(y>>>10)))|0;}
+    let [a,b,c,d,e,f,g,z]=h;
+    for(let j=0;j<64;j++){const t1=(z+(rotate(e,6)^rotate(e,11)^rotate(e,25))+((e&f)^(~e&g))+k[j]+w[j])|0,t2=((rotate(a,2)^rotate(a,13)^rotate(a,22))+((a&b)^(a&c)^(b&c)))|0;z=g;g=f;f=e;e=(d+t1)|0;d=c;c=b;b=a;a=(t1+t2)|0;}
+    [a,b,c,d,e,f,g,z].forEach((n,i)=>h[i]=(h[i]+n)|0);
+  }
+  return h.map(n=>(n>>>0).toString(16).padStart(8,'0')).join('');
+}
+async function base64(bytes) {
+  const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';const chunks=[];let out=[],sliceStarted=Date.now();
+  for(let n=0;n<bytes.length;n+=3){if(n%768===0&&Date.now()-sliceStarted>=2){await yieldWork();sliceStarted=Date.now();}const a=bytes[n],b=bytes[n+1],c=bytes[n+2];out.push(alphabet[a>>2]+alphabet[((a&3)<<4)|((b||0)>>4)]+(b===undefined?'=':alphabet[((b&15)<<2)|((c||0)>>6)])+(c===undefined?'=':alphabet[c&63]));if(out.length===4096){chunks.push(out.join(''));out=[];}}chunks.push(out.join(''));return chunks.join('');
+}
+async function coverBytes(cover) {
+  const prefix='data:image/png;base64,';
+  if(typeof cover!=='string'||!cover.startsWith(prefix))throw new Error('封面尚未加载完成');
+  const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',result=[];
+  let word=0,bits=0,started=Date.now();
+  for(let offset=prefix.length;offset<cover.length&&cover[offset]!=='=';++offset){
+    const digit=alphabet.indexOf(cover[offset]);if(digit<0)throw new Error('封面编码无效');
+    word=(word<<6)|digit;bits+=6;
+    if(bits>=8){bits-=8;result.push((word>>bits)&255);}
+    if(offset%1024===0&&Date.now()-started>=2){await yieldWork();started=Date.now();}
+  }
+  return result;
+}
+async function png(bytes, expected) {
+  const sig=[137,80,78,71,13,10,26,10];
+  if(!Array.isArray(bytes)||bytes.length!==expected.bytes||sig.some((b,i)=>bytes[i]!==b)||bytes[12]!==73||bytes[13]!==72||bytes[14]!==68||bytes[15]!==82)throw new Error('下载的图片与社区 PNG 信息不符');
+  const size=i=>bytes[i]*16777216+bytes[i+1]*65536+bytes[i+2]*256+bytes[i+3];
+  if(size(16)!==expected.width||size(20)!==expected.height)throw new Error('下载的图片尺寸与作品信息不符');
+  if(expected.sha256 && (await sha256(bytes))!==expected.sha256.toLowerCase())throw new Error('下载的图片 SHA-256 与作品信息不符');
+}
+async function push(extra={}) { if(pendingView||model) { const {bytes,...view}=pendingView||model; await API.windows.postMessage({windowId:WINDOW,message:{type:'daily-model',...view,...extra}}); } }
+async function show() {
+  await API.windows.open({windowId:WINDOW,resourceId:'daily-window',options:{presentation:'dialog',component:'form',title:'moonpx · 昨日最佳',width:180,height:70}});
+  await API.windows.postMessage({windowId:WINDOW,message:{type:'daily-ping'}});
+}
+async function check(manual=false) {
+  if(importing)return;if(checking){if(manual)await show();return;}checking=true;
+  try {
+    const date=dates();
+    if(manual&&model&&model.date===date.yesterday){pendingView=null;model.status='';await show();return;}
+    if(!manual && (lastAttempt===date.today || await API.storage.get({key:'shown-day'})===date.today))return;
+    lastAttempt=date.today;
+    const token=++generation;
+    if(manual){pendingView={token,date:date.yesterday,loading:true,status:'加载中…'};await show();}
+    const response=await API.network.fetch({url:ENDPOINT+'?date='+date.yesterday});
+    if(response.status===204){if(manual){pendingView={token,date:date.yesterday,loading:false,status:'社区暂未发布 '+date.yesterday+' 的昨日最佳作品。'};await push();}return;}
+    if(!response.ok)throw new Error('社区接口请求失败（HTTP '+response.status+'）');
+    const artwork=validate(parse(response.bytes),date.yesterday);
+    const image=await API.network.fetch({url:artwork.coverUrl||artwork.image.url});
+    if(!image.ok)throw new Error('社区图片下载失败（HTTP '+image.status+'）');
+    if(artwork.image)await png(image.bytes,artwork.image);
+    const encoded=await base64(image.bytes);
+    const pngCover=artwork.coverUrl&&[137,80,78,71,13,10,26,10].every((byte,i)=>image.bytes[i]===byte);
+    if(token!==generation)return;
+    model={token,day:date.today,date:date.yesterday,artwork,status:'',
+      ...(artwork.image?{src:'data:image/png;base64,'+encoded,bytes:image.bytes}:pngCover?{src:'data:image/png;base64,'+encoded}:{coverData:encoded})};
+    pendingView=null;if(manual)await push();else await show();
+  } catch(error) { const status='moonpx：'+String(error.message||error);if(manual){pendingView={loading:false,status};await push();}else await API.ui.notify({message:status}); }
+  finally{checking=false;}
+}
+API.on('activate',()=>check());
+API.on('command',event=>{if(event.event==='daily-best')return check(true);});
+API.on('window-message',async event=>{
+  if(event.windowId!==WINDOW)return;
+  const message=event.message;
+  if(!message)return;
+  if(message.type==='daily-ready'){await push();return;}
+  if(!model||message.token!==model.token)return;
+  if(message.type==='daily-cover-ready'&&typeof message.cover==='string'&&message.cover.startsWith('data:image/png;base64,')&&message.cover.length<1024*1024){model.cover=message.cover;delete model.coverData;return;}
+  if(message.type==='daily-preview-error'){await API.ui.notify({message:'moonpx：图片解码失败，请手动重试。'});return;}
+  if(message.type==='daily-visible'){await API.storage.set({key:'shown-day',value:model.day});return;}
+  if(message.type!=='daily-import'||importing)return;
+  importing=true;
+  try{
+    await API.workspace.openImage({bytes:model.bytes||await coverBytes(model.cover),name:model.artwork.title});
+    await API.windows.close({windowId:WINDOW});
+  }catch(error){model.status='打开失败：'+String(error.message||error);await push({requestId:message.requestId});}
+  finally{importing=false;}
+});
+// One attempt per calendar day while running; failures can be retried manually or next launch.
+setInterval(()=>{if(lastAttempt!==dates().today)check();},60000);
+</script>
+<script>
+// OAuth and publishing are intentionally isolated to the documented staging site.
+const COMMUNITY='https://staging.moonpx.art', ACCOUNT='moonpx-account';
+let accountView={page:'account',status:'',user:null},access=null,refreshTask=null,authGeneration=0;
+let publishSnapshot=null,publishDraft=null,publishJob=null,publishing=false;
+const waitAuth=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function communityRequest(path,{body,token,headers={},file}={}){
+  const response=await API.network.fetch({url:COMMUNITY+path,method:body!==undefined||file?'POST':'GET',...(body!==undefined?{body:JSON.stringify(body)}:{}),headers:{...(body!==undefined?{'Content-Type':'application/json'}:{}),...(token?{Authorization:'Bearer '+token}:{}),...headers},...(file?{file}: {})});
+  let data={};if(response.bytes?.length)data=parse(response.bytes);
+  return {response,data};
+}
+async function saveTokens(data){
+ if(typeof data.access_token!=='string'||typeof data.refresh_token!=='string'||data.token_type!=='Bearer'||!Number.isFinite(data.expires_in))throw Error('授权响应无效');
+ await API.credentials.set({key:'moonpx-staging-refresh',value:data.refresh_token});
+ access={token:data.access_token,expires:Date.now()+data.expires_in*1000-30000};
+}
+async function refreshAccess(){
+ if(access&&access.expires>Date.now())return access.token;
+ if(refreshTask)return refreshTask;
+ refreshTask=(async()=>{const refresh=await API.credentials.get({key:'moonpx-staging-refresh'});if(!refresh)throw Error('请先登录社区账号');
+  // Refresh response loss must not replay the old rotating credential.
+  await API.credentials.remove({key:'moonpx-staging-refresh'});
+  const {response,data}=await communityRequest('/api/oauth/token',{body:{client_id:'moonsprite',grant_type:'refresh_token',refresh_token:refresh}});
+  if(!response.ok){access=null;throw Error('登录已失效，请重新授权');}await saveTokens(data);return access.token;
+ })();try{return await refreshTask;}finally{refreshTask=null;}
+}
+function communityError(data,status){
+ if(data.error==='validation_error'){
+  const names={title:'标题',description:'简介',tags:'标签',imageUploadIds:'上传图片',category:'分类',visibility:'可见性',commentAllowance:'评论设置',declaration:'授权声明',submitAction:'提交方式'};
+  const fields=data.fields&&typeof data.fields==='object'?Object.keys(data.fields).filter(key=>Array.isArray(data.fields[key])&&data.fields[key].length):[];
+  if(fields.some(key=>['category','visibility','commentAllowance','declaration','submitAction'].includes(key)))return '社区发布接口仍要求旧版字段，请先更新社区网站的发布接口';
+  if(fields.length)return '请检查'+fields.map(key=>names[key]||'提交内容').join('、')+'：'+fields.flatMap(key=>data.fields[key]).filter(value=>typeof value==='string').map(value=>value.slice(0,180)).join('；');
+  return '社区未通过内容校验'+(typeof data.message==='string'&&data.message!==data.error?'：'+data.message.slice(0,300):'，请核对接口版本与作品信息');
+ }
+ return data.message||data.error||'请求失败（HTTP '+status+'）';
+}
+async function authorized(path,options={}){
+ let result=await communityRequest(path,{...options,token:await refreshAccess()});
+ if(result.response.status===401){access=null;result=await communityRequest(path,{...options,token:await refreshAccess()});}
+ if(!result.response.ok){const error=Error(communityError(result.data,result.response.status));error.code=result.data.error;throw error;}
+ return result.data;
+}
+async function syncCommunityMenu(){
+ await API.menus.setItems({menuId:'moonpx',items:[{id:'daily-best',name:'昨日最佳作品',event:'daily-best',checked:false},{id:'publish',name:'发布作品至社区',event:'publish',checked:false},{id:'account-status',name:accountView.user?'退出账号登录':'登陆社区账号',event:'account',checked:false,dividerBefore:true}]});
+}
+async function resolveAccount(){
+ try{return await profile();}catch(error){accountView.user=null;await syncCommunityMenu();return null;}
+}
+API.on('activate',async()=>{await syncCommunityMenu();await resolveAccount();});
+async function accountPush(requestId){await API.windows.postMessage({windowId:ACCOUNT,message:{type:'account-model',...accountView,...(requestId?{requestId}:{})}});}
+async function accountShow(page){
+ ++authGeneration;accountView={page,status:'',user:accountView.user};
+ await API.windows.open({windowId:ACCOUNT,resourceId:'account-window',options:{presentation:'dialog',component:'form',title:page==='account'?'登录社区账号':page==='logout-confirm'?'退出账号登录':page==='login-required'?'提示':'发布作品至社区',width:316,height:240}});
+ await API.windows.postMessage({windowId:ACCOUNT,message:{type:'account-ping'}});
+}
+async function profile(){const user=await authorized('/api/community/me');if(!user.id||typeof user.nickname!=='string')throw Error('账号信息无效，请重新登录');accountView.user={id:String(user.id),nickname:text(user.nickname,100)};await syncCommunityMenu();return accountView.user;}
+async function login(requestId){
+ const generation=++authGeneration;accountView.status='正在创建授权请求…';await accountPush(requestId);
+ const {response,data}=await communityRequest('/api/oauth/device/code',{body:{client_id:'moonsprite',scope:'profile:read artworks:upload artworks:create'}});
+ if(generation!==authGeneration)return;
+ if(!response.ok)throw Error(data.message||data.error||'无法发起授权');
+ if(typeof data.device_code!=='string'||!data.verification_uri_complete?.startsWith(COMMUNITY+'/oauth/device?')||!Number.isFinite(data.expires_in))throw Error('授权地址无效');
+ let interval=Math.max(5,Number(data.interval)||5)*1000;const expiry=Date.now()+Math.min(600,data.expires_in)*1000;
+ accountView.login={url:data.verification_uri_complete,code:text(data.user_code,40)};accountView.status='请在浏览器核对账号和授权码，确认授权';await accountPush();
+ while(generation===authGeneration&&Date.now()<expiry){
+  await waitAuth(interval);if(generation!==authGeneration)return;if(Date.now()>=expiry)break;
+  let result;try{result=await communityRequest('/api/oauth/token',{body:{client_id:'moonsprite',grant_type:'urn:ietf:params:oauth:grant-type:device_code',device_code:data.device_code}});}catch(error){interval=Math.min(30000,interval*2);continue;}
+  if(generation!==authGeneration)return;
+  if(result.response.ok){await saveTokens(result.data);delete accountView.login;await profile();accountView.status='登录成功';await accountPush();return;}
+  if(result.data.error==='authorization_pending')continue;
+  if(result.data.error==='slow_down'){interval+=5000;continue;}
+  if(result.response.status===429){interval=Math.max(interval,Number(result.response.headers?.['retry-after']||10)*1000);continue;}
+  throw Error(result.data.error==='access_denied'?'你已拒绝授权，请重新登录':result.data.error==='expired_token'?'授权已过期，请重新登录':result.data.message||result.data.error||'授权失败');
+ }
+ if(generation===authGeneration)throw Error('授权已过期，请重新登录');
+}
+async function logout(){++authGeneration;const refresh=await API.credentials.get({key:'moonpx-staging-refresh'});if(refresh){const result=await communityRequest('/api/oauth/revoke',{body:{client_id:'moonsprite',token:refresh}});if(!result.response.ok)throw Error('撤销授权失败，请重试');}
+ await API.credentials.remove({key:'moonpx-staging-refresh'});access=null;accountView.user=null;delete accountView.login;accountView.status='';await syncCommunityMenu();
+}
+async function preparePublish(requestId){
+ accountView.status='正在准备作品…';await accountPush(requestId);
+ if(!await API.document.getSummary())throw Error('请先打开工程。');
+ await profile();const {response,data:rules}=await communityRequest('/api/community/artworks/rules');if(!response.ok)throw Error('无法读取发布规则');
+ const snapshot=await API.document.exportImage();
+ if(!snapshot.src?.startsWith('data:image/png;base64,'))throw Error('无法生成PNG预览');
+ const bytes=Math.floor((snapshot.src.length-22)*3/4)-(snapshot.src.endsWith('==')?2:snapshot.src.endsWith('=')?1:0);
+ if(bytes>rules.image.maxBytes||snapshot.project.width>rules.image.maxWidth||snapshot.project.height>rules.image.maxHeight)throw Error('当前作品超过网站图片限制');
+ publishSnapshot=snapshot;publishDraft=null;publishJob=null;
+ accountView={...accountView,page:'publish',rules,snapshot:{src:snapshot.thumbnail||snapshot.src,project:{...snapshot.project,name:String(snapshot.project.name).replace(/\.moonsprite$/i,'')}},status:''};
+ await accountPush();
+}
+function valuesToDraft(values){
+ const rules=accountView.rules,title=String(values.title||'').trim(),description=String(values.description||'');
+ const tags=[...new Set(String(values.tags||'').split(/[,，、]/).map(s=>s.trim()).filter(Boolean))];
+ if(!title||[...title].length>rules.title.maxCharacters)throw Error('请填写符合长度要求的标题');
+ if([...description].length>rules.description.maxVisibleCharacters)throw Error('简介过长');
+ if(tags.length>rules.tags.maxCount||tags.some(t=>t.length>rules.tags.maxCharacters))throw Error('标签过多或过长');
+ return {title,description,tags};
+}
+function operationKey(){return 'ms_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2)+'_'+Math.random().toString(36).slice(2);}
+async function publishNow(requestId){
+ if(publishing||!publishDraft||!publishSnapshot)return;publishing=true;
+ try{
+  accountView.busy=true;accountView.status='正在发布…';await accountPush(requestId);
+  await profile();
+  const latest=await communityRequest('/api/community/artworks/rules');if(!latest.response.ok)throw Error('无法检查发布接口，请稍后重试');
+  if(latest.data.explicitDeclarationRequired===true)throw Error('社区发布接口尚未更新，请先部署支持标题、简介、标签的新接口');
+  accountView.rules=latest.data;
+  const identity=accountView.user.id+'|simple-v1|'+JSON.stringify(publishDraft)+'|'+publishSnapshot.sha256;
+  const saved=await API.storage.get({key:'publish-operation'});
+  if(!publishJob||publishJob.identity!==identity)publishJob=saved&&saved.identity===identity?saved:{identity,uploadKey:operationKey(),publishKey:operationKey(),uploadId:null};
+  await API.storage.set({key:'publish-operation',value:publishJob});
+  if(!publishJob.uploadId){const upload=await authorized('/api/community/artworks/uploads',{file:{base64:publishSnapshot.src.slice(22),mimeType:'image/png'},headers:{'Idempotency-Key':publishJob.uploadKey}});if(typeof upload.uploadId!=='string'||!upload.uploadId)throw Error('上传响应无效，请重试');publishJob.uploadId=upload.uploadId;await API.storage.set({key:'publish-operation',value:publishJob});}
+  const payload={title:publishDraft.title,description:publishDraft.description,tags:publishDraft.tags,imageUploadIds:[publishJob.uploadId]};
+  const result=await authorized('/api/community/artworks',{body:payload,headers:{'Idempotency-Key':publishJob.publishKey}});
+  accountView.page='success';accountView.result=result;accountView.status=result.status==='pending'?'已提交，等待审核':result.status==='published'?'发布成功':'作品状态：'+result.status;await accountPush();
+ }catch(error){accountView.status='发布失败：'+String(error.message||error);await accountPush();}finally{publishing=false;accountView.busy=false;await accountPush();}
+}
+API.on('command',async event=>{
+ if(event.event!=='account'&&event.event!=='publish')return;
+ try{
+  const user=await resolveAccount();
+  if(event.event==='publish'){
+   if(!user){await accountShow('login-required');return;}
+   await accountShow('publish-loading');await preparePublish();
+  }else if(user)await accountShow('logout-confirm');
+  else{await accountShow('account');await login();}
+ }catch(error){if(accountView.page==='publish-loading')accountView.page='error';accountView.status=String(error.message||error);await accountPush();}
+});
+API.on('window-message',async event=>{
+ if(event.windowId!==ACCOUNT)return;const message=event.message;if(!message)return;
+ try{
+  if(message.type==='account-ready'){await accountPush();return;}
+  if(message.type==='open-login'){await accountShow('account');return await login();}
+  if(message.type==='login')return await login(message.requestId);
+  if(message.type==='logout'){await logout();await API.windows.close({windowId:ACCOUNT});return;}
+  if(message.type==='cancel-login'){++authGeneration;delete accountView.login;accountView.status='已取消授权等待';await accountPush(message.requestId);return;}
+  if(message.type==='prepare-publish'){await preparePublish(message.requestId);return;}
+  if(message.type==='submit-publish'){if(publishing)return;publishDraft=valuesToDraft(message.values||{});return await publishNow(message.requestId);}
+  if(message.type==='account-close'){++authGeneration;await API.windows.close({windowId:ACCOUNT});}
+ }catch(error){if(accountView.page==='publish-loading')accountView.page='error';if(message.type==='login')delete accountView.login;accountView.status=String(error.message||error);await accountPush(message.requestId);}
+});
+</script>
+
+
+<script>
+API.on('window-closed',event=>{if(event.windowId===ACCOUNT){++authGeneration;delete accountView.login;}});
+</script>

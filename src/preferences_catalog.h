@@ -11,6 +11,7 @@ struct Item {const char* id;int section;const char32_t* group;const char32_t* la
 inline const std::vector<Item>& catalog(){static const std::vector<Item> items{
   {"general.language.Select",0,U"界面",U"语言",Kind::Select,{U"简体中文",U"English",U"日本語",U"한국어",U"Français",U"Deutsch",U"Español",U"Português",U"Русский"},"简体中文",-1,0},
   {"general.uiScale.Select",0,U"界面",U"界面缩放",Kind::Select,{U"75%",U"100%",U"125%",U"150%",U"200%"},"2",-1,4},
+  {"general.interfaceFont.Select",0,U"界面",U"界面字体",Kind::Select,{U"像素字体",U"系统字体"},"0",-1,0},
   {"general.toolIconScale.Select",0,U"界面",U"工具栏图标尺寸",Kind::Select,{U"正常",U"大号"},"1",-1,0},
   {"general.tooltipsEnabled",0,U"交互提示",U"悬浮描述",Kind::Toggle,{},"true",-1,0},
   {"general.keyDisplayEnabled",0,U"交互提示",U"按键显示",Kind::Toggle,{},"false",-1,0},

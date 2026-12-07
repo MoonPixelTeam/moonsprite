@@ -1,3 +1,4 @@
+#include "timeline_gif_placement.h"
 #include "attached_mask_lookup.h"
 #include "native_selection_interaction.h"
 #include "timeline_emphasis.h"
@@ -40,6 +41,24 @@
 
 namespace moon::editor {
 namespace {
+void paintFrameInsertion(ui::Widget& owner,const Skin& skin,ui::Graphics& g,int px,int top,int bottom){
+ struct FrameInsertMaterial final:ui::Property{os::SurfaceRef down,up;FrameInsertMaterial():ui::Property("moonsprite.frame-insert-material"){} };
+        auto material=std::dynamic_pointer_cast<FrameInsertMaterial>(owner.getProperty("moonsprite.frame-insert-material"));if(!material){material=std::make_shared<FrameInsertMaterial>();const auto& source=skin.assets.patches.at("timeline.insert-left").bitmap;material->down=os::instance()->makeRgbaSurface(7,5);material->up=os::instance()->makeRgbaSurface(7,5);{os::SurfaceLock a(material->down.get()),b(material->up.get());for(int y=0;y<7;++y)for(int x=0;x<5;++x){const auto c=source->pixels[y*5+x];const auto color=gfx::rgba(c&255,(c>>8)&255,(c>>16)&255,c>>24);material->down->putPixel(color,6-y,x);material->up->putPixel(color,y,4-x);}}owner.setProperty(material);}
+        ui::Paint paint;paint.blendMode(os::BlendMode::SrcOver);g.drawSurface(material->down.get(),{0,0,7,5},{px-6,top-8,14,10},os::Sampling(),&paint);g.drawSurface(material->up.get(),{0,0,7,5},{px-6,bottom,14,10},os::Sampling(),&paint);
+}
+void paintLayerInsertion(ui::Widget& owner,const Skin& skin,ui::Graphics& g,int left,int right,int y){
+        // User correction: insertion cue moved up one physical pixel.
+        // User-requested fixed2x nearest scaling of the supplied5x7 markers.
+        // End markers only: no horizontal connector.
+        struct InsertionMaterial final:ui::Property {std::map<std::string,std::pair<std::shared_ptr<const SkinBitmap>,os::SurfaceRef>> images;InsertionMaterial():ui::Property("moonsprite.layer-insertion-material"){} };
+        auto cache=std::dynamic_pointer_cast<InsertionMaterial>(owner.getProperty("moonsprite.layer-insertion-material"));if(!cache){cache=std::make_shared<InsertionMaterial>();owner.setProperty(cache);}
+        for(const auto& item:std::array<std::pair<const char*,int>,2>{{{"timeline.insert-left",left-8},{"timeline.insert-right",right}}}){
+          const auto source=skin.assets.patches.find(item.first);if(source==skin.assets.patches.end())continue;
+          auto& image=cache->images[item.first];if(image.first!=source->second.bitmap){image.first=source->second.bitmap;image.second=os::instance()->makeRgbaSurface(5,7);os::SurfaceLock lock(image.second.get());for(int yy=0;yy<7;++yy)for(int xx=0;xx<5;++xx){const auto c=image.first->pixels[yy*5+xx];image.second->putPixel(gfx::rgba(c&255,(c>>8)&255,(c>>16)&255,c>>24),xx,yy);}}
+          ui::Paint paint;paint.blendMode(os::BlendMode::SrcOver);
+          g.drawSurface(image.second.get(),{0,0,5,7},{item.second,y-6,10,14},os::Sampling(),&paint);
+        }
+}
 // The visual slots include translated drag destinations and selected empty cells.
 class MaskVisualSelection {
 public:
@@ -207,7 +226,7 @@ bool Editor::processTimelineSelectionKeyboard(ui::Message* msg){
 
     if(key->scancode()==ui::kKeySpace){if(msg->type()==ui::kKeyDownMessage){if(!key->repeat()){timelineSpaceFocus_=focus;timelineSpaceIdentity_=currentDocument().identity();}}else{activate=timelineSpaceFocus_==focus && timelineSpaceIdentity_==currentDocument().identity();timelineSpaceFocus_=nullptr;}}
 
-    if(activate){const int mode=key->shiftPressed()?2:key->ctrlPressed()?1:0;const auto& state=currentDocument().timeline().state();if(header>=0){currentDocument().selectFrameHeader(state.frames.at(currentView().frames+header).id,mode,currentPlayback().playing);markFrameSelection();}else{const int cols=timelineColumns(columnLayout(uiLogical(clientBounds()),2));selectTimelineSlot(currentView().layers+slot/cols,currentView().frames+slot%cols,mode);currentView().frameSelection=false;timelineSelectionIdentity_=currentDocument().identity();currentView().guides=true;currentPlayback().playing=false;currentPlayback().loop={};}refresh();focus->requestFocus();}return true;
+    if(activate){const int mode=key->shiftPressed()?2:key->ctrlPressed()?1:0;const auto& state=currentDocument().timeline().state();if(header>=0){currentDocument().selectFrameHeader(state.frames.at(currentView().frames+header).id,mode,currentPlayback().playing);markFrameSelection();}else{const int cols=timelineColumns(columnLayout(uiLogical(clientBounds()),2));selectTimelineSlot(currentView().layers+slot/cols,currentView().frames+slot%cols,mode);currentView().frameSelection=false;timelineSelectionIdentity_=currentDocument().identity();currentView().guides=true;currentPlayback().playing=false;currentPlayback().loop={};}refresh(std::getenv("MOONSPRITE_TIMELINE_REFRESH_REFERENCE")?RefreshScope::All:static_cast<RefreshScope>(unsigned(RefreshScope::Canvas)|unsigned(RefreshScope::Timeline)|unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));focus->requestFocus();}return true;
 
   }
 
@@ -633,6 +652,41 @@ void Editor::playbackTick(){
   }while(now>=playback.due&&Clock::now()<budget);
  }
  playback.observedFrame=document.frame().id;
+ if(playback.playing&&!std::getenv("MOONSPRITE_PLAYBACK_REFRESH_REFERENCE")){
+  // Aseprite Editor::setFrame notifies frame-dependent views and invalidates
+  // the canvas; it does not rebuild the workspace. Keep the complete timeline
+  // painter here, and update mounted cells only when their geometry is stable.
+  const auto& state=document.timeline().state();
+  const auto layout=columnLayout(uiLogical(clientBounds()),2);
+  const int columns=timelineColumns(layout),active=int(document.activeFrameIndex());
+  const bool ordinaryFrame=!timelineHidden_&&state.masks.empty()&&document.layer().kind.empty()&&
+    !document.hasSelectedGroups()&&!currentView().frameSelection&&!integratedFreeTileInstances()&&
+    !timelineGesture_.kind&&!loopTrackDrag_&&!layerLabelWidth_.dragging;
+  const auto metrics=timelineScrollMetrics(layout);
+  const int frameLeft=(active-currentView().frames)*timelineFrameWidth()*uiScale-currentView().frameRemainder;
+  const bool stable=ordinaryFrame&&frameLeft>0&&frameLeft+timelineFrameWidth()*uiScale<=metrics.width;
+  if(stable){
+   const TimelineRows rows(document.timeline(),document.collapsedGroupIds(),true);
+   for(std::size_t i=0;i<frameHeaders_.size();++i)if(frameHeaders_[i]->timelineVisible)
+    frameHeaders_[i]->active=currentView().frames+int(i)==active;
+   for(std::size_t i=0;i<frameCells_.size();++i)if(frameCells_[i]->timelineVisible){
+    const auto* row=rows.at(currentView().layers+int(i)/columns);
+    frameCells_[i]->active=(row&&row->id==document.layer().id)||currentView().frames+int(i)%columns==active;
+   }
+   timelineLastActiveFrame_=document.frame().id;
+  }else layoutLayers();
+  // Cel opacity and frame-dependent command availability remain synchronous.
+  // History, references, resources and durable workspace state do not change.
+  // Ordinary raster playback changes neither brush configuration nor command
+  // enablement. Their own editing handlers still refresh them immediately.
+  if(!ordinaryFrame){syncLayerPropertiesSelection();layoutToolOptions();updateCommandStates();syncQuickCommands();}
+  invalidateRect(canvasViewport());invalidateRect(statusBounds());invalidateTimelineGrid();
+  if(previewPanel_&&previewPanel_->isVisible())previewPanel_->invalidate();
+  return;
+ }
+ // Frame changes project cel geometry, opacity, thumbnails and action state.
+ // Reconcile the full timeline before repainting; a cached playhead strip
+ // cannot stand in for those state transitions.
  refresh(static_cast<RefreshScope>(unsigned(RefreshScope::Canvas)|unsigned(RefreshScope::Timeline)|unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));
 }
 
@@ -1018,9 +1072,9 @@ void Editor::markFrameSelection() {
 
   }
 
-void Editor::selectTimelineLayer(std::size_t index){if(selectMaskPanelRow(int(index)))return;currentView().maskSlots.clear();currentDocument().exitAttachedMask();TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);if(const auto* n=rows.at(int(index)))currentDocument().selectTimelineRow(*n);currentView().virtualSlots.clear();currentView().virtualAnchor.reset();currentView().frameSelection=false;timelineSelectionIdentity_=currentDocument().identity();currentView().guides=true;paletteFocused_=false;refresh();}
+void Editor::selectTimelineLayer(std::size_t index){if(selectMaskPanelRow(int(index)))return;currentView().maskSlots.clear();currentDocument().exitAttachedMask();TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);if(const auto* n=rows.at(int(index)))currentDocument().selectTimelineRow(*n);currentView().virtualSlots.clear();currentView().virtualAnchor.reset();currentView().frameSelection=false;timelineSelectionIdentity_=currentDocument().identity();currentView().guides=true;paletteFocused_=false;refresh(std::getenv("MOONSPRITE_TIMELINE_REFRESH_REFERENCE")?RefreshScope::All:static_cast<RefreshScope>(unsigned(RefreshScope::Canvas)|unsigned(RefreshScope::Timeline)|unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));}
 
-void Editor::selectTimelineCel(std::size_t row,std::size_t column){if(selectMaskTimelineRow(int(row),int(column)))return;currentView().maskSlots.clear();currentDocument().exitAttachedMask();selectTimelineSlot(int(row),int(column));refresh();}
+void Editor::selectTimelineCel(std::size_t row,std::size_t column){if(selectMaskTimelineRow(int(row),int(column)))return;currentView().maskSlots.clear();currentDocument().exitAttachedMask();selectTimelineSlot(int(row),int(column));refresh(std::getenv("MOONSPRITE_TIMELINE_REFRESH_REFERENCE")?RefreshScope::All:static_cast<RefreshScope>(unsigned(RefreshScope::Canvas)|unsigned(RefreshScope::Timeline)|unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));}
 
 void Editor::hideTimelineSelectionGuides() {
 
@@ -1076,7 +1130,7 @@ int Editor::loopTrackHeight() const {
  return lanes?std::max(18,lanes*loopLaneHeight):0;
 }
 
-int Editor::timelineHeaderOffset() const {return std::max(37,loopToolbarTop+loopTrackHeight());}
+int Editor::timelineHeaderOffset() const {return std::max(33,loopToolbarTop+loopTrackHeight());}
 
 int Editor::timelineRowHeight() const {return timelineHidden_?44:std::array<int,6>{12,21,27,36,48,64}[timelineDensity_];}
 
@@ -1185,14 +1239,15 @@ Editor::TimelineScrollMetrics Editor::timelineScrollMetrics(const Layout& l,int 
       else rowCount=TimelineRows(document.timeline(),document.collapsedGroupIds(),!timelineHidden_).size();
     }
     const int rowHeight=timelineRowHeight()*uiScale;
-    const int height=std::max(uiScale,(l.bottom-l.layerTop-timelineRowsOffset()-6)*uiScale);
+    const int bottom=columnFloating(2)?ColumnChrome::workspaceBounds(columnFrame(2),true).y2():l.bottom-timelinePanelInset;
+    const int height=std::max(uiScale,(bottom-l.layerTop-timelineRowsOffset())*uiScale);
     const int contentHeight=rowCount*rowHeight;
     TimelineScrollMetrics m;
     if(timelineHidden_){
       m.height=height;
       m.contentHeight=contentHeight+rowHeight;
       m.vertical=m.contentHeight>m.height;
-      m.viewportWidth=std::max(uiScale,(l.workW-2*timelinePanelInset-(m.vertical?6:0))*uiScale);
+      m.viewportWidth=std::max(uiScale,(l.workW-2*timelinePanelInset-(m.vertical?7:0))*uiScale);
       m.width=0;
       m.contentWidth=0;
       return m;
@@ -1200,15 +1255,15 @@ Editor::TimelineScrollMetrics Editor::timelineScrollMetrics(const Layout& l,int 
     const int width=std::max(uiScale,(l.workW-2*timelinePanelInset)*uiScale);
     const int contentWidth=int(state.frames.size())*timelineFrameWidth()*uiScale;
 
-    for(int i=0;i<3;++i){m.viewportWidth=std::max(uiScale,width-(m.vertical?6*uiScale:0));m.width=std::max(0,m.viewportWidth-timelineLabelWidth()*uiScale);m.height=std::max(uiScale,height-(m.horizontal?6*uiScale:0));m.contentWidth=contentWidth+(contentWidth>m.width?m.width/2:0)+std::max(0,timelineLabelWidth()*uiScale-m.viewportWidth);m.contentHeight=contentHeight+timelineRowHeight()*uiScale;m.horizontal=m.contentWidth>m.width;m.vertical=m.contentHeight>m.height;}
+    for(int i=0;i<3;++i){m.viewportWidth=std::max(uiScale,width-(m.vertical?7*uiScale:0));m.width=std::max(0,m.viewportWidth-timelineLabelWidth()*uiScale);m.height=std::max(uiScale,height-(m.horizontal?7*uiScale:0));m.contentWidth=contentWidth+(contentWidth>m.width?m.width/2:0)+std::max(0,timelineLabelWidth()*uiScale-m.viewportWidth);m.contentHeight=contentHeight+timelineRowHeight()*uiScale;m.horizontal=m.contentWidth>m.width;m.vertical=m.contentHeight>m.height;}
 
     return m;
 
   }
 
-int Editor::timelineColumns(const Layout& l,int rowCount) const {const auto m=timelineScrollMetrics(l,rowCount);return std::max(1,(m.width+(m.vertical?6*uiScale:0)+currentView().frameRemainder+timelineFrameWidth()*uiScale-1)/(timelineFrameWidth()*uiScale));}
+int Editor::timelineColumns(const Layout& l,int rowCount) const {const auto m=timelineScrollMetrics(l,rowCount);return std::max(1,(m.width+currentView().frameRemainder+timelineFrameWidth()*uiScale-1)/(timelineFrameWidth()*uiScale));}
 
-int Editor::timelineCapacity(const Layout& l,int rowCount) const {const auto m=timelineScrollMetrics(l,rowCount);return std::max(1,(m.height+(m.horizontal?6*uiScale:0)+currentView().layerRemainder+timelineRowHeight()*uiScale-1)/(timelineRowHeight()*uiScale));}
+int Editor::timelineCapacity(const Layout& l,int rowCount) const {const auto m=timelineScrollMetrics(l,rowCount);return std::max(1,(m.height+currentView().layerRemainder+timelineRowHeight()*uiScale-1)/(timelineRowHeight()*uiScale));}
 
 gfx::Rect Editor::timelineRowViewport(int rowCount) const {const auto l=columnLayout(uiLogical(clientBounds()),2);const auto m=timelineScrollMetrics(l,rowCount);return toDisplay(gfx::Rect(l.workX+timelinePanelInset,l.layerTop+timelineRowsOffset(),m.viewportWidth/uiScale,m.height/uiScale));}
 
@@ -1221,10 +1276,6 @@ gfx::Rect Editor::timelineMaterialViewport(gfx::Rect viewport,bool header) const
     // translucent sheet material instead of a reserved solid-color strip.
 
     const auto m=timelineScrollMetrics(columnLayout(uiLogical(clientBounds()),2));
-
-    if(m.vertical)viewport.w+=6*uiScale;
-
-    if(m.horizontal && !header)viewport.h+=6*uiScale;
 
     return viewport;
 
@@ -1242,9 +1293,9 @@ void Editor::layoutTimelineScrollBars(const Layout& l,int rowCount) {
 
     currentView().layers=vertical/(timelineRowHeight()*uiScale);currentView().layerRemainder=vertical%(timelineRowHeight()*uiScale);currentView().frames=horizontal/(timelineFrameWidth()*uiScale);currentView().frameRemainder=horizontal%(timelineFrameWidth()*uiScale);
 
-    const auto verticalBounds=PixelScrollBar::gridBounds(row,true);if(timelineVertical_->bounds()!=verticalBounds)timelineVertical_->setDockBounds(verticalBounds);timelineVertical_->configure(m.contentHeight,m.height,vertical);
+    const gfx::Rect verticalBounds(row.x2(),row.y,7*uiScale,row.h);if(timelineVertical_->bounds()!=verticalBounds)timelineVertical_->setDockBounds(verticalBounds);timelineVertical_->configure(m.contentHeight,m.height,vertical);
 
-    const auto horizontalBounds=PixelScrollBar::gridBounds(row,false);if(timelineHorizontal_->bounds()!=horizontalBounds)timelineHorizontal_->setDockBounds(horizontalBounds);timelineHorizontal_->configure(m.contentWidth+std::min(timelineLabelWidth()*uiScale,m.viewportWidth),m.viewportWidth,horizontal);
+    const gfx::Rect horizontalBounds(row.x,row.y2(),row.w,7*uiScale);if(timelineHorizontal_->bounds()!=horizontalBounds)timelineHorizontal_->setDockBounds(horizontalBounds);timelineHorizontal_->configure(m.contentWidth+std::min(timelineLabelWidth()*uiScale,m.viewportWidth),m.viewportWidth,horizontal);
 
     for(auto bar:{timelineHorizontal_,timelineVertical_}){bar->setEnabled(pending_==Pending::None);bar->wheelStep=(bar==timelineHorizontal_?timelineFrameWidth():timelineRowHeight())*uiScale;}
 
@@ -1448,7 +1499,7 @@ void Editor::layoutLayerContentIcons(){
   row->timelineCaptionRightPadding=int(icons.size())*step;
   for(int k=0;k<slots;++k){auto b=layerContentIcons_[i*slots+k];const bool shown=k<int(icons.size());b->timelineVisible=shown;b->setVisible(shown);if(!shown)continue;
    b->pointerPress=icons[k].first=="clippingMask"?std::function<void(const ui::MouseMessage&)>([](const ui::MouseMessage&){}):std::function<void(const ui::MouseMessage&)>{};
-   b->icon=icons[k].first;b->active=row->active;b->setEnabled(pending_==Pending::None);b->setTransparent(columnFloating(2)||pending_!=Pending::None);
+   b->icon=icons[k].first;b->active=row->active;b->timelineSelected=row->timelineSelected;b->setEnabled(pending_==Pending::None);b->setTransparent(columnFloating(2)||pending_!=Pending::None);
    const auto r=timelineCellMaterialBounds(*row);
    placeTimelineCell(*b,TimelineButton::trailingControl(r,int(icons.size())-1-k,uiScale),panel);
    if(layerTooltips_&&layerTooltips_->getTooltipFor(b)!=icons[k].second){layerTooltips_->removeTooltipFor(b);layerTooltips_->addTooltipFor(b,icons[k].second);}
@@ -1461,6 +1512,23 @@ void Editor::smokeLayerContentIcons(){
  smoke_=true;documentOpen_=true;homeOpen_=false;pending_=Pending::None;currentPlayback().playing=false;
  setBounds({0,0,1280,960});replaceDocumentForSmoke(Document(16,16));currentView().layers=0;refresh();
  stage("initialized");
+ if(std::getenv("MOONSPRITE_LAYER_ICON_COLOR_ONLY")){
+  layersPanelOpen_=true;dockColumn(2,panels::Dock::Bottom);
+  currentDocument().setLayerBackground(currentDocument().layer().id,true);
+  currentDocument().createGradientMapLayer();currentDocument().createTilemapLayer(2,2,U"颜色验证");refresh();
+  auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();
+  {ui::Graphics g(image);ui::PaintEvent event(this,&g);onPaint(event);}
+  int verified=0;os::SurfaceLock lock(image.get());
+  for(auto button:layerContentIcons_)if(button->timelineVisible){
+   const auto expected=timelineEmphasisInk(skin_,button->active||button->timelineSelected);int matches=0;
+   for(int y=button->bounds().y+uiScale;y<button->bounds().y2()-uiScale;++y)for(int x=button->bounds().x+uiScale;x<button->bounds().x2()-uiScale;++x)
+    matches+=image->getPixel(x-bounds().x,y-bounds().y)==expected;
+   if(!matches)throw std::runtime_error("Layer type icon differs from adjacent row text ink: "+button->icon);
+   ++verified;
+  }
+  if(verified<3)throw std::runtime_error("Missing background/adjustment/tilemap color fixtures");
+  writeSmokeFrame(image.get(),assets_.parent_path()/"layer-content-icon-colors.bmp");stage("type icon row colors passed");return;
+ }
  replaceDocumentForSmoke(Document(16,16));currentDocument().addLayer();currentDocument().fillSelectionOrCanvas(0xffffffff);
  const auto owner=currentDocument().layer().id,frame=currentDocument().frame().id;currentDocument().createAttachedMask(owner,frame);currentDocument().exitAttachedMask();
  timeline::ColorOverlayStyle style;style.stroke.enabled=true;currentDocument().beginLayerStyle();currentDocument().commitLayerStyle(style);currentDocument().toggleClippingMask();refresh();
@@ -1612,6 +1680,17 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
       row->active=group?currentDocument().selectedGroupId()==node->id:!currentDocument().hasSelectedGroups()&&node->id==currentDocument().layer().id;row->timelineSelected=currentView().guides&&currentDocument().selectedFrames().empty()&&formal.cels.empty()&&currentView().virtualSlots.empty()&&(group?std::find(currentDocument().selectedGroupIds().begin(),currentDocument().selectedGroupIds().end(),node->id)!=currentDocument().selectedGroupIds().end():selectedLayers.count(node->id)!=0);
       if(!visual.mask(int(i)+currentView().layers)&&(!currentView().maskSlots.empty()||!formal.maskRows.empty()||!currentDocument().activeMaskId().empty()))row->active=false;
       if(visual.mask(int(i)+currentView().layers)){const auto* mask=maskLookup.resolve(visual.owner(int(i)+currentView().layers),currentDocument().frame().id);row->active=(mask&&currentDocument().activeMaskId()==mask->id)||(currentView().maskAnchor&&currentView().maskAnchor->first==visual.owner(int(i)+currentView().layers)&&!currentView().maskSlots.empty())||(!formal.maskRows.empty()&&formal.maskRows.back()==visual.owner(int(i)+currentView().layers));row->timelineSelected=currentView().guides&&std::find(formal.maskRows.begin(),formal.maskRows.end(),visual.owner(int(i)+currentView().layers))!=formal.maskRows.end();}
+      // Legacy LayerTreeRow keeps the own eye state, but dims inherited hiding.
+      bool inheritedHidden=false,inheritedLocked=false;auto parentId=layer?layer->groupId:group?group->parentGroupId:std::optional<std::string>{};
+      std::unordered_set<std::string> ancestors;
+      while(parentId&&ancestors.insert(*parentId).second){const auto* parent=currentDocument().findGroup(*parentId);if(!parent)break;inheritedHidden=inheritedHidden||!parent->visible;inheritedLocked=inheritedLocked||parent->locked;parentId=parent->parentGroupId;}
+      if(visual.mask(int(i)+currentView().layers))inheritedHidden=inheritedHidden||(layer?!layer->visible:group&&!group->visible);
+      static const auto inheritedEye=std::make_shared<ui::Property>("moonsprite.inherited-hidden-eye");
+      if(inheritedHidden){if(!layerEyes_[i]->hasProperty("moonsprite.inherited-hidden-eye"))layerEyes_[i]->setProperty(inheritedEye);}
+      else layerEyes_[i]->removeProperty("moonsprite.inherited-hidden-eye");
+      static const auto inheritedLock=std::make_shared<ui::Property>("moonsprite.inherited-locked-control");
+      if(inheritedLocked){if(!layerLocks_[i]->hasProperty("moonsprite.inherited-locked-control"))layerLocks_[i]->setProperty(inheritedLock);}
+      else layerLocks_[i]->removeProperty("moonsprite.inherited-locked-control");
       for(auto button:{layerEyes_[i],layerLocks_[i],layerAutoLinks_[i]})button->active=row->active;
       layerAutoLinks_[i]->icon=layer?(layer->autoLinkAnimationCels?"animation-auto-link-on":"animation-auto-link-off"):(std::find(currentDocument().collapsedGroupIds().begin(),currentDocument().collapsedGroupIds().end(),node->id)==currentDocument().collapsedGroupIds().end()?"folderOpen":"folder");if(visual.mask(int(i)+currentView().layers)){const auto* m=maskLookup.resolve(visual.owner(int(i)+currentView().layers),currentDocument().frame().id);layerAutoLinks_[i]->icon=m&&m->autoLinkAnimationCels?"animation-auto-link-on":"animation-auto-link-off";}layerAutoLinks_[i]->setEnabled(pending_==Pending::None);placeCell(layerAutoLinks_[i],toDisplay(gfx::Rect(x+24,rowY,12,timelineRowHeight())).offset(0,-currentView().layerRemainder));
       if(visual.mask(int(i)+currentView().layers)){const auto owner=visual.owner(int(i)+currentView().layers);const auto* m=maskLookup.resolve(owner,currentDocument().frame().id);const bool exists=pending_==Pending::None&&m;layerEyes_[i]->setEnabled(exists);layerLocks_[i]->setEnabled(exists&&maskLayerControlsAvailable(owner,currentDocument().frame().id));layerAutoLinks_[i]->setEnabled(exists&&maskLayerControlsAvailable(owner,currentDocument().frame().id));}
@@ -1619,9 +1698,18 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
 
     }
 
-    const auto& frames=currentDocument().timeline().state().frames;const int columns=timelineColumns(l,visual.size());const int active=int(currentDocument().activeFrameIndex());if(!timelineGesture_.kind && !loopTrackDrag_ && !layerLabelWidth_.dragging && timelineLastActiveFrame_!=currentDocument().frame().id){if(active<currentView().frames){currentView().frames=active;currentView().frameRemainder=0;}else if(active>=currentView().frames+columns){currentView().frames=active-columns+1;currentView().frameRemainder=0;}}timelineLastActiveFrame_=currentDocument().frame().id;layoutTimelineScrollBars(l,visual.size());
+    const auto& frames=currentDocument().timeline().state().frames;int columns=timelineColumns(l,visual.size());const int active=int(currentDocument().activeFrameIndex());if(!timelineGesture_.kind && !loopTrackDrag_ && !layerLabelWidth_.dragging && timelineLastActiveFrame_!=currentDocument().frame().id){if(currentPlayback().playing){
+      // Aseprite showCel semantics: once a playing cel reaches an edge,
+      // move it to the middle, leaving room for the following half-page.
+      const auto metrics=timelineScrollMetrics(l,visual.size());const int width=timelineFrameWidth()*uiScale;
+      const int left=(active-currentView().frames)*width-currentView().frameRemainder;
+      if(left<=0||left+width>metrics.width){const int scroll=std::max(0,active*width-std::max(0,(metrics.width-width)/2));currentView().frames=scroll/width;currentView().frameRemainder=scroll%width;}
+    }else if(active<currentView().frames){currentView().frames=active;currentView().frameRemainder=0;}else if(active>=currentView().frames+columns){currentView().frames=active-columns+1;currentView().frameRemainder=0;}}timelineLastActiveFrame_=currentDocument().frame().id;layoutTimelineScrollBars(l,visual.size());
+    // Paging can introduce a partially visible edge column. Mount and later
+    // index cells with the post-scroll stride, never the previous page width.
+    columns=timelineColumns(l,visual.size());
 
-    while(frameHeaders_.size()<std::size_t(columns)){const auto col=frameHeaders_.size();auto b=timelineButton(U"",[this,col]{currentDocument().selectFrameHeader(currentDocument().timeline().state().frames.at(currentView().frames+col).id,0,currentPlayback().playing);markFrameSelection();refresh();});b->skinStyle="timeline-row";
+    while(frameHeaders_.size()<std::size_t(columns)){const auto col=frameHeaders_.size();auto b=timelineButton(U"",[this,col]{currentDocument().selectFrameHeader(currentDocument().timeline().state().frames.at(currentView().frames+col).id,0,currentPlayback().playing);markFrameSelection();refresh(std::getenv("MOONSPRITE_TIMELINE_REFRESH_REFERENCE")?RefreshScope::All:static_cast<RefreshScope>(unsigned(RefreshScope::Canvas)|unsigned(RefreshScope::Timeline)|unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));});b->skinStyle="timeline-row";
 
       b->pointerPress=[this,col](const ui::MouseMessage& mouse){beginTimelineGesture(2,-1,currentView().frames+int(col),mouse);};
 
@@ -1708,10 +1796,10 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
 
     thumbnailCache_.prune();
 
-    const int toolbarY=y+19;
+    const int toolbarY=y+timelineHeaderOffset()-UiSpacing::iconSize-UiSpacing::related;
     const auto propertiesBounds=toDisplay(gfx::Rect(rc.x+l.workX+l.workW-20,toolbarY,15,15));if(layerProperties_->bounds()!=propertiesBounds)layerProperties_->setBounds(propertiesBounds);
 
-    layerLabelSeparator_->setBounds(layerLabelSeparatorBounds());layerLabelSeparator_->setVisible(columnShown(2)&&!timelineHidden_);layerLabelSeparator_->setEnabled(pending_==Pending::None);
+    place(layerLabelSeparator_,layerLabelSeparatorBounds());layerLabelSeparator_->setVisible(columnShown(2)&&!timelineHidden_);layerLabelSeparator_->setEnabled(pending_==Pending::None);
 
     layerHeaderOpacity_->setVisible(false);
 
@@ -1728,7 +1816,7 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
       else at={x+int(i-10)*12,y+timelineHeaderOffset(),12,timelineHeaderHeight()};
 
       if(i>=10){b->setParentPainted();b->timelineVisible=columnShown(2)&&!timelineHidden_;b->setTransparent(columnFloating(2)||pending_!=Pending::None);b->timelineImmediate=true;b->hoverRepaint=[this]{invalidateTimelineGrid();};}
-      b->setBounds(toDisplay(at));b->setVisible(columnShown(2) && !timelineHidden_ && (i<8||i>=10) && !(hideSideActions&&i>=6&&i<10));b->setEnabled(i>=10?pending_==Pending::None:enabledTimelineAction(i));if(i>=10)b->active=false;if(i==5)b->active=onion_.enabled;if(i==2){b->active=currentPlayback().playing;b->icon=currentPlayback().playing?"playback-pause":"playback-play";}
+      place(b,toDisplay(at));b->setVisible(columnShown(2) && !timelineHidden_ && (i<8||i>=10) && !(hideSideActions&&i>=6&&i<10));b->setEnabled(i>=10?pending_==Pending::None:enabledTimelineAction(i));if(i>=10)b->active=false;if(i==5)b->active=onion_.enabled;if(i==2){b->active=currentPlayback().playing;b->icon=currentPlayback().playing?"playback-pause":"playback-play";}
 
     }
 
@@ -1736,7 +1824,7 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
       std::vector<std::string> roots;const auto& state=currentDocument().timeline().state();
       for(const auto& group:state.groups)if(!group.parentGroupId)roots.push_back(group.id);
       for(const auto& layer:state.layers)if(!layer.groupId)roots.push_back(layer.id);
-      const bool visible=!roots.empty()&&std::all_of(roots.begin(),roots.end(),[this](const auto& id){return visibilityValue(id);});
+      const bool visible=roots.empty()||std::any_of(roots.begin(),roots.end(),[this](const auto& id){return visibilityValue(id);});
       const bool locked=!roots.empty()&&std::all_of(roots.begin(),roots.end(),[this](const auto& id){return lockValue(id);});
       const auto linkedRows=autoLinkVisibleTargets();const bool linked=!linkedRows.empty()&&std::all_of(linkedRows.begin(),linkedRows.end(),[this](const auto& id){return autoLinkValue(id);});
       timelineInactive_[10]->icon=visible?"eye":"eyeOff";timelineInactive_[10]->active=false;timelineInactive_[10]->timelineSelected=false;
@@ -1747,10 +1835,13 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
     const auto quick=layerquick::visible(layerQuickActions_,[this](const std::string& id){return menuCommands_.connected(id);});
 
     const int quickRight=x+l.workW-2*timelinePanelInset-UiSpacing::iconSize;
+    const auto trackLeft=loopTrackViewport().x;
+    const auto trackRight=std::int64_t(trackLeft)+std::int64_t(currentDocument().timeline().state().frames.size())*timelineFrameWidth()*uiScale-std::int64_t(currentView().frames)*timelineFrameWidth()*uiScale-currentView().frameRemainder;
+    const auto coveredByTrack=[&](int buttonX){return !timelineHidden_&&loopTrackHeight()>0&&trackRight>toDisplay(gfx::Rect(buttonX,toolbarY,1,1)).x;};
 
-    for(std::size_t i=0;i<layerQuickButtons_.size();++i){auto b=layerQuickButtons_[i];const int buttonX=quickRight-int(quick.size()-i)*14;const bool shown=columnShown(2)&&!hideSideActions&&i<quick.size() && toDisplay(gfx::Rect(buttonX,toolbarY,15,15)).x>=(timelineHidden_?toDisplay(gfx::Rect(x,y,1,1)).x:timelineInactive_[7]->bounds().x2()+uiGap*uiScale);b->setVisible(shown);if(shown){const auto id=quick[i].id;b->icon=layerquick::find(id)->icon;b->columnHeaderAction=true;place(b,toDisplay(gfx::Rect(buttonX,toolbarY,15,15)));b->setEnabled(pending_==Pending::None && menuCommands_.enabled(id));}}
+    for(std::size_t i=0;i<layerQuickButtons_.size();++i){auto b=layerQuickButtons_[i];const int buttonX=quickRight-int(quick.size()-i)*14;const bool shown=columnShown(2)&&!hideSideActions&&i<quick.size() && !coveredByTrack(buttonX) && toDisplay(gfx::Rect(buttonX,toolbarY,15,15)).x>=(timelineHidden_?toDisplay(gfx::Rect(x,y,1,1)).x:timelineInactive_[7]->bounds().x2()+uiGap*uiScale);b->setVisible(shown);if(shown){const auto id=quick[i].id;b->icon=layerquick::find(id)->icon;b->columnHeaderAction=true;place(b,toDisplay(gfx::Rect(buttonX,toolbarY,15,15)));b->setEnabled(pending_==Pending::None && menuCommands_.enabled(id));}}
 
-    layerQuickSettings_->columnHeaderAction=true;layerQuickSettings_->setBounds(toDisplay(gfx::Rect(quickRight,toolbarY,15,15)));layerQuickSettings_->setVisible(columnShown(2));layerQuickSettings_->setEnabled(pending_==Pending::None);
+    layerQuickSettings_->columnHeaderAction=true;place(layerQuickSettings_,toDisplay(gfx::Rect(quickRight,toolbarY,15,15)));layerQuickSettings_->setVisible(columnShown(2)&&!coveredByTrack(quickRight));layerQuickSettings_->setEnabled(pending_==Pending::None);
 
     layoutHiddenTimelineRows();
     layoutLayerContentIcons();
@@ -1812,6 +1903,9 @@ void Editor::invalidateTimelineGrid() {
 
     const auto l=columnLayout(uiLogical(clientBounds()),2);
     invalidateRect(timelineScrollPaintBounds(l).offset(bounds().origin()));
+    // Grid material extends under the shared border. Its damage must also
+    // repaint the opaque tracks, otherwise grid lines replace their pixels.
+    for(auto bar:{timelineHorizontal_,timelineVertical_})if(bar&&bar->isVisible())bar->invalidate();
 
   }
 
@@ -1866,7 +1960,7 @@ void Editor::beginTimelineGesture(int kind,int row,int column,const ui::MouseMes
  d.originPointerColumn=currentView().frames+int(std::floor(double(mouse.position().x-viewport.x+currentView().frameRemainder)/(timelineFrameWidth()*uiScale)));
  d.originPointerRow=currentView().layers+int(std::floor(double(mouse.position().y-viewport.y+currentView().layerRemainder)/(timelineRowHeight()*uiScale)));
  d.minRow=int(state.layers.size());d.maxRow=-1;d.minColumn=int(state.frames.size());d.maxColumn=-1;if(d.canMove&&kind==3)for(const auto& id:currentDocument().timelineSelection().cels)if(const auto* c=currentDocument().timeline().findCelById(id)){int r=int(currentDocument().timeline().layerIndex(c->layerId)),col=visual.frameIndex(c->frameId);d.minRow=std::min(d.minRow,r);d.maxRow=std::max(d.maxRow,r);d.minColumn=std::min(d.minColumn,col);d.maxColumn=std::max(d.maxColumn,col);}
- timelineSelectionIdentity_=currentDocument().identity();currentView().guides=true;paletteFocused_=false;requestFocus();if(manager())manager()->setCapture(this,true);d.starting=false;timelineScrollTimer_.start();refresh();
+ timelineSelectionIdentity_=currentDocument().identity();currentView().guides=true;paletteFocused_=false;requestFocus();if(manager())manager()->setCapture(this,true);d.starting=false;timelineScrollTimer_.start();refresh(std::getenv("MOONSPRITE_TIMELINE_REFRESH_REFERENCE")?RefreshScope::All:static_cast<RefreshScope>(unsigned(RefreshScope::Canvas)|unsigned(RefreshScope::Timeline)|unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));
 }
 
 void Editor::updateTimelineGesture(gfx::Point pointer,bool copy,bool scrolling){
@@ -1941,7 +2035,7 @@ void Editor::finishTimelineGesture(bool cancel){
  if(cancel){if(currentDocument().restoreAnimationSelection(d.snapshot)&&!d.snapshot.sessionSelection){currentView().virtualSlots=d.virtualSlots;currentView().virtualAnchor=d.virtualAnchor;currentView().maskSlots=d.masks;currentView().maskAnchor=d.maskAnchor;}}
  else if(d.canMove&&d.moved){currentPlayback().playing=false;currentPlayback().loop={};if(d.kind==4){if(d.maskDrop)try{reportMaskTransfer(currentDocument().moveAttachedMasks(d.masks,{visual.owner(d.row),s.frames[d.column].id},*d.maskDrop));}catch(const std::exception& e){showSaveError(e);}}else if(d.kind==1){if(d.rowDrop)currentDocument().moveLayerPanelRows(*d.rowDrop,d.copy);}else if(d.kind==2){try{if(d.copy)currentDocument().copyTimelineFrames(s.frames[d.targetColumn].id,d.after);else currentDocument().moveSelectedFrames(s.frames[d.targetColumn].id,d.after);}catch(const std::exception& e){showSaveError(e);}}else{const auto* source=currentDocument().timeline().findCelById(d.anchor);const auto* target=currentDocument().timeline().findCelById(d.realTargetCel);if(source&&target){std::vector<std::pair<std::string,int>> groupTargets;const int rd=visual.index(target->layerId)-visual.index(source->layerId),cd=d.targetColumn-visual.frameIndex(source->frameId);for(const auto& slot:d.virtualSlots){const auto* node=visual.at(visual.index(slot.rowId)+rd);if(node&&node->kind==LayerPanelKind::Group)groupTargets.push_back({node->id,visual.frameIndex(slot.frameId)+cd});}try{currentDocument().moveTimelineCels(d.anchor,d.realTargetCel,d.copy,d.targetColumn);std::vector<TimelineSlot> groups;const auto& frames=currentDocument().timeline().state().frames;for(const auto& group:groupTargets)if(group.second>=0&&group.second<int(frames.size()))groups.push_back({group.first,frames[group.second].id});currentView().virtualSlots=groups;currentView().virtualAnchor=groups.empty()?std::nullopt:std::optional<TimelineSlot>(groups.back());}catch(const std::exception& e){showSaveError(e);}}}}
  else if(!d.moved){if(d.kind==4&&d.canMove)selectMaskTimelineRow(d.row,d.column,d.mode);else if(d.kind==1&&!d.mode){if(const auto* n=visual.at(visual.index(d.anchor)))currentDocument().selectTimelineRow(*n);}else if(d.kind==2&&!d.mode&&!(d.right&&d.canMove)){currentDocument().selectFrameHeader(d.anchor,0,currentPlayback().playing);markFrameSelection();}else if(d.kind==3&&!(d.right&&d.canMove)){if(d.altClick&&!d.anchor.empty()&&visual.layer(d.row)){currentDocument().selectTimelineCelContent(d.anchor,d.addContent);selectionCommandOverride_=true;currentTools().selectionTool=true;selectionPropertiesActive_=true;}else selectTimelineSlot(d.row,d.column,d.mode);}}
- currentView().guides=true;currentView().frameSelection=!currentDocument().selectedFrames().empty();refresh();if(!cancel&&d.right&&!d.moved){if(d.kind==1){prepareLayerContext(d.anchor);showLayerContextMenu(1);}else if(d.kind==3&&!d.anchor.empty()){prepareCelContext(d.anchor);showLayerContextMenu(3);}else if(d.kind==2)showLayerContextMenu(2);}if(currentPlayback().playing&&!cancel){currentDocument().restoreTimelineSelection({},{});currentView().virtualSlots.clear();currentView().virtualAnchor.reset();currentView().frameSelection=false;refresh();}
+ currentView().guides=true;currentView().frameSelection=!currentDocument().selectedFrames().empty();if(!cancel&&d.canMove&&d.moved)refresh();else refresh(std::getenv("MOONSPRITE_TIMELINE_REFRESH_REFERENCE")?RefreshScope::All:static_cast<RefreshScope>(unsigned(RefreshScope::Canvas)|unsigned(RefreshScope::Timeline)|unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));if(!cancel&&d.right&&!d.moved){if(d.kind==1){prepareLayerContext(d.anchor);showLayerContextMenu(1);}else if(d.kind==3&&!d.anchor.empty()){prepareCelContext(d.anchor);showLayerContextMenu(3);}else if(d.kind==2)showLayerContextMenu(2);}if(currentPlayback().playing&&!cancel){currentDocument().restoreTimelineSelection({},{});currentView().virtualSlots.clear();currentView().virtualAnchor.reset();currentView().frameSelection=false;refresh(std::getenv("MOONSPRITE_TIMELINE_REFRESH_REFERENCE")?RefreshScope::All:static_cast<RefreshScope>(unsigned(RefreshScope::Canvas)|unsigned(RefreshScope::Timeline)|unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));}
 }
 
 bool Editor::beginTimelineOutline(const ui::MouseMessage& mouse){
@@ -2044,7 +2138,7 @@ void Editor::paintTimelineGrid(ui::Graphics& g) {InteractionScope interactionSco
     auto headerViewport=frameViewport;
     if(timelineHidden_)headerViewport.h=0;
     else{headerViewport.y-=timelineHeaderHeight()*uiScale;headerViewport.h=timelineHeaderHeight()*uiScale;}
-    auto material=[&](gfx::Rect box,bool header=false){if(paintMetrics.vertical)box.w+=6*uiScale;if(paintMetrics.horizontal&&!header)box.h+=6*uiScale;return box;};
+    auto material=[&](gfx::Rect box,bool header=false){return box;};
     const auto rowMaterial=material(rowViewport),frameMaterial=material(frameViewport),headerMaterial=material(headerViewport,true);
     if(smoke_ && _wgetenv(L"MOONSPRITE_VIEWPORT_METRICS_REFERENCE") &&
        (rowMaterial!=timelineMaterialViewport(timelineRowViewport()) || frameMaterial!=timelineMaterialViewport(timelineFrameViewport()) || headerMaterial!=timelineMaterialViewport(timelineFrameViewport(true),true)))throw std::runtime_error("Shared paint metrics differ from live material viewports");
@@ -2091,13 +2185,28 @@ void Editor::paintTimelineGrid(ui::Graphics& g) {InteractionScope interactionSco
       return !activeMask.empty()&&id==activeMask;
     };
 
-    std::vector<gfx::Rect> gridCells;
+    // Header is opaque even when the timeline-row material has transparent pixels.
+    const gfx::Rect headerBand(rowMaterial.x,headerMaterial.y,headerMaterial.x2()-rowMaterial.x,headerMaterial.h);
+    g.fillRect(skin_["timelineBackground"],gfx::Rect(headerBand).offset(-bounds().origin()));
+    using GridCell=std::pair<gfx::Rect,gfx::Rect>; // complete geometry, visible clip
+    std::vector<GridCell> gridCells;
     for(const auto* cells:{&layerRows_,&layerEyes_,&layerLocks_,&layerAutoLinks_,&layerContentIcons_,&frameHeaders_,&frameCells_})
-      for(auto cell:*cells)if(cell->timelineVisible){auto r=timelineCellMaterialBounds(*cell);r.offset(-bounds().origin());if(cells==&layerRows_)r.w=std::max(0,r.w-cell->timelineCaptionRightPadding*uiScale);if(r.w>0)gridCells.push_back(r);}
+      for(auto cell:*cells)if(cell->timelineVisible){auto r=timelineCellMaterialBounds(*cell);r.offset(-bounds().origin());if(cells==&layerRows_)r.w=std::max(0,r.w-cell->timelineCaptionRightPadding*uiScale);if(r.w>0)gridCells.push_back({r,gfx::Rect(cells==&frameHeaders_?headerMaterial:cells==&frameCells_?frameMaterial:rowMaterial).offset(-bounds().origin())});}
     for(std::size_t i=10;i<timelineInactive_.size();++i)if(timelineInactive_[i]->timelineVisible){
-      auto r=timelineInactive_[i]->bounds();r.offset(-bounds().origin());gridCells.push_back(r);
+      auto r=timelineInactive_[i]->bounds();r.offset(-bounds().origin());gridCells.push_back({r,gfx::Rect(headerBand).offset(-bounds().origin())});
     }
-    if(!timelineHidden_){const int x=rowViewport.x-bounds().x+36*uiScale;const int width=headerViewport.x-bounds().x-x;if(width>0)gridCells.push_back({x,headerViewport.y-bounds().y,width,headerViewport.h});}
+    if(!timelineHidden_){const int x=rowViewport.x-bounds().x+36*uiScale;const int width=headerViewport.x-bounds().x-x;if(width>0)gridCells.push_back({{x,headerViewport.y-bounds().y,width,headerViewport.h},gfx::Rect(headerBand).offset(-bounds().origin())});}
+    bool uniformCellBackground=false;
+    if(!std::getenv("MOONSPRITE_TIMELINE_CELL_BACKGROUND_REFERENCE")){
+      const auto rowPatch=skin_.assets.patches.find("timeline.row"),gridPatch=skin_.assets.patches.find("timeline.grid");
+      if(rowPatch!=skin_.assets.patches.end()&&gridPatch!=skin_.assets.patches.end()){
+        const auto& rowBitmap=*rowPatch->second.bitmap;const auto& gridBitmap=*gridPatch->second.bitmap;
+        const auto fill=gridBitmap.pixels[(gridBitmap.height/2)*gridBitmap.width+gridBitmap.width/2];
+        uniformCellBackground=(fill>>24)==255&&std::all_of(rowBitmap.pixels.begin(),rowBitmap.pixels.end(),[&](auto color){return color==fill;});
+        for(int y=gridPatch->second.top;uniformCellBackground&&y<gridBitmap.height-gridPatch->second.bottom;++y)
+          for(int x=gridPatch->second.left;x<gridBitmap.width-gridPatch->second.right;++x)if(gridBitmap.pixels[y*gridBitmap.width+x]!=fill){uniformCellBackground=false;break;}
+      }
+    }
     // Keep vector identity and slot index instead of copying vectors and searching
     // them again for every painted control. Preserve the original paint order.
     for(const auto* buttons:{&layerRows_,&layerEyes_,&layerLocks_,&layerAutoLinks_,&layerContentIcons_,&timelineInactive_,&frameHeaders_,&frameCells_,&hiddenCelThumbnails_,&hiddenMaskThumbnails_,&hiddenMaskLinks_})for(std::size_t slot=0;slot<buttons->size();++slot) {
@@ -2128,7 +2237,7 @@ void Editor::paintTimelineGrid(ui::Graphics& g) {InteractionScope interactionSco
       const bool savedActive=b->active,savedHover=b->timelineBackgroundHover;
       if(context&&buttons!=&layerContentIcons_){b->active=true;b->timelineBackgroundHover=false;}
       b->paintTimelineContent(g,{0,0,box.w/uiScale,box.h/uiScale},box.origin(),
-                              buttons==&frameCells_&&!timelineThumbnailSize()?0:255,false);
+                              buttons==&frameCells_&&!timelineThumbnailSize()?0:255,false,buttons==&frameCells_&&uniformCellBackground);
       b->active=savedActive;b->timelineBackgroundHover=savedHover;
 
       if(timelineThumbnailSize()){
@@ -2163,24 +2272,25 @@ void Editor::paintTimelineGrid(ui::Graphics& g) {InteractionScope interactionSco
     // One source-material grid layer: junction alpha is written once, never
     // accumulated or overwritten by neighbouring opaque edge segments.
     if(!gridCells.empty()){
-      gfx::Rect area;for(const auto& r:gridCells)area|=gfx::Rect(r.x,r.y,r.w+uiScale,r.h+uiScale);
-      struct GridCache{std::vector<gfx::Rect> cells;std::shared_ptr<const SkinBitmap> bitmap;int scale=0;gfx::Rect area;os::SurfaceRef surface;};
+      gfx::Rect area;for(const auto& cell:gridCells){const auto& r=cell.first;area|=gfx::Rect(r.x,r.y,r.w+uiScale,r.h+uiScale);}
+      struct GridCache{std::vector<GridCell> cells;std::shared_ptr<const SkinBitmap> bitmap;int scale=0;gfx::Rect area;os::SurfaceRef surface;};
       static thread_local GridCache cache;
       const auto bitmap=skin_.assets.patches.at("timeline.cell").bitmap;
       if(cache.cells!=gridCells||cache.bitmap!=bitmap||cache.scale!=uiScale){
         std::vector<timeline::Pixel> pixels(std::size_t(area.w)*area.h);
+        gfx::Rect visibleClip;
         auto write=[&](int x,int y,timeline::Pixel color){
           const auto offset=std::size_t(y-area.y)*area.w+(x-area.x);
-          for(int row=0;row<uiScale;++row)std::fill_n(pixels.data()+offset+std::size_t(row)*area.w,uiScale,color);
+          for(int row=0;row<uiScale;++row)for(int col=0;col<uiScale;++col)if(visibleClip.contains(gfx::Point(x+col,y+row)))pixels[offset+std::size_t(row)*area.w+col]=color;
         };
         const auto& b=*bitmap;const auto horizontal=b.pixels[b.width/2],vertical=b.pixels[(b.height/2)*b.width];
-        for(const auto& r:gridCells){for(int x=r.x;x<=r.x2();x+=uiScale){write(x,r.y,horizontal);write(x,r.y2(),horizontal);}for(int y=r.y;y<=r.y2();y+=uiScale){write(r.x,y,vertical);write(r.x2(),y,vertical);}}
-        for(const auto& r:gridCells){write(r.x,r.y,b.pixels[0]);write(r.x2(),r.y,b.pixels[b.width-1]);write(r.x,r.y2(),b.pixels[(b.height-1)*b.width]);write(r.x2(),r.y2(),b.pixels.back());}
+        for(const auto& cell:gridCells){const auto& r=cell.first;visibleClip=cell.second;for(int x=r.x;x<=r.x2();x+=uiScale){write(x,r.y,horizontal);write(x,r.y2(),horizontal);}for(int y=r.y;y<=r.y2();y+=uiScale){write(r.x,y,vertical);write(r.x2(),y,vertical);}}
+        for(const auto& cell:gridCells){const auto& r=cell.first;visibleClip=cell.second;write(r.x,r.y,b.pixels[0]);write(r.x2(),r.y,b.pixels[b.width-1]);write(r.x,r.y2(),b.pixels[(b.height-1)*b.width]);write(r.x2(),r.y2(),b.pixels.back());}
         if(!cache.surface||cache.area.size()!=area.size())cache.surface=os::instance()->makeRgbaSurface(area.w,area.h);
         uploadRgbaRegion(*cache.surface,pixels.data(),area.w,area.h,area.w);
         cache.cells=gridCells;cache.bitmap=bitmap;cache.scale=uiScale;cache.area=area;
       }
-      if(smoke_)for(const auto& r:gridCells){const auto c=cache.surface->getPixel(r.x-area.x,r.y-area.y);if(gfx::geta(c)!=int(bitmap->pixels[0]>>24))throw std::runtime_error("Timeline junction alpha differs from original material");}
+      if(smoke_)for(const auto& cell:gridCells){const auto& r=cell.first;if(!cell.second.contains(r.origin()))continue;const auto c=cache.surface->getPixel(r.x-area.x,r.y-area.y);if(gfx::geta(c)!=int(bitmap->pixels[0]>>24))throw std::runtime_error("Timeline junction alpha differs from original material");}
       g.saveClip();g.clipRect(gfx::Rect(rowMaterial|headerMaterial).offset(-bounds().origin()));
       ui::Paint blend;blend.blendMode(os::BlendMode::SrcOver);
       g.drawSurface(cache.surface.get(),{0,0,area.w,area.h},area,os::Sampling(),&blend);g.restoreClip();
@@ -2294,27 +2404,48 @@ void Editor::paintTimelineGrid(ui::Graphics& g) {InteractionScope interactionSco
         else if(drop==K::Below)y+=timelineRowHeight()*uiScale;
         else if(drop==K::Top)y=viewport.y-bounds().y;
         else if(drop==K::Bottom)y=std::min(viewport.y2()-bounds().y,(l.layerTop+timelineRowsOffset()+(paintRows.size()-currentView().layers)*timelineRowHeight())*uiScale-currentView().layerRemainder);
-        // User correction: insertion cue moved up one physical pixel.
-        // User-requested fixed2x nearest scaling of the supplied5x7 markers.
-        // End markers only: no horizontal connector.
-        struct InsertionMaterial final:ui::Property {std::map<std::string,std::pair<std::shared_ptr<const SkinBitmap>,os::SurfaceRef>> images;InsertionMaterial():ui::Property("moonsprite.layer-insertion-material"){} };
-        auto cache=std::dynamic_pointer_cast<InsertionMaterial>(getProperty("moonsprite.layer-insertion-material"));if(!cache){cache=std::make_shared<InsertionMaterial>();setProperty(cache);}
-        for(const auto& item:std::array<std::pair<const char*,int>,2>{{{"timeline.insert-left",left-8},{"timeline.insert-right",right}}}){
-          const auto source=skin_.assets.patches.find(item.first);if(source==skin_.assets.patches.end())continue;
-          auto& image=cache->images[item.first];if(image.first!=source->second.bitmap){image.first=source->second.bitmap;image.second=os::instance()->makeRgbaSurface(5,7);os::SurfaceLock lock(image.second.get());for(int yy=0;yy<7;++yy)for(int xx=0;xx<5;++xx){const auto c=image.first->pixels[yy*5+xx];image.second->putPixel(gfx::rgba(c&255,(c>>8)&255,(c>>16)&255,c>>24),xx,yy);}}
-          ui::Paint paint;paint.blendMode(os::BlendMode::SrcOver);
-          g.drawSurface(image.second.get(),{0,0,5,7},{item.second,y-6,10,14},os::Sampling(),&paint);
-        }
+        paintLayerInsertion(*this,skin_,g,left,right,y);
       }else if(d.kind!=1){
         const int col=d.targetColumn-currentView().frames+(d.after?1:0);const int px=(l.workX+timelinePanelInset+timelineLabelWidth()+col*timelineFrameWidth())*uiScale-currentView().frameRemainder;
         const int top=(l.layerTop+timelineHeaderOffset())*uiScale,bottom=(l.layerTop+timelineRowsOffset()+std::min(timelineCapacity(l,paintRows.size()),paintRows.size()-currentView().layers)*timelineRowHeight())*uiScale;
-        struct FrameInsertMaterial final:ui::Property{os::SurfaceRef down,up;FrameInsertMaterial():ui::Property("moonsprite.frame-insert-material"){} };
-        auto material=std::dynamic_pointer_cast<FrameInsertMaterial>(getProperty("moonsprite.frame-insert-material"));if(!material){material=std::make_shared<FrameInsertMaterial>();const auto& source=skin_.assets.patches.at("timeline.insert-left").bitmap;material->down=os::instance()->makeRgbaSurface(7,5);material->up=os::instance()->makeRgbaSurface(7,5);{os::SurfaceLock a(material->down.get()),b(material->up.get());for(int y=0;y<7;++y)for(int x=0;x<5;++x){const auto c=source->pixels[y*5+x];const auto color=gfx::rgba(c&255,(c>>8)&255,(c>>16)&255,c>>24);material->down->putPixel(color,6-y,x);material->up->putPixel(color,y,4-x);}}setProperty(material);}
-        ui::Paint paint;paint.blendMode(os::BlendMode::SrcOver);g.drawSurface(material->down.get(),{0,0,7,5},{px-6,top-8,14,10},os::Sampling(),&paint);g.drawSurface(material->up.get(),{0,0,7,5},{px-6,bottom,14,10},os::Sampling(),&paint);
+        paintFrameInsertion(*this,skin_,g,px,top,bottom);
       }
     }
 
-    if(gifDropTargetIndex_){const auto grid=timelineFrameViewport(true)|timelineFrameViewport();g.saveClip();g.clipRect(gfx::Rect(grid).offset(-bounds().origin()));const int x=grid.x+(*gifDropTargetIndex_-currentView().frames)*timelineFrameWidth()*uiScale-currentView().frameRemainder-uiScale;g.fillRect(skin_["accent"],gfx::Rect(x-bounds().x,grid.y-bounds().y,2*uiScale,grid.h));g.restoreClip();}
+    if(gifDropTargetIndex_){
+      const auto grid=timelineFrameViewport(true)|timelineFrameViewport();const auto body=timelineFrameViewport();
+      const auto placement=std::dynamic_pointer_cast<TimelineGifPlacement>(getProperty(TimelineGifPlacement::key));
+      const bool futureFrame=*gifDropTargetIndex_>=int(currentDocument().timeline().state().frames.size());
+      const int x=grid.x+(*gifDropTargetIndex_-currentView().frames)*timelineFrameWidth()*uiScale-currentView().frameRemainder;
+      const int y=body.y+((placement?placement->row:currentView().layers)-currentView().layers)*timelineRowHeight()*uiScale-currentView().layerRemainder;
+      if(placement&&!placement->intoLayer()){
+        const auto viewport=timelineRowViewport();
+        const int left=(paintLayout.workX+timelinePanelInset+timelineNameOffset())*uiScale;
+        const int columns=std::max(1,std::min(timelineColumnsForPaint,std::max(int(currentDocument().timeline().state().frames.size()),*gifDropTargetIndex_+1)-currentView().frames));
+        const int right=(paintLayout.workX+timelinePanelInset+timelineLabelWidth()+columns*timelineFrameWidth())*uiScale-currentView().frameRemainder;
+        int markerY=y-bounds().y;
+        if(placement->target.kind==LayerPanelDropTarget::Kind::Inside)markerY-=timelineRowHeight()*uiScale/2;
+        else if(placement->target.kind==LayerPanelDropTarget::Kind::Top)markerY=viewport.y-bounds().y;
+        else if(placement->target.kind==LayerPanelDropTarget::Kind::Bottom)markerY=std::min(viewport.y2()-bounds().y,markerY);
+        // GIF keeps both axes visible: use the same endpoints as layer moves.
+        paintLayerInsertion(*this,skin_,g,left,right,markerY);
+      }
+      g.saveClip();g.clipRect(gfx::Rect(grid.x-8,grid.y-10,grid.w+16,grid.h+20).offset(-bounds().origin()));
+      if(futureFrame){
+        auto headerClip=timelineFrameViewport(true);headerClip.h+=uiScale; // Shared cell bottom edge lies below the header content viewport.
+        g.saveClip();g.clipRect(headerClip.offset(-bounds().origin()));
+        TimelineButton preview(font_,skin_,unicodeText(std::to_string(*gifDropTargetIndex_+1)),[]{});
+        preview.skinStyle="timeline-row";preview.centerCaption=true;preview.active=placement&&placement->intoLayer();preview.timelineSelected=preview.active;preview.timelineImmediate=true;
+        preview.paintTimelineContent(g,{0,0,timelineFrameWidth(),timelineHeaderHeight()},{x-bounds().x,grid.y-bounds().y});
+        g.restoreClip();
+      }
+      const int frameMarkerBottom=std::min(body.y2(),body.y+(std::min(timelineCapacity(paintLayout,paintRows.size()),std::max(0,paintRows.size()-currentView().layers)))*timelineRowHeight()*uiScale-currentView().layerRemainder);
+      if(!futureFrame&&(!placement||!placement->intoLayer()))paintFrameInsertion(*this,skin_,g,x-bounds().x,grid.y-bounds().y,frameMarkerBottom-bounds().y);
+      g.saveClip();g.clipRect(gfx::Rect(body).offset(-bounds().origin()));
+      const gfx::Rect cell(x-bounds().x+uiScale,y-bounds().y+uiScale,(timelineFrameWidth()-1)*uiScale,(timelineRowHeight()-1)*uiScale);
+      if(placement&&placement->intoLayer()){UiPaintScale scale(g);skin_.drawSelectionBorder(g,cell,false);}
+      g.restoreClip();g.restoreClip();
+    }
 
     for(const auto& outline:timelineOutlines(&paintRows)) {
 
@@ -2342,14 +2473,13 @@ void Editor::paintTimelineCached(ui::Graphics& g,const Layout& ll,gfx::Rect area
     }
 
     if(!timelinePaintCacheValid_){
-      {ui::Graphics backing(timelinePaintCache_);backing.fillRect(skin_["panel"],{0,0,area.w,area.h});}
+        {ui::Graphics backing(timelinePaintCache_);backing.fillRect(skin_["panel"],{0,0,area.w,area.h});}
 
       ui::Graphics cache(nullptr,timelinePaintCache_,-area.x,-area.y);cache.clipRect(area);
 
       {UiPaintScale scale(cache);cache.fillRect(skin_["background"],uiLogical(clientBounds()));paintWorkLayer(cache,uiLogical(clientBounds()));paintTimelineBackground(cache,ll);}
 
       paintTimelineGrid(cache);timelinePaintCacheValid_=true;++timelineCachePaints_;
-
     }
 
     g.saveClip();clipColumn(g,2,true);ui::Paint copy;copy.blendMode(os::BlendMode::Src);

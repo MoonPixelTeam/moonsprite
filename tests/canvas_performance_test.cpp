@@ -389,6 +389,58 @@ static void rotatedInteractionOracle(){
  const auto navigationStart=Clock::now();for(int i=0;i<120;++i){target.x=80+(i%40)*.25;target.y=90+(i%30)*.25;draw(output,{0,0,1200,900});}const auto navigationMs=std::chrono::duration<double,std::milli>(Clock::now()-navigationStart).count();draw(reference,{0,0,1200,900});for(int y=0;y<900;++y)for(int x=0;x<1200;++x)require(output->getPixel(x,y)==reference->getPixel(x,y),"Rotated fractional placement differs from full frame");std::cout<<"rotated_navigation_120_ms="<<navigationMs<<"\n";
  std::cout<<"rotated_pointer_240_ms="<<ms<<" pixels=pass uploads="<<renderer.uploads()<<"\n";
 }
+static void zoomCompositeOracle(){
+ auto doc=std::make_unique<Document>(fixture(96,2,3));CanvasRenderer renderer,baselineRenderer;
+ auto output=os::instance()->makeRgbaSurface(800,600),reference=os::instance()->makeRgbaSurface(800,600);
+ for(int frame=0;frame<3;++frame){doc->selectFrame(doc->timeline().state().frames[frame].id);renderer.sync(*doc);baselineRenderer.sync(*doc);
+ for(double scale:{.5,1.,1.5,2.,4.,8.,16.})for(int checker:{1,8})for(bool rotated:{false,true}){
+  auto paint=[&](os::SurfaceRef surface,bool baseline){_putenv_s("MOONSPRITE_ZOOM_COMPOSITE_REFERENCE",baseline?"1":"");surface->clear();ui::Graphics g(surface);g.save();g.fillRect(gfx::rgba(23,26,33),{0,0,800,600});if(rotated)g.concat(gfx::Matrix::MakeAll(.8386706f,-.544639f,120,.544639f,.8386706f,-40,0,0,1));(baseline?baselineRenderer:renderer).draw(g,{-13,17,96*scale,96*scale},scale,gfx::rgba(192,192,192),gfx::rgba(128,128,128),checker,scale<1);g.restore();};
+  paint(reference,true);paint(output,false);
+  for(int y=0;y<600;++y)for(int x=0;x<800;++x)if(output->getPixel(x,y)!=reference->getPixel(x,y))throw std::runtime_error("Zoom composite mismatch scale="+std::to_string(scale)+" frame="+std::to_string(frame)+" rotated="+std::to_string(rotated)+" checker="+std::to_string(checker)+" x="+std::to_string(x)+" y="+std::to_string(y));
+ }
+ }
+ _putenv_s("MOONSPRITE_ZOOM_COMPOSITE_REFERENCE","");std::cout<<"zoom_composite_3_frames_7_scales_2_checkers_2_angles=pass\n";
+}
+static void integerRowsOracle(){
+ auto doc=std::make_unique<Document>(fixture(96,2,3));CanvasRenderer renderer;
+ auto output=os::instance()->makeRgbaSurface(800,600),reference=os::instance()->makeRgbaSurface(800,600);
+ for(int frame=0;frame<3;++frame){if(frame==1){output=os::instance()->makeSurface(800,600);reference=os::instance()->makeSurface(800,600);}doc->selectFrame(doc->timeline().state().frames[frame].id);renderer.sync(*doc);
+ for(double scale:{1.,2.,3.,4.,8.,16.})for(int placement:{-73,0,37})for(bool fragmented:{false,true}){
+  auto paint=[&](os::SurfaceRef surface,bool baseline){_putenv_s("MOONSPRITE_INTEGER_ROWS_REFERENCE",baseline?"1":"");surface->clear();ui::Graphics g(surface);g.save();g.fillRect(gfx::rgba(23,26,33),{0,0,800,600});if(fragmented){gfx::Region clips(gfx::Rect(3,5,220,571));clips|=gfx::Region(gfx::Rect(260,17,487,540));g.clipRegion(clips);}else g.clipRect({3,5,744,566});renderer.draw(g,{double(placement),double(placement+21),96*scale,96*scale},scale,gfx::rgba(192,192,192),gfx::rgba(128,128,128),8);g.restore();};
+  paint(reference,true);paint(output,false);for(int y=0;y<600;++y)for(int x=0;x<800;++x)require(output->getPixel(x,y)==reference->getPixel(x,y),"Integer row enlargement differs from Skia");
+ }
+ }
+ for(int scale:{2,4,8,16})for(bool baseline:{true,false}){_putenv_s("MOONSPRITE_INTEGER_ROWS_REFERENCE",baseline?"1":"");const auto start=Clock::now();for(int i=0;i<120;++i){ui::Graphics g(output);renderer.draw(g,{-double(i%17),-double(i%11),double(96*scale),double(96*scale)},scale,gfx::rgba(192,192,192),gfx::rgba(128,128,128),8);}std::cout<<"integer_rows scale="<<scale<<" reference="<<baseline<<" mean_ms="<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()/120<<"\n";}
+ _putenv_s("MOONSPRITE_INTEGER_ROWS_REFERENCE","");std::cout<<"integer_rows_frames_clips_offsets=pass\n";
+}
+static void localBrushCompositeOracle(){
+ auto doc=std::make_unique<Document>(fixture(1024,2,1));CanvasRenderer renderer;renderer.sync(*doc);
+ auto output=os::instance()->makeRgbaSurface(800,600),reference=os::instance()->makeRgbaSurface(800,600);
+ auto draw=[&](os::SurfaceRef out,bool baseline,gfx::Rect clip){_putenv_s("MOONSPRITE_BRUSH_LOCAL_COMPOSITE_REFERENCE",baseline?"1":"");ui::Graphics g(out);g.saveClip();g.clipRect(clip);renderer.draw(g,{-300,-240,4096,4096},4,gfx::rgba(192,192,192),gfx::rgba(128,128,128),8);g.restoreClip();};
+ draw(output,false,{0,0,800,600});draw(reference,true,{0,0,800,600});
+ double times[2]{};
+ for(int i=0;i<32;++i){doc->beginStroke({110+i,100},0x80123456);renderer.noteChange(*doc);doc->commitStroke();renderer.noteChange(*doc);renderer.sync(*doc);const gfx::Rect clip(136+i*4,156,20,20);
+  auto begin=Clock::now();draw(output,false,clip);times[0]+=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();begin=Clock::now();draw(reference,true,clip);times[1]+=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+  for(int y=0;y<600;++y)for(int x=0;x<800;++x)require(output->getPixel(x,y)==reference->getPixel(x,y),"Local stroke composition differs from full source cache");
+ }
+ _putenv_s("MOONSPRITE_BRUSH_LOCAL_COMPOSITE_REFERENCE","");std::cout<<"local_brush optimized_ms="<<times[0]/32<<" reference_ms="<<times[1]/32<<" pixels=pass\n";
+}
+static void brush64OrbitOracle(){
+ for(auto shape:{BrushShape::Round,BrushShape::Square,BrushShape::Line})for(int opacity:{37,100})for(bool erase:{false,true}){
+  auto doc=std::make_unique<Document>(fixture(256,1,1));const auto before=doc->canvasPixels();BrushOptions brush{64,opacity,shape};const Pixel ink=erase?0:0x8077aa33;
+  std::unordered_map<std::size_t,Pixel> expected;std::vector<Pixel> stroke;
+  for(bool baseline:{true,false}){_putenv_s("MOONSPRITE_BRUSH_ORBIT_REFERENCE",baseline?"1":"");
+   const auto begin=Clock::now();std::unordered_map<std::size_t,Pixel> preview;
+   for(int i=0;i<24;++i)preview=doc->brushPreview({48+i,96},{48+i,96},ink,brush);
+   const auto hover=std::chrono::duration<double,std::milli>(Clock::now()-begin).count()/24;
+   if(baseline)expected=preview;else require(preview==expected,"64px brush preview changed");
+   const auto drawStart=Clock::now();doc->beginStroke({48,96},ink,brush);for(int i=1;i<=48;++i)doc->updateStroke({48+i,96+i/3});doc->commitStroke();const auto draw=std::chrono::duration<double,std::milli>(Clock::now()-drawStart).count();
+   if(baseline)stroke=doc->canvasPixels();else require(doc->canvasPixels()==stroke,"64px stroke changed");doc->undo();require(doc->canvasPixels()==before,"64px Undo changed baseline");doc->redo();require(doc->canvasPixels()==stroke,"64px Redo changed stroke");doc->undo();
+   std::cout<<"brush64 shape="<<int(shape)<<" opacity="<<opacity<<" erase="<<erase<<" reference="<<baseline<<" hover_ms="<<hover<<" stroke_ms="<<draw<<"\n";
+  }
+ }
+ _putenv_s("MOONSPRITE_BRUSH_ORBIT_REFERENCE","");std::cout<<"brush64_preview_stroke_undo_redo=pass\n";
+}
 static void blendPerformanceOracle(){std::vector<Pixel> source(8192),destination(8192);std::uint32_t random=123;for(std::size_t i=0;i<source.size();++i){random=random*1664525+1013904223;source[i]=i%4?random:random&0xffffff;destination[i]=random^0x79abcdef;}const auto start=Clock::now();std::uint64_t hash=0;for(int mode=0;mode<24;++mode)for(int iteration=0;iteration<16;++iteration){auto row=destination;blendLayerRow(row.data(),source.data(),row.size(),iteration%2?.37:1,LayerBlendMode(mode));for(auto p:row)hash=(hash*1099511628211ull)^p;}std::cout<<"blend24_hash="<<hash<<" elapsed_ms="<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()<<"\n";}
 static void stylePerformanceOracle(){
  constexpr int size=96;std::vector<Pixel> pixels(size*size);std::uint32_t random=17;for(int y=0;y<size;++y)for(int x=0;x<size;++x){random=random*1664525+1013904223;pixels[y*size+x]=(x>20&&x<76&&y>20&&y<76)?random:0;}
@@ -414,6 +466,10 @@ int main(int argc,char* argv[]){try{
   if(argc>1&&std::string(argv[1])=="--styled-brush"){styledBrushFeedbackOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--styled-dirty"){disjointStyledDirtyOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--ui-repair"){strokeScreenDamageOracle();spatialDirtyOracle();disjointStyledDirtyOracle();absentGradientRenderOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--brush64"){brush64OrbitOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--local-brush"){localBrushCompositeOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--integer-rows"){integerRowsOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--zoom-composite"){zoomCompositeOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--blend-performance"){blendPerformanceOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--style-performance"){stylePerformanceOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--rotated-interaction"){rotatedInteractionOracle();return 0;}

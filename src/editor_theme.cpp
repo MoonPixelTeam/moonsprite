@@ -102,6 +102,10 @@ class ThemeController final:public ui::Property,public std::enable_shared_from_t
  }
  void appearance(){
   interfaceScale();
+  if(setUiSystemFont(effective().index("general.interfaceFont.Select")==1)){
+   for(const auto& entry:tooltips::policy().cancel)entry.second();
+   if(auto* manager=ui::Manager::getDefault())manager->invalidate();
+  }
   if(tool_icon_size::setLarge(effective().index("general.toolIconScale.Select")==1)){if(e_.toolFlyout_)e_.toolFlyout_->closeWindow(nullptr);e_.layoutToolRail();e_.invalidate();}
   const bool appScope=effective().index("appearance.relativeLuminanceScope.Select")==1;
   if(e_.previewPanel_)e_.previewPanel_->syncRelativeLuminance(e_.currentView().relativeLuminance,appScope);
@@ -272,6 +276,28 @@ void ThemeController::smoke(Editor& e){
  e.runtimePreferences_.set("theme.followSystem","false");e.runtimePreferences_.set("theme.activeThemeId","dark");c.appearance();const auto dark=e.skin_.assets.colors;require(dark==c.original_.colors,"Theme default must preserve user pixel palette");
  e.showPreferences();e.preferenceTabs_[3]->Click();auto pink=dynamic_cast<PixelButton*>(control("theme.theme.pink"));require(pink&&pink->isEnabled(),"Native theme action control unavailable");pink->Click();require(e.runtimePreferences_.get("theme.activeThemeId")=="dark"&&c.applied_=="pink"&&e.runtimePreferenceDraft_.get("theme.activeThemeId")=="pink","Theme preview or saved identity is incorrect");e.resolve(false);require(e.skin_.assets.colors==dark&&e.runtimePreferences_.get("theme.activeThemeId")=="dark","Theme Cancel lost original appearance");
  auto capture=[&](const std::string& name){auto surface=os::instance()->makeRgbaSurface(e.bounds().x2(),e.bounds().y2());surface->clear();auto layer=e.display()->backLayer();const auto prior=layer->surface();layer->setSurface(surface);try{std::vector<ui::Widget*> widgets{&e};for(std::size_t i=0;i<widgets.size();++i){auto widget=widgets[i];if(!widget->isVisible())continue;for(auto child:widget->children())widgets.push_back(child);const auto visible=widget->bounds()&e.bounds();if(visible.isEmpty())continue;ui::PaintMessage message(0,visible);widget->sendMessage(&message);}}catch(...){layer->setSurface(prior);throw;}layer->setSurface(prior);writeSmokeFrame(surface.get(),output/(name+".bmp"));};
+ const auto fontSamples=[&]{
+  auto surface=os::instance()->makeRgbaSurface(100,20);surface->clear();
+  {ui::Graphics graphics(surface);e.font_.draw(graphics,U"Moon 字体",2,2,gfx::rgba(255,255,255));}
+  std::vector<gfx::Color> pixels;
+  for(int y=0;y<20;++y)for(int x=0;x<100;++x)pixels.push_back(surface->getPixel(x,y));
+  return pixels;
+ };
+ e.runtimePreferences_.set("general.interfaceFont.Select","0");c.appearance();
+ const auto pixelFont=fontSamples();
+ e.showPreferences();e.preferenceTabs_[0]->Click();
+ auto* fontSelect=dynamic_cast<PixelDropdown*>(control("general.interfaceFont.Select"));
+ require(fontSelect&&fontSelect->isEnabled(),"Interface font preference missing");
+ fontSelect->setSelectedIndex(1,true);
+ const auto systemFont=fontSamples();
+ require(systemFont!=pixelFont&&std::any_of(systemFont.begin(),systemFont.end(),[](gfx::Color pixel){const auto alpha=gfx::geta(pixel);return alpha>0&&alpha<255;}),"System font preview did not paint grayscale antialiasing");
+ capture("system-font-preferences");
+ e.resolve(false);require(fontSamples()==pixelFont,"Cancelling font preview did not restore the pixel font");
+ e.showPreferences();e.preferenceTabs_[0]->Click();fontSelect->setSelectedIndex(1,true);
+ require(e.applyPreferences(),"Interface font Apply failed");e.resolve(false);
+ std::istringstream savedFont(e.runtimePreferences_.encode());
+ require(preferences::RuntimeSettings::decode(savedFont).index("general.interfaceFont.Select")==1&&fontSamples()==systemFont,"Interface font did not persist");
+ e.runtimePreferences_.set("general.interfaceFont.Select","0");c.appearance();
  for(const auto& [id,data]:c.definitions_){
   e.showPreferences();e.preferenceTabs_[3]->Click();auto button=dynamic_cast<PixelButton*>(control("theme.theme."+id));require(button&&button->isEnabled(),"Built-in theme missing native action");button->Click();const auto before=e.skin_.assets.colors;require(e.applyPreferences(),"Native theme Apply failed");require(e.runtimePreferences_.get("theme.activeThemeId")==id&&!e.runtimePreferences_.flag("theme.followSystem")&&button->active,"Theme Apply did not select requested palette");
   if(id!="dark"){const auto colors=data.GetNamedObject(L"colors");require(e.skin_.assets.colors.at("background")==Pixel(colors.GetNamedNumber(L"--theme-app-background"))&&e.skin_.assets.colors.at("text")==Pixel(colors.GetNamedNumber(L"--theme-text-primary")),"Native theme roles differ from actual legacy resolution");}else require(e.skin_.assets.colors==dark,"Selecting dark did not restore exact original colors");

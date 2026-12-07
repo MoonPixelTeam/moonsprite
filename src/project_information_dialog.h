@@ -2,7 +2,6 @@
 #include "native_widgets.h"
 #include "document.h"
 #include "native_preferences_language.h"
-#include "ui/tooltips.h"
 #include "ui/message.h"
 #include "ui/resize_event.h"
 #include "project_information_format.h"
@@ -32,7 +31,7 @@ public:
 class ProjectInformationDialog final:public PixelDialog {
  const PixelFont& font_;const Skin& skin_;ProjectInformationPane* content_;PixelButton *done_,*close_;
 public:
- ProjectInformationDialog(const PixelFont& f,const Skin& s,const Skin& icons,const Document& d,std::shared_ptr<PreferencesLanguage> language={}):PixelDialog(s,"",ui::PopupWindow::ClickBehavior::CloseOnClickInOtherWindow),font_(f),skin_(s){if(language)setProperty(language);setAutoRemap(false);setWantFocus(true);setEnterBehavior(ui::PopupWindow::EnterBehavior::DoNothingOnEnter);content_=new ProjectInformationPane(f,s,icons,d,language);addChild(content_);done_=new PixelButton(f,s,preferenceMessage(*this,U"common.done"),[this]{closeWindow(nullptr);});addChild(done_);close_=new PixelButton(f,s,U"",[this]{closeWindow(nullptr);});close_->iconSkin=&icons;close_->icon="close";close_->skinStyle="icon_button";addChild(close_);auto tips=new ui::TooltipManager;addChild(tips);tips->addTooltipFor(close_,utf8Text(preferenceMessage(*this,U"common.close")));}
+ ProjectInformationDialog(const PixelFont& f,const Skin& s,const Skin& icons,const Document& d,std::shared_ptr<PreferencesLanguage> language={}):PixelDialog(s,"",ui::PopupWindow::ClickBehavior::CloseOnClickInOtherWindow),font_(f),skin_(s){if(language)setProperty(language);setAutoRemap(false);setWantFocus(true);setEnterBehavior(ui::PopupWindow::EnterBehavior::DoNothingOnEnter);content_=new ProjectInformationPane(f,s,icons,d,language);addChild(content_);done_=new PixelButton(f,s,preferenceMessage(*this,U"common.done"),[this]{closeWindow(nullptr);});addChild(done_);close_=new PixelButton(f,s,U"",[this]{closeWindow(nullptr);});close_->iconSkin=&icons;close_->icon="close";close_->skinStyle="icon_button";addChild(close_);}
  gfx::Size minimumDialogSize(int)const override{return {std::max({270,font_.measure(preferenceMessage(const_cast<ProjectInformationDialog&>(*this),U"projectInfo.title"))+38,font_.measure(done_->caption)+24})*uiScale,180*uiScale};}
  void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());const auto r=bounds();const int w=r.w/uiScale,h=r.h/uiScale;layoutHeaderButton(close_);const int footer=DialogLayout::footer(h);content_->setBounds(uiPhysical({6,DialogLayout::bodyTop,w-12,std::max(1,footer-6-DialogLayout::bodyTop)}).offset(r.origin()));const int doneWidth=std::max(56,font_.measure(done_->caption)+16);done_->setBounds(uiPhysical({w-doneWidth-6,footer,doneWidth,textControlHeight}).offset(r.origin()));}
  void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();UiPaintScale scale(g);drawDialogTitle(font_,g,uiLogical(clientBounds()),preferenceMessage(*this,U"projectInfo.title"));}

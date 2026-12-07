@@ -26,7 +26,7 @@ public:
 
       if(auto hit=editor->frontWidgetAt(display()->nativeWindow()->pointFromScreen(screen)))targets.push_back(hit);
 
-    ui::Window::onBroadcastMouseMessage(screen,targets);
+    if(!top||top->window()==this)ui::Window::onBroadcastMouseMessage(screen,targets);
 
   }
 
@@ -92,6 +92,15 @@ public:
   }
 
   bool onProcessMessage(ui::Message* msg) override {
+    // Global editor filters run before dialog filters. A foreground extension
+    // dialog owns input; do not mutate background tools/palettes before native
+    // Manager dispatch routes the event to the modal window or its child menu.
+    if(msg->fromFilter()&&desktop&&desktop->editor){
+      const auto kind=msg->type();
+      const bool input=kind==ui::kKeyDownMessage||kind==ui::kKeyUpMessage||kind==ui::kMouseDownMessage||kind==ui::kMouseUpMessage||kind==ui::kDoubleClickMessage||kind==ui::kMouseMoveMessage||kind==ui::kMouseEnterMessage||kind==ui::kMouseLeaveMessage||kind==ui::kMouseWheelMessage;
+      if(input&&!isWidgetClickable(desktop->editor))for(auto* child:children())if(auto* modal=dynamic_cast<ui::Window*>(child);modal&&modal->isVisible()&&modal->isForeground()&&modal->hasProperty(ui_motion::asyncModalKey))return false;
+    }
+
     if(msg->type()==ui::kPaintMessage&&msg->fromFilter()){
       auto editor=desktop?desktop->editor:nullptr;
       auto recipient=msg->recipient();
@@ -161,7 +170,7 @@ public:
         ui::MouseMessage translated(msg->type(),*mouse,mouse->positionForDisplay(popup->display()));translated.setFromFilter(true);
         if(popup->processDialogGeometry(&translated))return true;
       }
-      if(!desktop || !desktop->editor)return false;const auto target=desktop->editor->display();if(!msg->display() || !target)return false;const auto picked=pickFromScreenPos(mouse->screenPosition());if(!picked || picked->window()!=desktop || !isWidgetClickable(desktop->editor))return false;ui::MouseMessage translated(msg->type(),*mouse,mouse->positionForDisplay(target));desktop->editor->observeTabletInput(&translated);if(picked==desktop->editor&&desktop->editor->canvasOwnsPointer(translated.position()))return false;if(desktop->editor->processScrollDrag(&translated))return true;if(desktop->editor->dispatchPanelGesture(&translated))return true;return desktop->editor->beginTimelineOutline(translated);}
+      if(!desktop || !desktop->editor)return false;const auto target=desktop->editor->display();if(!msg->display() || !target)return false;const auto picked=pickFromScreenPos(mouse->screenPosition());if(!picked || picked->window()!=desktop || !isWidgetClickable(desktop->editor))return false;ui::MouseMessage translated(msg->type(),*mouse,mouse->positionForDisplay(target));desktop->editor->observeTabletInput(&translated);if(desktop->editor->dispatchPanelGesture(&translated))return true;if(picked==desktop->editor&&desktop->editor->canvasOwnsPointer(translated.position()))return false;if(desktop->editor->processScrollDrag(&translated))return true;return desktop->editor->beginTimelineOutline(translated);}
 
     if(msg->fromFilter() && (msg->type()==ui::kMouseMoveMessage || msg->type()==ui::kMouseEnterMessage || msg->type()==ui::kMouseLeaveMessage)) {
 
@@ -193,9 +202,8 @@ public:
 
       }
 
-      // SetCursor follows the OS batch. Intermediate moves have their own
-      // positions and must not query/install the same final OS cursor again.
-      if(msg->type()!=ui::kMouseMoveMessage&&refreshCursor)refreshCursor();
+      // SetCursor runs once after the OS batch when the current hit and capture
+      // are available. Enter/leave notifications may belong to the old owner.
       return false;
 
     }

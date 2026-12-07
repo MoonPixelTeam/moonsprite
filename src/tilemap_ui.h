@@ -3,7 +3,6 @@
 #include "native_preferences_language.h"
 #include "lua_script_numeric_widgets.h"
 #include "javascript_text.h"
-#include "ui/tooltips.h"
 #include "tileset_management_panel.h"
 #include "native_widgets.h"
 #include "canvas_renderer.h"
@@ -64,7 +63,7 @@ public:
   setAutoRemap(false);setWantFocus(true);name_=new PixelEntry(font,skin);name_->setMaxTextLength(96);name_->setText(utf8Text(defaultName_));name_->accept=[this]{submit();};sets_=new PixelDropdown(font,skin);std::vector<std::u32string> names{text(U"layers.newFreeTileSet",U"新增瓦片集")};sets_->optionTooltips.push_back(utf8Text(text(U"layers.newFreeTileSetDescription",U"为此图层创建独立的瓦片集。")));
   for(const auto& l:doc.timeline().state().layers)if(l.kind=="free-tile"&&l.freeTiles&&std::find(ids_.begin(),ids_.end(),l.freeTiles->setId)==ids_.end()){ids_.push_back(l.freeTiles->setId);names.push_back(l.name);auto count=text(U"layers.freeTileSetSourceCount",U"{count} 个源瓦片");if(auto at=count.find(U"{count}");at!=std::u32string::npos)count.replace(at,7,unicodeText(std::to_string(l.freeTiles->sources.size())));sets_->optionTooltips.push_back(utf8Text(count));}
   sets_->setOptions(names);sets_->setSelectedIndex(0);sets_->changed=[this](int){const auto r=bounds();const auto size=minimumDialogSize(r.w);setBounds({r.x,r.y,size.w,size.h});};close_=new PixelButton(font,skin,U"",[this]{if(!submitting_)closeWindow(nullptr);});close_->iconSkin=&icons;close_->icon="close";close_->skinStyle="icon_button";ok_=new PixelButton(font,skin,text(U"layers.createFreeTile",U"创建"),[this]{submit();});ok_->iconSkin=&icons;ok_->icon="freeTile";ok_->iconWithCaption=true;cancel_=new PixelButton(font,skin,text(U"common.cancel",U"取消"),[this]{if(!submitting_)closeWindow(nullptr);});for(ui::Widget* w:std::array<ui::Widget*,5>{name_,sets_,close_,ok_,cancel_})addChild(w);
-  auto tips=new ui::TooltipManager;addChild(tips);tips->addTooltipFor(close_,utf8Text(text(U"common.close",U"关闭")));
+
  }
  gfx::Size minimumDialogSize(int requested)const override{const int width=std::max({260,font_.measure(nameLabel_)+12,font_.measure(setLabel_)+12,font_.measure(ok_->caption)+font_.measure(cancel_->caption)+58});return {width*uiScale,(footerY(std::max(width,requested/uiScale))+textControlHeight+6)*uiScale};}
  void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());const auto r=bounds();const int w=r.w/uiScale;layoutHeaderButton(close_);auto place=[&](ui::Widget* c,int x,int y,int width){c->setBounds({r.x+x*uiScale,r.y+y*uiScale,width*uiScale,textControlHeight*uiScale});};place(name_,6,DialogLayout::field(),w-12);place(sets_,6,DialogLayout::field(1),w-12);const int y=footerY(w),okWidth=font_.measure(ok_->caption)+34,cancelWidth=font_.measure(cancel_->caption)+18;place(cancel_,w-8-okWidth-cancelWidth,y,cancelWidth);place(ok_,w-6-okWidth,y,okWidth);}

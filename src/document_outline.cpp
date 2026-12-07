@@ -1,3 +1,4 @@
+#include "raster_memory.h"
 #include "document.h"
 #include "outline_samples.h"
 #include "raster_pixel_edit.h"
@@ -9,7 +10,7 @@ Document::OutlineTask Document::captureOutlineTask(const OutlineSettings& settin
  // Capture a stable source without clearing a previously published live
  // outline adjustment. The editor owns gesture completion before scheduling.
  std::uint64_t bytes=0;for(const auto& c:timeline_.state().cels)if(c.surface)bytes+=std::uint64_t(c.surface->pixels.size())*sizeof(Pixel);for(const auto& m:timeline_.state().masks)bytes+=std::uint64_t(m.mask.surface.pixels.size())*sizeof(Pixel);for(const auto& set:timeline_.state().tilesets)bytes+=std::uint64_t(set.pixels.size())*sizeof(Pixel);
- if(bytes>256ull*1024*1024/5||indexed_adjustment::paletteBytes(palette_)>(256ull*1024*1024-bytes*5)/3)throw std::length_error("Outline preview exceeds working memory limit");
+ if(bytes>raster_memory::byteLimit()/5||indexed_adjustment::paletteBytes(palette_)>(raster_memory::byteLimit()-bytes*5)/3)throw std::length_error("Outline preview exceeds working memory limit");
  auto draft=std::make_shared<Document>(1,1);draft->pixelFormat_=pixelFormat_;draft->colorMode_=colorMode_;draft->palette_=palette_;draft->width_=width_;draft->height_=height_;draft->timeline_=timeline_;draft->activeLayerId_=activeLayerId_;draft->activeFrameId_=activeFrameId_;draft->setSelectionValue(selection_);draft->timelineSelection_=timelineSelection_;draft->selectedFrames_=selectedFrames_;draft->selectedGroupIds_=selectedGroupIds_;draft->selectedGroupId_=selectedGroupId_;draft->activeMaskId_=activeMaskId_;draft->maskIsolated_=maskIsolated_;
  return {std::move(draft),identity_,revision_,settings,masks,boundary,false};
 }
@@ -77,7 +78,7 @@ bool Document::outlinePixels(const OutlineSampling& settings,Pixel color,bool sm
   timeline::Surface blank;blank.width=blank.height=1;blank.pixels.resize(1);if(colorMode_==color_mode::Mode::Indexed)blank.format=timeline::RasterFormat::Indexed;created->surface=std::move(blank);prepared.push_back({created->id,&*created->surface,false});
  }
  if(prepared.empty())return false;
- constexpr std::uint64_t limit=256ull*1024*1024;std::uint64_t used=0;auto charge=[&](std::uint64_t bytes){if(bytes>limit-used)throw std::length_error("Outline exceeds working memory limit");used+=bytes;};
+ const std::uint64_t limit=raster_memory::byteLimit();std::uint64_t used=0;auto charge=[&](std::uint64_t bytes){if(bytes>limit-used)throw std::length_error("Outline exceeds working memory limit");used+=bytes;};
  for(const auto& c:timeline_.state().cels)if(c.surface)charge(std::uint64_t(c.surface->pixels.size())*sizeof(Pixel));for(const auto& set:timeline_.state().tilesets)charge(std::uint64_t(set.pixels.size())*sizeof(Pixel));
  for(const auto& slot:timeline_.state().masks)charge(std::uint64_t(slot.mask.surface.pixels.size())*sizeof(Pixel)*3);
  const bool indexed=colorMode_==color_mode::Mode::Indexed;charge(indexed_adjustment::paletteBytes(palette_)*3);charge(std::uint64_t(palette_.entries.size())*128);const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);

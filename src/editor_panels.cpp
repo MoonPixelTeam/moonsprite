@@ -18,6 +18,7 @@
 #include "floating_panel_geometry.h"
 #include "popup_panel_sizes.h"
 #include "dialog_background.h"
+#include "modal_shade.h"
 #include "interaction_profile.h"
 #include "free_tile_instances_panel.h"
 #include <unordered_set>
@@ -30,55 +31,7 @@ struct StrokeTimelineRefresh final:ui::Property {
  bool queued=false;
  StrokeTimelineRefresh():ui::Property("moonsprite.stroke-timeline-refresh"){}
 };
-// Compose independently of workspace paint. The home banner and other retained
-// surfaces can repaint while an embedded dialog is open.
-struct EmbeddedDialogShade final:ui::Property {
- static constexpr auto key="moonsprite.embedded-dialog-shade";
- Editor& owner;
- ui::Timer timer;
- ui::Display* attached=nullptr;
- ui::UILayerRef layer;
- gfx::Rect dialog;
- ui::Window* foreground = nullptr;
- gfx::Region clip;
- explicit EmbeddedDialogShade(Editor& editor):ui::Property(key),owner(editor),timer(16,&editor){
-  timer.Tick.connect([this]{sync();});timer.start();
- }
- ~EmbeddedDialogShade(){timer.stop();detach();}
- void detach(){
-  if(attached&&layer)attached->removeLayer(layer);
-  attached=nullptr;layer.reset();clip.clear();
- }
- void sync(){
-  auto display=owner.display();
-  if(!display||!owner.isVisible()){detach();return;}
-  if(attached!=display)detach();
-  auto area=owner.bounds();area&=display->bounds();
-  gfx::Region next(area);
-  next-=gfx::Region(foreground ? foreground->bounds() : dialog);
-  for(auto window:display->getWindows())
-    if(window!=owner.window()&&window->isVisible())next-=gfx::Region(window->bounds());
-  if(next.isEmpty()){detach();return;}
-  if(!layer||layer->bounds()!=area){
-   detach();
-   auto surface=os::instance()->makeRgbaSurface(area.w,area.h);
-   surface->clear();
-   surface->drawRect(gfx::Rect(0,0,area.w,area.h),os::Paint(gfx::rgba(0,0,0,115)));
-   layer=ui::UILayer::Make();layer->setSurface(surface);layer->setPosition(area.origin());
-   os::Paint blend;blend.blendMode(os::BlendMode::SrcOver);layer->setPaint(blend);
-   attached=display;display->addLayer(layer);
-  }
-  if(!std::equal(clip.begin(),clip.end(),next.begin(),next.end())){
-   gfx::Region damage,uncovered;
-   damage.createSubtraction(clip,next);
-   uncovered.createSubtraction(next,clip);
-   damage|=uncovered;
-   clip=std::move(next);
-   layer->setClipRegion(clip);
-   for(const auto& rect:damage)display->dirtyRect(rect);
-  }
- }
-};
+using EmbeddedDialogShade=ModalShade;
 
 }  // namespace
 
@@ -777,7 +730,8 @@ void Editor::layoutGestureColumns(int id,bool all,const panels::Geometry* previo
         layoutDocumentPanes();
         if(before.canvas.x!=after.canvas.x||before.canvas.w!=after.canvas.w)
           layoutToolOptions();
-        constrainCanvas();
+        // Dock resizing changes the visible crop, not the artwork transform.
+        layoutCanvasScrollBars();
         damage|=gfx::Region(coverage);
       }
       if(damage.isEmpty())return;
@@ -810,7 +764,7 @@ void Editor::updatePanelGesture(gfx::Point pointer) {
 
     d.moved=true;initializeDocking();const auto rc=uiLogical(bounds());
 
-    if(d.edges>=16){const auto previous=columnGeometry(uiLogical(clientBounds()));const auto resizedDock=docking_.groups[docking_.groupOf(d.id)].dock;for(auto& group:docking_.groups)if(group.dock==resizedDock)group.fixedExtent=0;if((d.edges==128&&std::abs(delta.y)>uiScale)||(d.edges==256&&std::abs(delta.x)>uiScale))docking_.releaseLockedExtents(resizedDock);const int dx=delta.x/uiScale,dy=delta.y/uiScale;
+    if(d.edges>=16){const auto pinnedCanvas=currentView().canvas.origin();const auto pinnedOrigin=currentView().rotation.forward({currentView().canvas.x,currentView().canvas.y},canvasRotationPivot());const auto previous=columnGeometry(uiLogical(clientBounds()));const auto resizedDock=docking_.groups[docking_.groupOf(d.id)].dock;for(auto& group:docking_.groups)if(group.dock==resizedDock)group.fixedExtent=0;if((d.edges==128&&std::abs(delta.y)>uiScale)||(d.edges==256&&std::abs(delta.x)>uiScale))docking_.releaseLockedExtents(resizedDock);const int dx=delta.x/uiScale,dy=delta.y/uiScale;
 
       if(d.edges==16)docking_.leftWidth=std::clamp(d.before.leftWidth+dx,96,4096);
 
@@ -828,7 +782,9 @@ void Editor::updatePanelGesture(gfx::Point pointer) {
 
       }
 
-      layoutGestureColumns(d.id,true,&previous);return;
+      layoutGestureColumns(d.id,true,&previous);
+      const auto restored=runtimePreferences_.index("editing.rotationIndicatorPosition.Select")==1?view::Point{pinnedCanvas.x,pinnedCanvas.y}:currentView().rotation.inverse(pinnedOrigin,canvasRotationPivot());
+      currentView().canvas.x=restored.x;currentView().canvas.y=restored.y;layoutCanvasScrollBars();return;
 
     }
 
@@ -894,6 +850,14 @@ void Editor::updatePanelGesture(gfx::Point pointer) {
   }
 
 bool Editor::dispatchPanelGesture(ui::Message* msg){
+ // Document dividers/headers and inactive floating canvases own their press
+ // before any covered inspector can start scrolling or moving.
+ if(msg->type()==ui::kMouseDownMessage&&pending_==Pending::None&&!hasCapture()){
+  if(processDocumentPanes(msg))return true;
+  const auto point=static_cast<ui::MouseMessage*>(msg)->position();
+  if(frontWidgetAt(point,false)==this)for(const auto& pane:documentPanes_.floating)
+   if(gfx::Rect(int(pane.initial.left),int(pane.initial.top),int(pane.initial.width),int(pane.initial.height)).contains(point))return false;
+ }
  if(advancedActive()&&pending_==Pending::None&&panelGesture_.id<0&&sizeDrag_==SizeDrag::None)return false;
  if(auto mouse=dynamic_cast<ui::MouseMessage*>(msg);mouse&&msg->type()==ui::kMouseDownMessage&&pending_==Pending::None&&!hasCapture()){
   std::vector<ui::Widget*> widgets(children().begin(),children().end());
@@ -1174,6 +1138,10 @@ void Editor::layoutCanvasScrollBars() {
   bar->setVisible(!getProperty("moonsprite.pane-return-preview."+std::to_string(currentDocument().identity()))&&documentOpen_&&!homeOpen_&&(vertical?r.w<full.w:r.y2()<full.y2()));bar->setEnabled(pending_==Pending::None&&!currentDocument().active());
  };
  configure(canvasHorizontal_,false);configure(canvasVertical_,true);
+ // A captured canvas pan changes only the current view's scrollbar values.
+ // Other panes, ownership and visibility cannot change until capture ends;
+ // finishPan performs the full reconciliation (including cancel/release).
+ if(navigation_.pan_.active&&hasCapture()&&!getProperty("moonsprite.pan-layout-reference"))return;
  for(auto it=state->bars.begin();it!=state->bars.end();){
   if(std::none_of(projects_.begin(),projects_.end(),[&](const auto& owner){return owner->value->identity()==it->first;})){
    for(auto bar:it->second){removeChild(bar);delete bar;}it=state->bars.erase(it);
@@ -1714,7 +1682,7 @@ void Editor::onResize(ui::ResizeEvent& ev) {
     pickerOpen_.fill(false);
 
     restoreAdvancedVisibility();
-    const auto oldView=canvasViewport();const auto oldCanvas=currentView().canvas.origin();const bool positioned=!currentView().canvas.isEmpty();const auto previousWindow=floatingArea(uiLogical(bounds()));
+    const auto oldView=canvasViewport();const auto oldCanvas=currentView().canvas.origin();const auto pinnedOrigin=currentView().rotation.forward({currentView().canvas.x,currentView().canvas.y},canvasRotationPivot());const bool positioned=!currentView().canvas.isEmpty();const auto previousWindow=floatingArea(uiLogical(bounds()));
 
     setBoundsQuietly(ev.bounds());const auto rc=uiLogical(bounds());
 
@@ -1754,9 +1722,15 @@ void Editor::onResize(ui::ResizeEvent& ev) {
     }
     const auto l=workspaceLayout(rc);
 
-    if(positioned){const auto nextView=canvasViewport();const auto delta=nextView.center()-oldView.center();currentView().canvas.offset(motion?delta-(currentView().canvas.origin()-oldCanvas):delta);
-
-      if(navigation_.pan_.active){navigation_.pan_.origin.x+=delta.x;navigation_.pan_.origin.y+=delta.y;}}
+    if(positioned){const auto nextView=canvasViewport();const auto delta=nextView.center()-oldView.center();
+      if(viewportChanged){
+        currentView().canvas.offset(motion?delta-(currentView().canvas.origin()-oldCanvas):delta);
+        if(navigation_.pan_.active){navigation_.pan_.origin.x+=delta.x;navigation_.pan_.origin.y+=delta.y;}
+      }else{
+        const auto restored=runtimePreferences_.index("editing.rotationIndicatorPosition.Select")==1?view::Point{oldCanvas.x,oldCanvas.y}:currentView().rotation.inverse(pinnedOrigin,canvasRotationPivot());
+        currentView().canvas.x=restored.x;currentView().canvas.y=restored.y;
+      }
+    }
 
     const int actionSize=UiSpacing::iconSize;
     const int actionGroupWidth=4*actionSize-3;
@@ -1904,6 +1878,15 @@ void Editor::compositeControl(ui::Widget& widget,ui::PaintEvent& ev,const std::f
       if(g.getClipBounds().isEmpty()){g.restoreClip();return;}
 
       auto paintControl=[&]{
+        // A single panel title is ink over its shared header material. Restore
+        // that material before the label's independent repaint, never a patch
+        // of generic panel/background color behind the caption.
+        if(id>=0&&&widget==dockingTabs_[id])if(auto label=dynamic_cast<PixelButton*>(&widget);label&&label->labelOnly&&label->transparentLabel){
+          ui::Graphics header(g.display(),base::AddRef(g.getInternalSurface()),bounds().x,bounds().y);
+          header.saveClip();header.clipRect(g.getClipBounds().offset(widget.bounds().origin()-bounds().origin()));
+          {UiPaintScale scale(header);ColumnChrome::paint(skin_,header,uiLogical(toDisplay(columnFrame(id)).offset(-bounds().origin())),columnFloating(id));}
+          header.restoreClip();paint();return;
+        }
         // A modal child repaint must first restore the actual dialog material.
         // Otherwise its alpha corners blend against stale pixels from an older state.
         if(pending_!=Pending::None&&!widget.isTransparent()&&modalControl(&widget)&&&widget!=modalSurface_){
@@ -1918,7 +1901,15 @@ void Editor::compositeControl(ui::Widget& widget,ui::PaintEvent& ev,const std::f
 
           ui::Graphics background(g.display(),base::AddRef(g.getInternalSurface()),bounds().x,bounds().y);
 
-          background.saveClip();background.clipRegion(clip);paintCanvasBackdrop(background);paintCanvas(background);background.restoreClip();
+          background.saveClip();background.clipRegion(clip);
+          // Resolve the document host before restoring translucent control
+          // corners. The active canvas can belong to a different pane, and
+          // its workspace backdrop must never cover a floating host.
+          if(!paneOwner.empty()){
+            background.fillRect(skin_["background"],clip.bounds());
+            paintDocumentPanes(background);
+          }else{paintCanvasBackdrop(background);paintCanvas(background);}
+          background.restoreClip();
 
           paint();return;
 

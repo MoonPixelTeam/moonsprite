@@ -1,3 +1,5 @@
+#include "selection_region_fast.h"
+#include "raster_memory.h"
 #include "document.h"
 #include "raster_geometry.h"
 #include "layer_compositor.h"
@@ -12,10 +14,10 @@ namespace {
 bool indexedFill(const Document& d){return d.activeMaskId().empty()&&d.layer().kind.empty()&&(d.activeSurfaceIfPresent()?d.activeSurfaceIfPresent()->format==timeline::RasterFormat::Indexed:d.colorMode()==color_mode::Mode::Indexed);}
 RasterColorContext fillColors(const Document& d){return {d.palette().entries,d.palette().order(),d.colorMode(),d.pixelFormat()};}
 std::optional<SelectionMask> fillRegion(const std::vector<Pixel>& storage,int w,int h,int x,int y,WandOptions options,const std::optional<SelectionMask>& selection,const RasterColorContext* colors){
- if(!colors)return magicWandSelection(storage,w,h,x,y,options,selection);
+ if(!colors)return fastRegionSelection(storage,w,h,x,y,options,selection);
  const auto target=storage[std::size_t(y)*w+x];const auto targetColor=colors->toolColor(timeline::RasterFormat::Indexed,target);const int tolerance=std::clamp(options.tolerance,0,255);
  std::vector<Pixel> matching;matching.reserve(storage.size());for(auto value:storage){bool match=value==target;if(tolerance){const auto color=colors->toolColor(timeline::RasterFormat::Indexed,value);int difference=0;for(int shift:{0,8,16,24})difference=std::max(difference,std::abs(int((color>>shift)&255)-int((targetColor>>shift)&255)));match=difference<=tolerance;}matching.push_back(match?0xffffffffu:0xff000000u);}
- options.tolerance=0;return magicWandSelection(matching,w,h,x,y,options,selection);
+ options.tolerance=0;return fastRegionSelection(matching,w,h,x,y,options,selection);
 }
 // One compiled point sampler per symmetric transaction; only its bounds are
 // fixed. Preview colors below follow every write, including shared owners.
@@ -52,7 +54,7 @@ void visitLiveFill(int w,int h,Point seed,WandOptions options,const std::optiona
 }
 std::vector<Pixel> Document::sparseFillCanvas(const timeline::Surface& source)const{
  raster::validate(source);raster::coordinate(std::int64_t(source.offsetX)+source.width);raster::coordinate(std::int64_t(source.offsetY)+source.height);
- constexpr std::size_t limit=256*1024*1024;const auto bytes=std::size_t(width_)*height_*sizeof(Pixel);std::size_t used=0;
+ const std::size_t limit=raster_memory::byteLimit();const auto bytes=std::size_t(width_)*height_*sizeof(Pixel);std::size_t used=0;
  for(const auto& c:timeline_.state().cels)if(c.surface){if(c.surface->pixels.size()>(limit-used)/sizeof(Pixel))throw std::length_error("Fill exceeds document pixel budget");used+=c.surface->pixels.size()*sizeof(Pixel);}
  if(bytes>limit-used)throw std::length_error("Fill staging exceeds document pixel budget");std::vector<Pixel> out(std::size_t(width_)*height_);
  const auto left=std::max<std::int64_t>(0,source.offsetX),top=std::max<std::int64_t>(0,source.offsetY),right=std::min<std::int64_t>(width_,std::int64_t(source.offsetX)+source.width),bottom=std::min<std::int64_t>(height_,std::int64_t(source.offsetY)+source.height);
@@ -62,7 +64,7 @@ bool Document::commitSparseFill(Edit edit,const std::vector<Pixel>& canvas,Spars
  const bool changed=!edit.contentHistory.runs.empty()||!edit.pixels.empty()||edit.contentHistory.dense||!edit.children.empty();if(!changed&&!geometry.expanded){change_={};return false;}
  const auto resolution=timeline_.resolveSurface(cel().id);if(resolution.issue!=timeline::LinkIssue::None||!resolution.source||!resolution.surface)throw std::logic_error("Invalid sparse fill owner");const auto& source=*resolution.surface;if(canvas.size()!=std::size_t(width_)*height_)throw std::logic_error("Invalid fill staging");
  std::optional<timeline::Surface> candidate;
- if(geometry.expanded){constexpr std::size_t limit=256*1024*1024;std::size_t used=canvas.size()*sizeof(Pixel);for(const auto& c:timeline_.state().cels)if(c.surface){if(c.surface->pixels.size()>(limit-used)/sizeof(Pixel))throw std::length_error("Fill expansion exceeds pixel budget");used+=c.surface->pixels.size()*sizeof(Pixel);}
+ if(geometry.expanded){const std::size_t limit=raster_memory::byteLimit();std::size_t used=canvas.size()*sizeof(Pixel);for(const auto& c:timeline_.state().cels)if(c.surface){if(c.surface->pixels.size()>(limit-used)/sizeof(Pixel))throw std::length_error("Fill expansion exceeds pixel budget");used+=c.surface->pixels.size()*sizeof(Pixel);}
   if(source.width==1&&source.height==1){auto placeholderSource=source;placeholderSource.pixels[0]=geometry.discardPlaceholder?0:source.format==timeline::RasterFormat::Indexed?source.pixels[0]:(source.pixels[0]|0xff000000u);candidate=raster::expanded(placeholderSource,{0,0,width_,height_},limit-used);}else candidate=raster::expanded(source,{0,0,width_,height_},limit-used);
  }
  const auto& target=candidate?*candidate:source;const PixelAddressSpace address{width_,height_,raster::coordinate(std::int64_t(target.storageOriginX.value_or(0))-target.offsetX),raster::coordinate(std::int64_t(target.storageOriginY.value_or(0))-target.offsetY)};
@@ -118,7 +120,19 @@ bool Document::fillCanvasAt(std::vector<Pixel>& storage,Point point,Pixel color,
  try{
   const bool compact=storage.size()>=512*512&&!options.visibleLayers&&options.connectivity==4&&options.tolerance==0&&!(options.contiguous&&options.gapClosing);
   if(reference&&(!options.contiguous||!options.gapClosing)){visitLiveFill(width_,height_,point,options,selection_,allowed,*reference,[&](int x,int y){const auto i=std::size_t(y)*width_+x;const auto before=storage[i];run(i,1,before,paint(before));});}
-  else if(compact){auto matches=[&](std::size_t i){return storage[i]==target&&allowed(int(i%width_),int(i/width_))&&(!selection_||selectionContains(selection_,int(i%width_),int(i/width_)));};
+  else if(compact&&!std::getenv("MOONSPRITE_TOOL_REFERENCE")){
+   // Bounds and mask row are resolved once per scanline, never by dividing
+   // the absolute pixel index for each neighbour test.
+   int left=0,top=0,right=width_,bottom=height_;
+   if(selection_){left=std::max(left,selection_->x);top=std::max(top,selection_->y);right=int(std::min<std::int64_t>(right,std::int64_t(selection_->x)+selection_->width));bottom=int(std::min<std::int64_t>(bottom,std::int64_t(selection_->y)+selection_->height));}
+   if(sparseSource&&geometry&&!geometry->expanded){left=std::max(left,sparseSource->offsetX);top=std::max(top,sparseSource->offsetY);right=int(std::min<std::int64_t>(right,std::int64_t(sparseSource->offsetX)+sparseSource->width));bottom=int(std::min<std::int64_t>(bottom,std::int64_t(sparseSource->offsetY)+sparseSource->height));}
+   auto scan=[&](int y,int from,int to,auto&& emit){if(y<top||y>=bottom)return;from=std::max(left,from);to=std::min(right,to);const auto offset=std::size_t(y)*width_;const auto* mask=selection_&&!selection_->mask.empty()?selection_->mask.data()+std::size_t(y-selection_->y)*selection_->width:nullptr;
+    auto matches=[&](int x){return storage[offset+x]==target&&(!mask||mask[x-selection_->x]==1);};
+    while(from<to){while(from<to&&!matches(from))++from;const int start=from;while(from<to&&matches(from))++from;if(from>start)emit(start,from);}
+   };
+   if(!options.contiguous){for(int y=top;y<bottom;++y)scan(y,left,right,[&](int l,int r){run(std::size_t(y)*width_+l,r-l,target,next);});}
+   else{std::vector<Point> queue{point};while(!queue.empty()){const auto p=queue.back();queue.pop_back();if(p.x<left||p.x>=right||p.y<top||p.y>=bottom)continue;const auto offset=std::size_t(p.y)*width_;const auto* mask=selection_&&!selection_->mask.empty()?selection_->mask.data()+std::size_t(p.y-selection_->y)*selection_->width:nullptr;auto matches=[&](int x){return storage[offset+x]==target&&(!mask||mask[x-selection_->x]==1);};if(!matches(p.x))continue;int l=p.x,r=p.x+1;while(l>left&&matches(l-1))--l;while(r<right&&matches(r))++r;run(offset+l,r-l,target,next);for(int y:{p.y-1,p.y+1})scan(y,l,r,[&](int from,int){queue.push_back({from,y});});}}
+  }else if(compact){auto matches=[&](std::size_t i){return storage[i]==target&&allowed(int(i%width_),int(i/width_))&&(!selection_||selectionContains(selection_,int(i%width_),int(i/width_)));};
    if(!options.contiguous){for(int y=0;y<height_;++y){std::size_t i=std::size_t(y)*width_,end=i+width_;while(i<end){while(i<end&&!matches(i))++i;if(i==end)break;const auto left=i++;while(i<end&&matches(i))++i;run(left,i-left,target,next);}}}
    else if(!selection_&&(!sparseSource||geometry->expanded||(sparseSource->offsetX<=0&&sparseSource->offsetY<=0&&std::int64_t(sparseSource->offsetX)+sparseSource->width>=width_&&std::int64_t(sparseSource->offsetY)+sparseSource->height>=height_))&&std::all_of(storage.begin(),storage.end(),[&](Pixel p){return p==target;})){for(int y=0;y<height_;++y)run(std::size_t(y)*width_,width_,target,next);}
    else{std::vector<std::size_t> stack{seed};auto neighbor=[&](std::ptrdiff_t l,std::ptrdiff_t r){if(l<0||r>std::ptrdiff_t(storage.size()))return;while(l<r){while(l<r&&!matches(std::size_t(l)))++l;if(l==r)break;stack.push_back(std::size_t(l++));while(l<r&&matches(std::size_t(l)))++l;}};while(!stack.empty()){auto i=stack.back();stack.pop_back();if(!matches(i))continue;const auto row=i-i%width_;auto l=i,r=i+1;while(l>row&&matches(l-1))--l;while(r<row+width_&&matches(r))++r;run(l,r-l,target,next);neighbor(std::ptrdiff_t(l)-width_,std::ptrdiff_t(r)-width_);neighbor(l+width_,r+width_);}}
@@ -214,7 +228,7 @@ bool Document::eraseMatchingColor(Point point,WandOptions options,bool preview){
  else{source.resize(std::size_t(width_)*height_);for(int y=0;y<height_;++y)for(int x=0;x<width_;++x){const auto index=raster::worldIndex(targetSurface,x,y);if(index)source[std::size_t(y)*width_+x]=colors->toolColor(targetSurface.format,targetSurface.pixels[*index]);}}
  // Legacy matches the full source first, then intersects the existing selection.
  // A selection must not become an artificial connectivity barrier.
- const auto matched=magicWandSelection(source,width_,height_,point.x,point.y,options);if(!matched)return false;
+ const auto matched=fastRegionSelection(source,width_,height_,point.x,point.y,options);if(!matched)return false;
  // Legacy clearSelection clips to the original visible content bounds. Hidden
  // or unknown words inside those bounds are cleared too; outside words stay.
  int left=targetSurface.width,top=targetSurface.height,right=0,bottom=0;

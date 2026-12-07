@@ -3,9 +3,12 @@
 #include <fstream>
 #include "layer_blend.h"
 #include "raster_snapshot.h"
+#include "layer_move_composite_cache.h"
+#include "layer_style_sampler.h"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
+#include <cstdlib>
 using namespace moon;using namespace moon::timeline;
 #define CHECK(x) do{if(!(x))throw std::runtime_error(#x);}while(false)
 namespace {
@@ -16,6 +19,38 @@ State pair(){State s;s.layers={{"child",U"child"},{"base",U"base"}};s.layers[0].
 Pixel render(const State& s){return compositeNormalRegion(Timeline(s),"a",{0,0,1,1})[0];}
 }
 int main(){try{
+ {
+  Surface source{31,27,-3,4};source.pixels.resize(31*27);for(std::size_t i=0;i<source.pixels.size();++i)source.pixels[i]=(unsigned(i%7==0?0:i%3==0?128:255)<<24)|unsigned(i*7711&0xffffff);
+  auto read=[&](int x,int y){return raster::readWorld(source,x,y);};StyleCoverageScope::Store store;StyleCoverageScope scope(store);
+  for(int kind=0;kind<6;++kind)for(int radius:{1,3,7}){
+   ColorOverlayStyle style;style.overlayEnabled=true;style.color=0x81776655;
+   if(kind==0||kind==5){style.shadow.enabled=true;style.shadow.blur=radius;style.shadow.offsetX=-4;style.shadow.offsetY=3;}
+   if(kind==1||kind==5){style.innerGlow.enabled=true;style.innerGlow.size=radius;}
+   if(kind>=2&&kind<=4){style.stroke.enabled=true;style.stroke.size=radius;style.stroke.kernel=kind-1;style.stroke.directions=kind==2?255:kind==3?24:66;style.stroke.position=2;}
+   auto coverage=prepareStyleCoverage(source,-10,-5,48,44,style,read);CHECK(coverage);LayerStyleSampler sample(style);
+   for(int y=0;y<44;++y)for(int x=0;x<48;++x){const int wx=x-10,wy=y-5;CHECK(sample.sample(read(wx,wy),wx,wy,-3,4,31,27,read)==sample.sample(read(wx,wy),wx,wy,-3,4,31,27,read,nullptr,styleCoverageAt(coverage.get(),std::size_t(y)*48+x)));}
+  }
+ }
+ { // Optimized rows retain scalar rounding, hidden RGB, blend and style order.
+  for(int kind=0;kind<6;++kind)for(int blend=0;blend<2;++blend){
+   State s;s.frames={{"a",100}};s.canvasWidth=128;s.canvasHeight=96;s.layers={{"fx",U"fx"},{"base",U"base"}};
+   s.layers[0].opacity=.67;s.layers[0].blendMode=blend?"multiply":"normal";
+   Surface raster{73,51,-9,7};raster.pixels.resize(73*51);for(std::size_t i=0;i<raster.pixels.size();++i)raster.pixels[i]=(i%5?0x80000000u:0)|unsigned(i*7919&0xffffff);
+   s.cels.push_back({"fx:a","fx","a",{},{},{},0,std::move(raster)});addCel(s,"base","a",0x80445566,96);
+   ColorOverlayStyle style;style.overlayEnabled=true;style.color=0x813399cc;
+   if(kind==1){style.gradientEnabled=true;style.gradientAngle=37;style.gradientFrom=0x80445566;style.gradientTo=0xc0aa9933;}
+   if(kind==2){style.shadow.enabled=true;style.shadow.blur=3;style.shadow.offsetX=-2;style.shadow.offsetY=4;}
+   if(kind==3){style.innerGlow.enabled=true;style.innerGlow.size=3;}
+   if(kind==4){style.stroke.enabled=true;style.stroke.position=2;style.stroke.size=3;style.stroke.smartHue=true;}
+   if(kind==5){style.gradientMapEnabled=true;style.gradientMap.dither=3;}
+   s.layers[0].layerStyles=style;Timeline document(std::move(s));
+   _putenv_s("MOONSPRITE_STYLE_RENDER_REFERENCE","1");const auto expected=compositeNormalRegion(document,"a",{-15,-4,143,104});
+   _putenv_s("MOONSPRITE_STYLE_RENDER_REFERENCE","");CHECK(compositeNormalRegion(document,"a",{-15,-4,143,104})==expected);
+   LayerMoveCompositeCache cache;cache.dynamicProperties=true;cache.owners={"fx:a"};{LayerMoveCompositeScope scope(&cache);CHECK(compositeNormalRegion(document,"a",{-15,-4,143,104})==expected);CHECK(compositeNormalRegion(document,"a",{-15,-4,143,104})==expected);}auto grouped=document.state();grouped.groups={group("pass-through")};grouped.layers[0].groupId="pass-through";Timeline groupedDocument(std::move(grouped));const auto groupedExpected=compositeNormalRegion(groupedDocument,"a",{-15,-4,143,104});cache.reset();{LayerMoveCompositeScope scope(&cache);CHECK(compositeNormalRegion(groupedDocument,"a",{-15,-4,143,104})==groupedExpected);CHECK(compositeNormalRegion(groupedDocument,"a",{-15,-4,143,104})==groupedExpected);}
+  }
+  State s;s.frames={{"a",100}};s.layers={{"fx",U"fx"}};Surface raster{700,500};raster.pixels.resize(350000);for(std::size_t i=0;i<raster.pixels.size();++i)raster.pixels[i]=(i%13?0xff000000u:0)|unsigned(i*12347&0xffffff);s.cels.push_back({"fx:a","fx","a",{},{},{},0,std::move(raster)});ColorOverlayStyle style;style.innerGlow.enabled=true;style.innerGlow.size=2;s.layers[0].layerStyles=style;Timeline document(std::move(s));
+  _putenv_s("MOONSPRITE_STYLE_RENDER_REFERENCE","1");const auto expected=compositeNormalRegion(document,"a",{0,0,700,500});_putenv_s("MOONSPRITE_STYLE_RENDER_REFERENCE","");CHECK(compositeNormalRegion(document,"a",{0,0,700,500})==expected);
+ }
  {auto s=pair();s.layers[0].blendMode="multiply";CHECK(render(s)==0xff000000);s.groups[0].opacity=.5;CHECK(render(s)==0xff008080);s.groups[0].opacity=1;s.groups[0].blendMode="multiply";s.layers[0].blendMode="normal";CHECK(render(s)==0xff000000);}
  {auto s=pair();s.layers[1].groupId="g";s.cels[0].surface->pixels[0]=white;s.cels[1].surface->pixels[0]=white;s.groups[0].opacity=.5;CHECK(render(s)==0x80ffffff);}
  {auto s=pair();s.groups.push_back(group("inner","g"));s.layers[0].groupId="inner";CHECK(render(s)==green);s.groups[0].visible=false;CHECK(render(s)==red);s.groups[0].visible=true;s.groups[0].locked=true;CHECK(render(s)==green);s.groups[1].visible=false;CHECK(render(s)==red);}

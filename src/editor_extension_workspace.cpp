@@ -1,6 +1,11 @@
 #include "editor.h"
 #include "extension_session_host.h"
 #include "extension_native_services.h"
+#include "canvas_reference_image.h"
+#include "image_export.h"
+#include "image_resize.h"
+#include <winrt/Windows.Security.Cryptography.Core.h>
+#include <winrt/Windows.Security.Cryptography.h>
 #include <sstream>
 #include <iomanip>
 
@@ -30,6 +35,18 @@ extension::WorkspaceServices Editor::extensionWorkspaceServices(){
  services.projects=[this]{std::vector<extension::ProjectSummary> result;if(!documentOpen_)return result;ensureProjects();result.reserve(projects_.size());for(std::size_t i=0;i<projects_.size();++i)result.push_back(summary(projectDocument(i)));return result;};
  services.active=[this]()->std::optional<extension::ProjectSummary>{if(!documentOpen_)return {};return summary(currentDocument());};
  services.activate=[this](const winrt::hstring& id){ensureProjects();for(std::size_t i=0;i<projects_.size();++i)if(workspaceText(std::to_string(projectDocument(i).identity()))==id){activateProject(i,false);return;}throw std::invalid_argument("工程不存在。");};
+ services.openImage=[this](const std::vector<std::uint8_t>& bytes,const winrt::hstring& name){
+  if(pending_!=Pending::None||historyGestureBusy()||gradientPending_)throw std::runtime_error("请先结束当前操作再打开社区作品。");
+  auto image=decodeCanvasReferenceImage(canvasReferenceDataUrl(bytes));
+  auto document=Document::fromImage(image.width,image.height,image.pixels,unicodeText(winrt::to_string(name)));
+  addProject(std::move(document));refresh();return summary(currentDocument());
+ };
+ services.exportImage=[this](const winrt::hstring& id,std::uint64_t revision){
+  if(!documentOpen_||pending_!=Pending::None||historyGestureBusy()||gradientPending_)throw std::runtime_error("请先结束当前操作再发布。");
+  const auto& doc=currentDocument();if(workspaceText(std::to_string(doc.identity()))!=id||doc.contentRevision()!=revision)throw std::runtime_error("工程已变化，请重新预览。");
+  if(doc.width()>4096||doc.height()>4096)throw std::runtime_error("测试站图片单边上限为4096像素。");
+  auto image=encodeStaticImagePng(doc);if(image.png.size()>10000000)throw std::runtime_error("PNG超过测试站10MB上限。");auto buffer=winrt::Windows::Security::Cryptography::CryptographicBuffer::CreateFromByteArray(image.png);auto hash=winrt::Windows::Security::Cryptography::Core::HashAlgorithmProvider::OpenAlgorithm(L"SHA256").HashData(buffer);const double previewScale=std::min(1.,160./std::max(image.width,image.height));const int pw=std::max(1,int(image.width*previewScale)),ph=std::max(1,int(image.height*previewScale));const auto preview=encodeRgbaImagePng(pw,ph,resizeImagePixels(image.pixels,image.width,image.height,pw,ph,ImageInterpolation::Nearest));return extension::ExportImageData{canvasReferenceDataUrl(image.png),winrt::to_string(winrt::Windows::Security::Cryptography::CryptographicBuffer::EncodeToHexString(hash)),canvasReferenceDataUrl(preview.png)};
+ };
  services.layers=[this]{std::vector<extension::LayerSummary> result;if(documentOpen_)for(auto it=currentDocument().timeline().state().layers.rbegin();it!=currentDocument().timeline().state().layers.rend();++it)result.push_back({workspaceText(it->id),workspaceText(utf8Text(it->name)),workspaceText(it->blendMode),it->visible,it->opacity});return result;};
  services.frames=[this]{std::vector<extension::FrameSummary> result;if(documentOpen_)for(const auto& frame:currentDocument().timeline().state().frames)result.push_back({workspaceText(frame.id),frame.duration});return result;};
  services.tool=[this]()->std::optional<winrt::hstring>{

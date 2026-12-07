@@ -1,3 +1,4 @@
+#include "raster_memory.h"
 // Legacy document-model.ts maskCoverageFromColor; animation.ts mask resolution; document-composite-mask.ts.
 #include "attached_mask_lookup.h"
 #include "raster_geometry.h"
@@ -69,7 +70,7 @@ void validateMasks(const State& state){
     if(slot.mask.surface.format!=RasterFormat::Rgba)
       throw std::invalid_argument("Attached masks require RGBA storage");
     bytes+=slot.mask.surface.pixels.size()*4;
-    if(bytes>256*1024*1024)throw std::length_error("Mask memory budget exceeded");
+    if(bytes>raster_memory::byteLimit())throw std::length_error("Mask memory budget exceeded");
   }
 
   AttachedMaskLookup masks(state);

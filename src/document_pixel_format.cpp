@@ -11,7 +11,7 @@ bool Document::convertColorMode(color_mode::Mode target){
  // Legacy visits displayed layers and cels, excluding masks and independent
  // tileset resources. Native displayed layers use the owning cel storage.
  const auto rasterBytes=history_storage::adjustmentStorageBudget(timeline_,3);
- std::size_t remaining=history_storage::adjustmentByteLimit-rasterBytes*3;
+ std::size_t remaining=history_storage::adjustmentByteLimit()-rasterBytes*3;
  auto reserve=[&](std::uint64_t bytes){if(bytes>remaining)throw std::length_error("Color mode resource snapshots exceed pixel budget");remaining-=std::size_t(bytes);};
  reserve(2*sheetImportFreeMetadataBytes(timeline_.state()));
  std::unordered_set<std::string> freeSets;

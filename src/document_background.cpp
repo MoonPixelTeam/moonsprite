@@ -1,3 +1,4 @@
+#include "raster_memory.h"
 #include "mask_resize.h"
 #include "document.h"
 #include "background_layer.h"
@@ -8,7 +9,7 @@
 #include <set>
 namespace moon {
 bool Document::resizeResourceImage(int width,int height,ImageInterpolation method){
- const auto& before=timeline_.state();const double sx=double(width)/width_,sy=double(height)/height_;std::size_t remaining=256u*1024*1024;
+ const auto& before=timeline_.state();const double sx=double(width)/width_,sy=double(height)/height_;std::size_t remaining=raster_memory::byteLimit();
  auto reserve=[&](std::uint64_t n){if(n>remaining)throw std::length_error("Image resize exceeds working pixel budget");remaining-=std::size_t(n);};
  reserve(4*sheetImportResourceBytes(before));std::set<std::string> freeSets,gridSets;
  auto scaled=[&](int n,double scale){const auto result=roundedImageResizeCoordinate(n*scale);if(!free_tiles::coordinate(result))throw std::length_error("Free tile resize coordinate exceeds range");return result;};
@@ -36,7 +37,7 @@ bool Document::resizeResourceImage(int width,int height,ImageInterpolation metho
 bool Document::resizeBackgroundCanvas(int width,int height,int dx,int dy,bool trim,std::optional<TransformPoint> pivot){
  // Reuse the existing structural transaction for mixed special/background
  // layers. Plan every canonical owner before copying or changing live state.
- constexpr std::uint64_t limit=256ull*1024*1024;std::uint64_t bytes=0;
+ const std::uint64_t limit=raster_memory::byteLimit();std::uint64_t bytes=0;
  auto reserve=[&](std::uint64_t n){if(n>limit-bytes)throw std::length_error("Canvas resize exceeds working pixel budget");bytes+=n;};
  const auto& before=timeline_.state();reserve(4*sheetImportResourceBytes(before));
  for(const auto& c:before.cels)if(c.surface)reserve(3ull*c.surface->pixels.size()*sizeof(Pixel));
@@ -50,7 +51,7 @@ bool Document::resizeBackgroundCanvas(int width,int height,int dx,int dy,bool tr
   else if(c.freeTiles){if(!layer.freeTiles)throw std::invalid_argument("Missing canvas free tile sources");const auto& sources=*layer.freeTiles;
    if(!sources.sources.empty()||!sources.legacyTilesetId.empty()){p.free=planFreeCanvas(s,width,height,dx,dy,width>width_||height>height_,trim);reserve(3ull*std::uint64_t(p.free->width)*p.free->height*sizeof(Pixel));}
    else p.raster=planCanvasResizeSurface(s,width,height,activeOwners.count(c.id)?dx:0,activeOwners.count(c.id)?dy:0,false);
-  }else if(layer.background){p.background=true;const auto& b=*layer.background;const auto repeat=b.mode=="preset"?backgroundPatternSize(b.pattern):std::pair<int,int>{b.repeatWidth?b.repeatWidth:width_,b.repeatHeight?b.repeatHeight:height_};if(repeat.first<1||repeat.second<1)throw std::invalid_argument("Invalid background repeat size");const auto left=-backgroundModulo(-std::int64_t(x),repeat.first),top=-backgroundModulo(-std::int64_t(y),repeat.second);const auto w=std::max<std::int64_t>(repeat.first,std::int64_t(width)-left),h=std::max<std::int64_t>(repeat.second,std::int64_t(height)-top);raster::coordinate(w);raster::coordinate(h);if(std::uint64_t(w)*h>64ull*1024*1024)throw std::length_error("Background pixel budget exceeded");reserve(3ull*std::uint64_t(w)*h*sizeof(Pixel));}
+  }else if(layer.background){p.background=true;const auto& b=*layer.background;const auto repeat=b.mode=="preset"?backgroundPatternSize(b.pattern):std::pair<int,int>{b.repeatWidth?b.repeatWidth:width_,b.repeatHeight?b.repeatHeight:height_};if(repeat.first<1||repeat.second<1)throw std::invalid_argument("Invalid background repeat size");const auto left=-backgroundModulo(-std::int64_t(x),repeat.first),top=-backgroundModulo(-std::int64_t(y),repeat.second);const auto w=std::max<std::int64_t>(repeat.first,std::int64_t(width)-left),h=std::max<std::int64_t>(repeat.second,std::int64_t(height)-top);raster::coordinate(w);raster::coordinate(h);if(std::uint64_t(w)*h>raster_memory::pixelLimit())throw std::length_error("Background pixel budget exceeded");reserve(3ull*std::uint64_t(w)*h*sizeof(Pixel));}
   else{p.raster=planCanvasResizeSurface(s,width,height,dx,dy,trim);if(p.raster.clipped)reserve(3ull*p.raster.bytes);}
   plans.push_back(std::move(p));
  }

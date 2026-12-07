@@ -25,7 +25,7 @@ template<class Edit> void validateSurfaceReplay(const timeline::Timeline& timeli
   // Observe final proposed offsets in the canonical budget calculation,
   // without publishing intermediate geometry. Repeated owners stay linear.
   std::size_t used=adjustmentStorageBudget(timeline,1,[&](const timeline::Surface& surface){const auto found=proposedOffsets.find(&surface);return found==proposedOffsets.end()?std::pair<int,int>{surface.offsetX,surface.offsetY}:found->second;});
-  for(const auto& change:e.contentHistory.surfaceChanges){if(e.snapshotHistory.beforeDimensions&&!timeline.findCelById(change.ownerId))continue;history_targets::requireSurfaceOwner(timeline,change.ownerId,true,"Invalid convolution history owner");const auto& desired=forward?change.after:change.before;raster::validate(desired);const auto bytes=convolutionSurfaceBytes(desired);if(bytes>adjustmentByteLimit-used)throw std::length_error("Convolution history restore exceeds pixel budget");used+=bytes;}
+  for(const auto& change:e.contentHistory.surfaceChanges){if(e.snapshotHistory.beforeDimensions&&!timeline.findCelById(change.ownerId))continue;history_targets::requireSurfaceOwner(timeline,change.ownerId,true,"Invalid convolution history owner");const auto& desired=forward?change.after:change.before;raster::validate(desired);const auto bytes=convolutionSurfaceBytes(desired);if(bytes>adjustmentByteLimit()-used)throw std::length_error("Convolution history restore exceeds pixel budget");used+=bytes;}
  }
 }
 }

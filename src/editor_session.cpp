@@ -47,14 +47,40 @@
 #include "native_ui_motion_widgets.h"
 #include "native_ui_motion_layers.h"
 #include "native_column_clip.h"
+#include "native_repaint_profile.h"
+#include "ui/move_region.h"
 
 namespace moon::editor {
 void closeTemporaryColumn(Editor&);
 namespace {
+// Latest pointer only, using the same native frame boundary as canvas pan.
+struct PanePointerDispatch final:ui::Property {
+ bool applying=false;
+ PanePointerDispatch():ui::Property("moonsprite.pane-pointer-dispatch"){}
+};
+bool queuePanePointer(ui::Widget& owner,ui::Message* message,const std::function<void(ui::Message*)>& route){
+ auto mouse=dynamic_cast<ui::MouseMessage*>(message);if(!mouse)return false;
+ auto state=std::dynamic_pointer_cast<PanePointerDispatch>(owner.getProperty("moonsprite.pane-pointer-dispatch"));
+ if(!state){state=std::make_shared<PanePointerDispatch>();owner.setProperty(state);}
+ if(state->applying)return false;
+ auto apply=[state,route](std::shared_ptr<ui::MouseMessage> event){
+  struct Restore{bool& flag;~Restore(){flag=false;}} restore{state->applying};state->applying=true;route(event.get());
+ };
+ if(message->type()==ui::kMouseMoveMessage&&mouse->display()){
+  auto event=std::make_shared<ui::MouseMessage>(ui::kMouseMoveMessage,*mouse,mouse->position());
+  NativePointerFrame::queue(owner,[apply,event]{apply(event);});return true;
+ }
+ if(message->type()==ui::kMouseUpMessage){
+  NativePointerFrame::flush(owner);
+  apply(std::make_shared<ui::MouseMessage>(ui::kMouseMoveMessage,*mouse,mouse->position()));
+  NativePointerFrame::flush(owner);
+ }
+ return false;
+}
 struct PaneHeaderDrag final:ui::Property {
  std::string document;gfx::Point start,last;bool moved=false;int direction=0;
  bool floating=false;int resizeEdges=0;gfx::Rect initialFrame;
- int action=0;gfx::Rect actionBounds;
+ int action=0;gfx::Rect actionBounds,feedbackBounds;
  std::optional<workspace::panes::Placement> placement;
  std::optional<workspace::panes::DockTarget> dockTarget;
  std::optional<int> returnIndex;
@@ -138,6 +164,10 @@ struct PaneSurfacePaint final:ui::Property {
 struct PaneCloseRange final:ui::Property {
  std::vector<std::string> documents;std::string waiting;ui::Timer timer;
  explicit PaneCloseRange(ui::Widget* owner):ui::Property("moonsprite.pane-close-range"),timer(16,owner){}
+};
+struct PaneResizeDamage final:ui::Property {
+ gfx::Rect area;
+ explicit PaneResizeDamage(gfx::Rect value):ui::Property("moonsprite.pane-resize-damage"),area(value){}
 };
 struct PaneMiddlePan final:ui::Property {
  std::weak_ptr<Document> document;CanvasPan motion;gfx::Rect viewport;
@@ -443,7 +473,7 @@ void Editor::floatDocumentPane(const std::string& id,gfx::Point anchor){
  const auto physical=uiPhysical(gfx::Rect(viewport.x+int(position.left),viewport.y+int(position.top),int(position.width),int(position.height)));
  documentPanes_.floatDocument(id,paneRect(physical));
  for(std::size_t i=0;i<projects_.size();++i)if(std::to_string(projectDocument(i).identity())==id){activateProject(i);break;}
- refresh();
+ refresh();layoutCanvasScrollBars();raiseDockWidgets();
 }
 std::string Editor::documentPaneAt(gfx::Point point)const{
  for(bool pinned:{true,false})for(auto it=documentPanes_.floating.rbegin();it!=documentPanes_.floating.rend();++it)if(it->pinned==pinned&&floatingPaneFrame(*it).contains(point))return documentPaneBounds(it->document).contains(point)?it->document:std::string{};
@@ -501,7 +531,7 @@ void Editor::returnFloatingDocumentPane(const std::string& id,std::optional<int>
  if(index)std::stable_sort(projects_.begin(),projects_.end(),[&](const auto& a,const auto& b){const auto rank=[&](const auto& s){return std::find(documentPanes_.open.begin(),documentPanes_.open.end(),std::to_string(s->value->identity()))-documentPanes_.open.begin();};return rank(a)<rank(b);});
  for(std::size_t i=0;i<projects_.size();++i)if(projects_[i]==activeSession_)activeProject_=i;
  for(std::size_t i=0;i<projects_.size();++i)if(std::to_string(projectDocument(i).identity())==documentPanes_.active){activateProject(i);break;}
- refresh();
+ refresh();layoutCanvasScrollBars();raiseDockWidgets();
 }
 void Editor::showDocumentPaneMenu(const std::string& id,gfx::Point point,bool floating){
  PixelMenu menu(skin_);
@@ -621,7 +651,12 @@ void Editor::layoutDocumentPanes(){
   if(documentOpen_){auto& previous=documentPaneViews_[currentDocument().identity()].bounds;const auto full=documentPaneBounds(documentPanes_.main);if(!previous.isEmpty()&&previous!=full)currentView().canvas.offset(full.center()-previous.center());previous=full;}syncEntrances();return;
  }
  for(const auto& session:projects_){if(!session->value)continue;const auto id=session->value->identity();const auto area=documentPaneBounds(std::to_string(id));if(area.isEmpty())continue;
-  auto& display=documentPaneViews_[id];if(!display.bounds.isEmpty()&&display.bounds!=area)session->view.canvas.offset(area.center()-display.bounds.center());else if(display.bounds.isEmpty())session->view.canvas.offset(area.center()-documentWorkspaceViewport().center());display.bounds=area;
+  auto& display=documentPaneViews_[id];if(!display.bounds.isEmpty()&&display.bounds!=area){
+    const bool resizingColumn=bool(documentPaneResize_)||(panelGesture_.id>=0&&panelGesture_.edges)||sizeDrag_==SizeDrag::DockWidth||sizeDrag_==SizeDrag::Timeline||sizeDrag_==SizeDrag::ColorSplit;
+    if(resizingColumn){
+      if(runtimePreferences_.index("editing.rotationIndicatorPosition.Select")!=1){const auto old=display.bounds.center(),next=area.center();const auto delta=session->view.rotation.inverse({double(next.x-old.x),double(next.y-old.y)},{0,0});session->view.canvas.offset(delta.x-(next.x-old.x),delta.y-(next.y-old.y));}
+    }else session->view.canvas.offset(area.center()-display.bounds.center());
+  }else if(display.bounds.isEmpty())session->view.canvas.offset(area.center()-documentWorkspaceViewport().center());display.bounds=area;
  }
  syncEntrances();
 }
@@ -662,6 +697,9 @@ void Editor::paintDocumentPanes(ui::Graphics& g){
    if(!pane.contains(damage)){
     const auto frame=gfx::Rect(physicalFrame).offset(-bounds().origin());
     g.saveClip();gfx::Region shell(frame);shell-=gfx::Region(gfx::Rect(pane).offset(-bounds().origin()));g.clipRegion(shell);
+    // FloatingColumnSurface is an opaque host. Start its translucent skin
+    // corners from a defined base instead of accumulating the previous frame.
+    g.fillRect(skin_["background"],frame);
     {
      UiPaintScale scale(g,frame.origin());const gfx::Rect local(0,0,frame.w/uiScale,frame.h/uiScale);
      ColumnChrome::paint(skin_,g,local);
@@ -728,43 +766,37 @@ void Editor::syncDocumentPaneDrag(){
  if(!drag)drag=std::dynamic_pointer_cast<PaneHeaderDrag>(getProperty("moonsprite.tab-dock-drag"));
  DockFeedback* overlay=nullptr;
  for(auto child:children())if(child->getProperty("moonsprite.document-pane-drag-overlay")){overlay=static_cast<DockFeedback*>(child);break;}
- const bool visible=drag&&drag->moved&&!drag->resizeEdges&&(!drag->floating||drag->returnIndex.has_value())&&!homeOpen_&&!advancedActive()&&pending_==Pending::None;
+ const bool visible=drag&&drag->moved&&!drag->resizeEdges&&!drag->floating&&!homeOpen_&&!advancedActive()&&pending_==Pending::None;
  if(!overlay&&visible){overlay=new DockFeedback;overlay->setProperty(std::make_shared<ui::Property>("moonsprite.document-pane-drag-overlay"));overlay->paint=[this](ui::Graphics& g){paintDocumentPaneDrag(g);};addChild(overlay);}
  auto motion=std::dynamic_pointer_cast<PaneDockMotion>(getProperty(PaneDockMotion::key));
  const auto placement=visible?drag->placement:std::optional<workspace::panes::Placement>{};
- if(overlay){
-  auto state=ui_motion::WidgetState::get(*overlay);
-  if(!placement){
-   state->timer.stop();state->values.clear();state->layout={};state->policyUpdate={};
-   if(motion){removeProperty(PaneDockMotion::key);layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();invalidate();}
-  }else{
+ if(!placement){
+  if(motion){const auto damage=motion->source;removeProperty(PaneDockMotion::key);layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();invalidateRect(damage);}
+ }else{
+  const auto target=placement->preview.empty()?placement->target:placement->preview;
+  if(motion)motion->readingRaw=true;
+  const auto source=documentPaneBounds(target);
+  if(motion)motion->readingRaw=false;
+  if(!motion||motion->target!=target||motion->direction!=placement->direction||motion->source!=source){
+   const auto previous=motion?motion->source:gfx::Rect{};
    if(!motion){motion=std::make_shared<PaneDockMotion>();setProperty(motion);}
-   const auto target=placement->preview.empty()?placement->target:placement->preview;
-   motion->readingRaw=true;auto source=documentPaneBounds(target);motion->readingRaw=false;
-   // The cue belongs beside the target outer frame, not inside its canvas.
-   const auto regions=documentPaneRegions();for(const auto& leaf:regions.leaves)if(leaf.node->document==target){const auto& r=leaf.bounds;source={int(std::round(r.left)),int(std::round(r.top)),int(std::round(r.right))-int(std::round(r.left)),int(std::round(r.bottom))-int(std::round(r.top))};break;}
-   if(regions.leaves.empty())source=toDisplay(workspaceLayout(uiLogical(clientBounds())).workspacePanel());
-   const bool remount=motion->target!=target;
-   const bool directionChanged=remount||motion->direction!=placement->direction;
-   const bool axisChanged=remount||((motion->direction==workspace::panes::Direction::Left||motion->direction==workspace::panes::Direction::Right)!=(placement->direction==workspace::panes::Direction::Left||placement->direction==workspace::panes::Direction::Right));
-   motion->target=target;motion->direction=placement->direction;motion->source=source;
-   const auto now=ui_motion::Clock::now();
-   auto start=[&](const char* key,bool restart){auto& value=state->values[key];if(restart)value.reset(0);value.retarget(1,ui_motion::duration(ui_motion::Channel::Panel),ui_motion::Ease::Panel,now);};
-   start("pane-grid",directionChanged);start("pane-band",axisChanged);
-   const auto weak=std::weak_ptr<PaneDockMotion>(motion);
-   const auto weakState=std::weak_ptr<ui_motion::WidgetState>(state);
-   auto publish=[this,weak,weakState]{if(auto value=weak.lock())if(auto state=weakState.lock()){
-    const auto now=ui_motion::Clock::now();
-    const auto grid=state->values.find("pane-grid"),band=state->values.find("pane-band");
-    const auto previousContent=value->content,previousBand=value->band;
-    value->publish(grid==state->values.end()?1:grid->second.sample(now),band==state->values.end()?1:band->second.sample(now));
-    if(previousContent!=value->content){layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();invalidate();}
-    else if(previousBand!=value->band)invalidate();
-   }};
-   state->layout=publish;state->policyUpdate={};publish();if(state->pending(now))state->timer.start();
+   motion->target=target;motion->direction=placement->direction;motion->source=source;motion->publish(1,1);
+   layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();invalidateRect(previous);invalidateRect(source);
   }
  }
- if(overlay){if(overlay->bounds()!=bounds())overlay->setBounds(bounds());overlay->setVisible(visible);if(visible){if(children().back()!=overlay)moveChildTo(overlay,children().back());overlay->invalidate();}}
+ if(overlay){
+  if(overlay->bounds()!=bounds())overlay->setBounds(bounds());
+  overlay->setVisible(visible);
+  if(visible){
+   if(children().back()!=overlay)moveChildTo(overlay,children().back());
+   const int width=std::clamp(drag->initialFrame.w,120*uiScale,240*uiScale);
+   const double ratio=std::clamp(double(drag->start.x-drag->initialFrame.x)/std::max(1,drag->initialFrame.w),0.,1.);
+   const gfx::Rect ghost(drag->last.x-int(ratio*width),drag->last.y-std::clamp(drag->start.y-drag->initialFrame.y,0,drag->initialFrame.h),width,std::max(uiScale,drag->initialFrame.h));
+   auto damage=ghost; // The stationary band is damaged only when its target changes.
+   if(drag->returnIndex)damage|=uiPhysical(gfx::Rect(0,Layout::documentY,uiLogical(bounds()).w,Layout::projectTabHeight)).offset(bounds().origin());
+   overlay->invalidateRect(drag->feedbackBounds);overlay->invalidateRect(damage);drag->feedbackBounds=damage;
+  }
+ }
 }
 
 void Editor::paintDocumentPaneDrag(ui::Graphics& g){
@@ -808,7 +840,8 @@ void Editor::paintDocumentPaneDrag(ui::Graphics& g){
 }
 
 bool Editor::processDocumentPanes(ui::Message* msg){
- struct SyncDrag{Editor& e;bool dragging;~SyncDrag(){if(dragging||e.getProperty("moonsprite.pane-header-drag")||e.getProperty("moonsprite.tab-dock-drag"))e.syncDocumentPaneDrag();}} syncDrag{*this,bool(getProperty("moonsprite.pane-header-drag"))||bool(getProperty("moonsprite.tab-dock-drag"))};
+ if((documentPaneResize_||getProperty("moonsprite.pane-header-drag"))&&queuePanePointer(*this,msg,[this](ui::Message* event){processDocumentPanes(event);}))return true;
+ struct SyncDrag{Editor& e;bool dragging;~SyncDrag(){if(dragging)e.syncDocumentPaneDrag();}} syncDrag{*this,(msg->type()==ui::kMouseMoveMessage||msg->type()==ui::kMouseUpMessage||msg->type()==ui::kKeyDownMessage||msg->type()==ui::kFocusLeaveMessage)&&(projectTabDragging_||bool(getProperty("moonsprite.pane-header-drag"))||bool(getProperty("moonsprite.tab-dock-drag")))};
  if(advancedActive()||homeOpen_||pending_!=Pending::None){
   const bool captured=documentPaneResize_.has_value()||bool(getProperty("moonsprite.pane-header-drag"))||bool(getProperty("moonsprite.pane-middle-pan"));
   if(const auto drag=std::dynamic_pointer_cast<PaneHeaderDrag>(getProperty("moonsprite.pane-header-drag")))removeProperty("moonsprite.pane-return-preview."+drag->document);
@@ -858,7 +891,7 @@ bool Editor::processDocumentPanes(ui::Message* msg){
  }
  if(const auto drag=std::dynamic_pointer_cast<PaneHeaderDrag>(getProperty("moonsprite.pane-header-drag"))){
   const bool cancel=!hasCapture()||msg->type()==ui::kFocusLeaveMessage||(msg->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(msg)->scancode()==ui::kKeyEsc);
-  if(cancel){removeProperty("moonsprite.pane-return-preview."+drag->document);removeProperty("moonsprite.pane-header-drag");if(hasCapture())releaseMouse();layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();invalidate();return true;}
+  if(cancel){NativePointerFrame::cancel(*this);removeProperty("moonsprite.pane-return-preview."+drag->document);removeProperty("moonsprite.pane-header-drag");if(hasCapture())releaseMouse();layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();invalidate();return true;}
   if(mouse&&msg->type()==ui::kMouseMoveMessage){
    const auto p=mouse->position();const auto previous=drag->last;drag->last=p;paletteMousePosition_=p;
    if(drag->action){updateDocumentPaneHeaderHover();return true;}
@@ -866,7 +899,7 @@ bool Editor::processDocumentPanes(ui::Message* msg){
    if(!drag->moved)return true;
    drag->placement.reset();drag->returnIndex.reset();
    const auto rc=uiLogical(bounds());const auto strip=uiPhysical(gfx::Rect(rc.x,rc.y+Layout::documentY,rc.w,Layout::projectTabHeight));
-   if(strip.contains(p)){int index=0;for(const auto& tab:projectTabRects_)if(!tab.isEmpty()){if(p.x<tab.center().x)break;++index;}drag->returnIndex=index;drag->dockTarget.reset();}
+   if(!drag->floating&&strip.contains(p)){int index=0;for(const auto& tab:projectTabRects_)if(!tab.isEmpty()){if(p.x<tab.center().x)break;++index;}drag->returnIndex=index;drag->dockTarget.reset();}
    else if(!drag->floating){std::vector<workspace::panes::DockTarget> targets;const auto dockRegions=documentPaneRegions();for(const auto& leaf:dockRegions.leaves)targets.push_back({leaf.node->document,leaf.bounds});
     workspace::panes::DockOptions options;options.exclude=drag->document;options.current=drag->dockTarget;options.outerSlop=18*uiScale;options.previous=workspace::panes::Point{double(previous.x),double(previous.y)};
     const auto hit=workspace::panes::dockTargetAt(targets,{double(p.x),double(p.y)},options);
@@ -879,20 +912,65 @@ bool Editor::processDocumentPanes(ui::Message* msg){
     auto it=std::find_if(documentPanes_.floating.begin(),documentPanes_.floating.end(),[&](const auto& f){return f.document==drag->document;});
     if(it!=documentPanes_.floating.end()){
      const auto viewport=bounds();const auto delta=p-drag->start;auto next=drag->initialFrame;
-     if(drag->resizeEdges)next=resizedPanel(next,delta,drag->resizeEdges,viewport,{280*uiScale,200*uiScale});
+     if(drag->resizeEdges)next=resizedPanel(next,delta,drag->resizeEdges,viewport,{96*uiScale,64*uiScale});
      else {next.x=std::clamp(next.x+delta.x,viewport.x-next.w+160*uiScale,std::max(viewport.x-next.w+160*uiScale,viewport.x2()-120*uiScale));next.y=std::clamp(next.y+delta.y,viewport.y,std::max(viewport.y,viewport.y2()-ColumnChrome::headerHeight*uiScale));}
-     NativePointerFrame::queue(*this,[this,drag,next]{
+     const auto applyFloating=[this,drag,next]{
       if(!hasCapture()||getProperty("moonsprite.pane-header-drag")!=drag)return;
       auto floating=std::find_if(documentPanes_.floating.begin(),documentPanes_.floating.end(),[&](const auto& f){return f.document==drag->document;});
       if(floating==documentPanes_.floating.end())return;
       const auto previous=floatingPaneFrame(*floating);if(previous==next)return;
-      floating->initial=paneRect(next);layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();
-      invalidateRect(previous);invalidateRect(next);
-     });
+      const bool translate=previous.size()==next.size()&&!std::getenv("MOONSPRITE_PANE_GEOMETRY_REFERENCE");
+      if(!translate){floating->initial=paneRect(next);layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();invalidateRect(previous);invalidateRect(next);return;}
+      const auto delta=next.origin()-previous.origin();
+      std::vector<ui::Widget*> moving;
+      const auto surfaceKey="moonsprite.document-pane."+drag->document,controlsKey="moonsprite.document-controls."+drag->document;
+      for(auto child:children())if(child->isVisible()&&(child->hasProperty(surfaceKey)||child->hasProperty(controlsKey)||
+          (drag->document==std::to_string(currentDocument().identity())&&(child==canvasHorizontal_||child==canvasVertical_))))moving.push_back(child);
+      auto visible=[&]{
+       gfx::Region result;for(auto child:moving){gfx::Region part;child->getDrawableRegion(part,ui::Widget::kCutTopWindowsAndUseChildArea);result|=part;}
+       // LAF cuts native windows, not sibling floating documents/inspectors.
+       // Respect the actual sibling order at both ends of the pixel move.
+       bool above=false;for(auto child:children()){
+        if(std::find(moving.begin(),moving.end(),child)!=moving.end()){above=true;continue;}
+        if(above&&child->isVisible()&&!child->hasProperty("moonsprite.document-pane-drag-overlay"))result-=gfx::Region(child->bounds());
+       }
+       return result;
+      };
+      const auto before=visible();gfx::Region reusable;
+      if(display()&&!display()->nativeWindow()->gpuAcceleration()){
+       reusable=before;reusable-=getUpdateRegion();reusable-=display()->getInvalidRegion();
+       // The skin's translucent corner/bevel pixels include the stationary
+       // backdrop. Repaint that thin rim against the new background.
+       auto opaqueInterior=previous;opaqueInterior.shrink(2*uiScale);reusable&=gfx::Region(opaqueInterior);
+       const auto excludeDirty=[&](const auto& self,ui::Widget* widget)->void{reusable-=widget->getUpdateRegion();for(auto child:widget->children())self(self,child);};
+       for(auto child:moving)excludeDirty(excludeDirty,child);
+      }
+      const auto coverage=previous|next;const ScopedGeometryDamage geometryDamage(coverage);
+      floating->initial=paneRect(next);
+      for(const auto& owner:projects_)if(std::to_string(owner->value->identity())==drag->document){owner->view.canvas.offset(delta);documentPaneViews_[owner->value->identity()].bounds.offset(delta);break;}
+      // Toolbar sync receives the translated viewport but retains its controls.
+      setProperty(std::make_shared<ui::Property>("moonsprite.document-translation"));
+      struct ClearTranslation{Editor& editor;~ClearTranslation(){editor.removeProperty("moonsprite.document-translation");}} clear{*this};
+      for(auto child:moving)if(!dynamic_cast<QuickCommandBar*>(child))child->offsetWidgets(delta.x,delta.y);
+      syncQuickCommands();
+      const auto after=visible();auto source=after;source.offset(-delta.x,-delta.y);reusable&=source;
+      if(!reusable.isEmpty()){ui::move_region(display(),reusable,delta.x,delta.y);++panelBlitMoves_;}
+      gfx::Region damage;damage.createSubtraction(before,after);source-=reusable;source.offset(delta.x,delta.y);damage|=source;
+      invalidateRegion(damage);
+      // Translucent toolbars above this window have a composited edge. Their
+      // tiny fringe must be repaired after the backing pixels underneath move.
+      bool above=false;for(auto child:children()){
+       if(std::find(moving.begin(),moving.end(),child)!=moving.end()){above=true;continue;}
+       if(above&&child->isVisible()&&dynamic_cast<QuickCommandBar*>(child)&&child->bounds().intersects(coverage))child->invalidate();
+      }
+     };
+     // The outer pane pointer batch has already selected the latest sample.
+     // Applying it here avoids a second frame of latency during window moves.
+     applyFloating();
      return true;
     }
    }
-   invalidate();return true;
+   return true;
   }
   if(mouse&&msg->type()==ui::kMouseUpMessage){
    if(drag->floating&&!drag->action)NativePointerFrame::flush(*this);
@@ -902,7 +980,7 @@ bool Editor::processDocumentPanes(ui::Message* msg){
     else if(drag->action==2)returnFloatingDocumentPane(drag->document);
     else{for(const auto& f:documentPanes_.floating)if(f.document==drag->document){documentPanes_.pin(drag->document,!f.pinned);break;}raiseDockWidgets();}
    }invalidate();return true;}
-   if(drag->floating){if(drag->moved&&drag->returnIndex&&!drag->resizeEdges)returnFloatingDocumentPane(drag->document,drag->returnIndex);layoutDocumentTab();layoutCanvasScrollBars();invalidate();return true;}
+   if(drag->floating){layoutDocumentTab();layoutCanvasScrollBars();invalidate();return true;}
    if(drag->moved){if(drag->returnIndex){documentPanes_.returnPane(drag->document,*drag->returnIndex);
      std::stable_sort(projects_.begin(),projects_.end(),[&](const auto& a,const auto& b){const auto rank=[&](const auto& session){return std::find(documentPanes_.open.begin(),documentPanes_.open.end(),std::to_string(session->value->identity()))-documentPanes_.open.begin();};return rank(a)<rank(b);});
      for(std::size_t i=0;i<projects_.size();++i)if(projects_[i]==activeSession_)activeProject_=i;
@@ -915,11 +993,17 @@ bool Editor::processDocumentPanes(ui::Message* msg){
  }
  if(documentPaneResize_){
   const bool cancel=!hasCapture()||msg->type()==ui::kFocusLeaveMessage||(msg->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(msg)->scancode()==ui::kKeyEsc);
-  if(cancel){documentPaneResize_.reset();documentPaneResizeId_.clear();if(hasCapture())releaseMouse();invalidate();return true;}
+  if(cancel){NativePointerFrame::cancel(*this);documentPaneResize_->ratio=documentPaneResize_->startRatio;layoutDocumentPanes();documentPaneResize_.reset();documentPaneResizeId_.clear();if(hasCapture())releaseMouse();layoutCanvasScrollBars();syncQuickCommands();invalidate();return true;}
   if(mouse&&(msg->type()==ui::kMouseMoveMessage||msg->type()==ui::kMouseUpMessage)){
+   const auto previous=documentPaneResize_->ratio;
    documentPaneResize_->move({double(mouse->position().x),double(mouse->position().y)});
+   if(documentPaneResize_->ratio!=previous){layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();}
    if(msg->type()==ui::kMouseUpMessage){if(const auto ratio=documentPaneResize_->finish(false))documentPanes_.layout=workspace::panes::resize(documentPanes_.layout,documentPaneResizeId_,*ratio);documentPaneResize_.reset();documentPaneResizeId_.clear();releaseMouse();layoutDocumentPanes();layoutCanvasScrollBars();}
-   invalidate();return true;
+   if(!std::getenv("MOONSPRITE_PANE_GEOMETRY_REFERENCE")){
+    if(auto damage=std::dynamic_pointer_cast<PaneResizeDamage>(getProperty("moonsprite.pane-resize-damage")))invalidateRect(damage->area);else invalidate();
+   }else invalidate();
+   if(msg->type()==ui::kMouseUpMessage)removeProperty("moonsprite.pane-resize-damage");
+   return true;
   }
   return false;
  }
@@ -930,14 +1014,16 @@ bool Editor::processDocumentPanes(ui::Message* msg){
   if(!mouse->middle()||mouse->type()!=ui::kMouseDownMessage)return false;
   const auto at=mouse->position();const auto viewport=documentPaneBounds(id);
   if(!viewport.contains(at))return false;
-  for(const auto& session:projects_)if(session!=activeSession_&&std::to_string(session->value->identity())==id){
+  for(std::size_t index=0;index<projects_.size();++index)if(projects_[index]!=activeSession_&&std::to_string(projects_[index]->value->identity())==id){
+   const auto session=projects_[index];
+   activateProject(index);requestFocus();
    auto pan=std::make_shared<PaneMiddlePan>();pan->document=session->value;pan->viewport=viewport;
    pan->motion.begin({at.x,at.y},{session->view.canvas.x,session->view.canvas.y});
    setProperty(pan);captureMouse();updateDocumentPaneHeaderHover();updateNavigationCursor();return true;
   }
   return false;
  };
- // FloatingDocumentWindow activates on pointer down except middle-button pan.
+ // User: middle-button navigation activates its target document too.
  // Pin groups precede unpinned groups; each group's last activation is on top.
  const auto floatingSnapshot=documentPanes_.floating;
  for(bool pinned:{true,false})for(auto it=floatingSnapshot.rbegin();it!=floatingSnapshot.rend();++it){
@@ -974,6 +1060,9 @@ bool Editor::processDocumentPanes(ui::Message* msg){
   const bool horizontal=bar.node->orientation==workspace::panes::Orientation::Horizontal;
   const auto subtree=workspace::panes::leafIds(bar.node);double low=std::numeric_limits<double>::infinity(),high=-low;
   for(const auto& leaf:regions.leaves)if(workspace::panes::has(subtree,leaf.node->document)){low=std::min(low,horizontal?leaf.bounds.left:leaf.bounds.top);high=std::max(high,horizontal?leaf.bounds.right:leaf.bounds.bottom);}
+  gfx::Rect damage;
+  for(const auto& leaf:regions.leaves)if(workspace::panes::has(subtree,leaf.node->document)){const auto& r=leaf.bounds;damage|=gfx::Rect(int(std::floor(r.left)),int(std::floor(r.top)),int(std::ceil(r.right-r.left)),int(std::ceil(r.bottom-r.top)));}
+  setProperty(std::make_shared<PaneResizeDamage>(damage));
   documentPaneResize_.emplace(bar.node->orientation,bar.node->ratio,hit,std::max(0.,high-low-3*uiScale));documentPaneResizeId_=bar.node->id;captureMouse();return true;
  }
  const auto leaf=workspace::panes::regionAt(regions.leaves,hit);if(!leaf)return false;
@@ -982,7 +1071,7 @@ bool Editor::processDocumentPanes(ui::Message* msg){
  if(mouse->middle())return startMiddlePan(leaf->node->document)||!paneChrome.content.contains(point);
  if(nativeCanvasColorCursor(*this))return false;
  for(std::size_t i=0;i<projects_.size();++i)if(std::to_string(projectDocument(i).identity())==leaf->node->document){
-  activateProject(i);
+  if(i!=activeProject_)activateProject(i);
   if(msg->type()==ui::kMouseDownMessage&&mouse->right()&&paneChrome.titled&&point.y>=paneChrome.frame.y&&point.y<paneChrome.content.y){showDocumentPaneMenu(leaf->node->document,point,false);return true;}
   if(msg->type()==ui::kMouseDownMessage&&paneChrome.titled&&point.y>=paneChrome.frame.y&&point.y<paneChrome.content.y){if(mouse->left()){
     const auto frame=paneChrome.frame;
@@ -1081,14 +1170,15 @@ void Editor::closeDocumentTab() {
   }
 
 bool Editor::processProjectTabs(ui::Message* msg){
- struct SyncDrag{Editor& e;bool dragging;~SyncDrag(){if(dragging||e.getProperty("moonsprite.pane-header-drag")||e.getProperty("moonsprite.tab-dock-drag"))e.syncDocumentPaneDrag();}} syncDrag{*this,bool(getProperty("moonsprite.pane-header-drag"))||bool(getProperty("moonsprite.tab-dock-drag"))};
+ if(projectTabDragging_&&queuePanePointer(*this,msg,[this](ui::Message* event){processProjectTabs(event);}))return true;
+ struct SyncDrag{Editor& e;bool dragging;~SyncDrag(){if(dragging)e.syncDocumentPaneDrag();}} syncDrag{*this,(msg->type()==ui::kMouseMoveMessage||msg->type()==ui::kMouseUpMessage||msg->type()==ui::kKeyDownMessage||msg->type()==ui::kFocusLeaveMessage)&&(projectTabDragging_||bool(getProperty("moonsprite.pane-header-drag"))||bool(getProperty("moonsprite.tab-dock-drag")))};
 
     if(pending_!=Pending::None)return false;
 
     if(projectTabDragging_){
 
       if(!hasCapture() || msg->type()==ui::kFocusLeaveMessage || (msg->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(msg)->scancode()==ui::kKeyEsc)){
-        projectTabDragging_=false;removeProperty("moonsprite.tab-dock-drag");if(hasCapture())releaseMouse();invalidate();return true;
+        NativePointerFrame::cancel(*this);projectTabDragging_=false;removeProperty("moonsprite.tab-dock-drag");if(hasCapture())releaseMouse();invalidate();return true;
       }
 
       if(msg->type()==ui::kMouseUpMessage){
@@ -1121,7 +1211,7 @@ bool Editor::processProjectTabs(ui::Message* msg){
             if(target==drag->document)for(const auto& session:projects_){const auto id=std::to_string(session->value->identity());if(id!=drag->document&&!documentPanes_.hidden(id)){target=id;break;}}
             if(target!=drag->document)drag->placement=workspace::panes::Placement{drag->document,target,*hit.direction,hit.target->pane};
           }
-          invalidate();return true;
+          return true;
         }
 
         drag->captured.reset();drag->dockTarget.reset();
@@ -1248,7 +1338,7 @@ void Editor::openPath(const std::filesystem::path& path) {
         if(ase){auto candidate=openAseprite(path);candidate.setSourceFilePath(path);return candidate;}
         if(raster){auto candidate=ext==L".gif"?openGifAnimation(path):openRasterImage(path);candidate.setSourceFilePath(path);return candidate;}
         project::Limits limits;
-        MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};if(GlobalMemoryStatusEx(&memory))limits.expandedBytes=std::size_t(std::clamp<ULONGLONG>(memory.ullAvailPhys/4,256ull*1024*1024,2ull*1024*1024*1024));
+        limits.expandedBytes=raster_memory::byteLimit();
 
         std::ifstream file(path,std::ios::binary|std::ios::ate);
 

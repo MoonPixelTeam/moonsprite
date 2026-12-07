@@ -1,3 +1,5 @@
+#include "selection_region_fast.h"
+#include "raster_memory.h"
 // Legacy workspace-commands-layer-mask.ts; workspace-commands-animation-mask.ts.
 #include "document.h"
 #include "raster_geometry.h"
@@ -22,7 +24,7 @@ bool Document::createLayerMasksForLayer(const std::string& owner){auto selection
  commitFloatingPaste();cancelGradient();cancelStroke();if(active())return false;
  auto masks=timeline_.state().masks;
  const auto& layer=timeline_.state().layers[timeline_.layerIndex(owner)];
- std::size_t bytes=0;constexpr std::size_t limit=256*1024*1024;
+ std::size_t bytes=0;const std::size_t limit=raster_memory::byteLimit();
  for(const auto& m:masks)bytes+=m.mask.surface.pixels.size()*sizeof(Pixel);
  const std::size_t count=std::size_t(width_)*height_;
  for(const auto& f:timeline_.state().frames){
@@ -111,7 +113,7 @@ void Document::prepareMaskStroke(bool expand){
  auto* mask=mutableActiveMask();if(!mask)throw std::logic_error("Missing mask stroke owner");
  MaskStrokeBaseline baseline{mask->id,MaskRasterGeometry::capture(mask->surface),{}};
  std::optional<timeline::Surface> expanded;
- if(expand&&!raster::fullCanvas(mask->surface,width_,height_))expanded=raster::expanded(mask->surface,{0,0,width_,height_},256*1024*1024);
+ if(expand&&!raster::fullCanvas(mask->surface,width_,height_))expanded=raster::expanded(mask->surface,{0,0,width_,height_},raster_memory::byteLimit());
  if(expanded)baseline.original.emplace(std::move(mask->surface));
  maskStroke_.emplace(std::move(baseline));
  if(expanded)mask->surface=std::move(*expanded);
@@ -160,7 +162,7 @@ bool Document::maskBrushAvailable()const{for(const auto& v:timeline_.state().mas
 void Document::exitAttachedMask(){commitFloatingPaste();cancelGradient();cancelStroke();activeMaskId_.clear();maskIsolated_=false;change_={0,0,width_,height_};publishChange();}
 bool Document::selectAttachedMask(const std::string& owner,const std::string& frame,bool isolated){commitFloatingPaste();cancelGradient();cancelStroke();const auto* m=timeline::resolvedMask(timeline_.state(),owner,frame);if(!m||!timeline_.hasFrame(frame))return false;if(timeline_.hasLayer(owner))activeLayerId_=owner;activeFrameId_=frame;activeMaskId_=m->id;maskIsolated_=isolated;change_={0,0,width_,height_};publishChange();return true;}
 bool Document::commitMasks(std::vector<timeline::MaskSlot> before,const std::u32string& label){timeline::validateMasks(timeline_.state());Edit e{{},state_,nextState_};if(!activeMaskId_.empty()&&std::none_of(before.begin(),before.end(),[&](const auto& slot){return slot.mask.id==activeMaskId_;}))e.maskHistory.maskToActivateOnRedo=activeMaskId_;e.maskHistory.beforeMasks=std::move(before);e.maskHistory.afterMasks=timeline_.state().masks;pushEdit(std::move(e),label);change_={0,0,width_,height_};publishChange();return true;}
-bool Document::createAttachedMask(const std::string& owner,const std::string& frame,bool group){auto selectionHistory=trackAnimationSelectionHistory(true);commitFloatingPaste();cancelGradient();cancelStroke();if(active()||!timeline_.hasFrame(frame))return false;bool valid=false;if(group){for(const auto& g:timeline_.state().groups)if(g.id==owner)valid=!timeline::isGroupEffectivelyLocked(timeline_.state(),g);}else if(timeline_.hasLayer(owner)){const auto& l=timeline_.state().layers[timeline_.layerIndex(owner)];valid=!layerEffectivelyLocked(l);const auto* c=timeline_.findCel(owner,frame);valid=valid&&(timeline::directMask(timeline_.state(),owner,frame)||l.kind=="adjustment"||(c&&timeline_.hasVisiblePixels(c->id)));}if(!valid)return false;if(timeline::directMask(timeline_.state(),owner,frame))return selectAttachedMask(owner,frame);std::size_t bytes=std::size_t(width_)*height_*4;for(const auto& m:timeline_.state().masks)bytes+=m.mask.surface.pixels.size()*4;if(bytes>256*1024*1024)return false;auto before=timeline_.state().masks;timeline::MaskSlot v;v.ownerId=owner;v.frameId=frame;v.group=group;v.mask.id="mask-native-"+std::to_string(identity_)+"-"+std::to_string(++nextLayerId_);v.mask.surface.width=width_;v.mask.surface.height=height_;v.mask.surface.pixels.resize(std::size_t(width_)*height_);timeline_.state_.masks.push_back(std::move(v));selectAttachedMask(owner,frame,false);return commitMasks(std::move(before),group?U"新建图层组蒙版":U"新建图层蒙版");}
+bool Document::createAttachedMask(const std::string& owner,const std::string& frame,bool group){auto selectionHistory=trackAnimationSelectionHistory(true);commitFloatingPaste();cancelGradient();cancelStroke();if(active()||!timeline_.hasFrame(frame))return false;bool valid=false;if(group){for(const auto& g:timeline_.state().groups)if(g.id==owner)valid=!timeline::isGroupEffectivelyLocked(timeline_.state(),g);}else if(timeline_.hasLayer(owner)){const auto& l=timeline_.state().layers[timeline_.layerIndex(owner)];valid=!layerEffectivelyLocked(l);const auto* c=timeline_.findCel(owner,frame);valid=valid&&(timeline::directMask(timeline_.state(),owner,frame)||l.kind=="adjustment"||(c&&timeline_.hasVisiblePixels(c->id)));}if(!valid)return false;if(timeline::directMask(timeline_.state(),owner,frame))return selectAttachedMask(owner,frame);std::size_t bytes=std::size_t(width_)*height_*4;for(const auto& m:timeline_.state().masks)bytes+=m.mask.surface.pixels.size()*4;if(bytes>raster_memory::byteLimit())return false;auto before=timeline_.state().masks;timeline::MaskSlot v;v.ownerId=owner;v.frameId=frame;v.group=group;v.mask.id="mask-native-"+std::to_string(identity_)+"-"+std::to_string(++nextLayerId_);v.mask.surface.width=width_;v.mask.surface.height=height_;v.mask.surface.pixels.resize(std::size_t(width_)*height_);timeline_.state_.masks.push_back(std::move(v));selectAttachedMask(owner,frame,false);return commitMasks(std::move(before),group?U"新建图层组蒙版":U"新建图层蒙版");}
 bool Document::deleteAttachedMask(const std::string& owner,const std::string& frame){return removeAttachedMasks({{owner,frame}},false);}
 bool Document::deleteAttachedMasks(const std::vector<std::pair<std::string,std::string>>& slots){return removeAttachedMasks(slots,true);}
 bool Document::removeAttachedMasks(const std::vector<std::pair<std::string,std::string>>& slots,bool selected){auto selectionHistory=trackAnimationSelectionHistory(true);
@@ -255,14 +257,14 @@ bool Document::linkAttachedMasks(const std::vector<std::pair<std::string,std::st
 
 namespace moon {
 std::vector<Pixel> Document::attachedMaskCanvas(const timeline::Surface& surface)const{
- constexpr std::size_t limit=256*1024*1024;std::size_t used=0;auto account=[&](std::size_t count){if(count>(limit-used)/sizeof(Pixel))throw std::length_error("Mask tool exceeds document pixel budget");used+=count*sizeof(Pixel);};
+ const std::size_t limit=raster_memory::byteLimit();std::size_t used=0;auto account=[&](std::size_t count){if(count>(limit-used)/sizeof(Pixel))throw std::length_error("Mask tool exceeds document pixel budget");used+=count*sizeof(Pixel);};
  for(const auto& c:timeline_.state().cels)if(c.surface)account(c.surface->pixels.size());for(const auto& m:timeline_.state().masks){account(m.mask.surface.pixels.size());account(m.mask.surface.pixels.size());account(m.mask.surface.pixels.size());}account(std::size_t(width_)*height_);account(std::size_t(width_)*height_);
  std::vector<Pixel> out(std::size_t(width_)*height_);for(int y=0;y<height_;++y)for(int x=0;x<width_;++x)out[std::size_t(y)*width_+x]=raster::readWorld(surface,x,y);return out;
 }
 bool Document::beginMaskPreview(Point seed,WandOptions options,bool shape){
  cancelGradient();if(!maskBrushAvailable()||(!shape&&(seed.x<0||seed.y<0||seed.x>=width_||seed.y>=height_||(selection_&&!selectionContains(selection_,seed.x,seed.y)))))return false;
  const auto* mask=mutableActiveMask();auto canvas=attachedMaskCanvas(mask->surface);options.gapClosing=false;std::optional<SelectionMask> region;
- if(!shape){const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);const auto reference=options.visibleLayers?compositeNormalRegion(timeline_,frame().id,{0,0,width_,height_},{},nullptr,0,0,0,false,{},{},nullptr,nullptr,&colors):std::vector<Pixel>{};region=magicWandSelection(options.visibleLayers?reference:canvas,width_,height_,seed.x,seed.y,options);if(!region)return false;}
+ if(!shape){const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);const auto reference=options.visibleLayers?compositeNormalRegion(timeline_,frame().id,{0,0,width_,height_},{},nullptr,0,0,0,false,{},{},nullptr,nullptr,&colors):std::vector<Pixel>{};region=fastRegionSelection(options.visibleLayers?reference:canvas,width_,height_,seed.x,seed.y,options);if(!region)return false;}
  GradientPreview pending{seed,cel().id,layer().id,frame().id,canvas,selection_,std::move(region),options,contentRevision_,shape};pending.mask=MaskPreviewBaseline{activeMaskId_,mask->surface,std::move(canvas),*mask};gradient_=std::move(pending);++gradientRevision_;return true;
 }
 bool Document::maskPreviewValid()const{return gradient_&&gradient_->mask&&gradient_->mask->id==activeMaskId_&&maskBrushAvailable();}

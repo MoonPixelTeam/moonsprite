@@ -132,15 +132,25 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     railScrollBar_=scroll(true);railScrollBar_->changed=[this](int value){railScrollPixels_=value;layoutToolRail();invalidate();};railVerticalScrollBar_=railScrollBar_;railHorizontalScrollBar_=scroll(false);railHorizontalScrollBar_->changed=[this](int value){railScrollPixels_=value;layoutToolRail();invalidate();};railHorizontalScrollBar_->setVisible(false);
 
-    timelineHorizontal_=scroll(false);timelineVertical_=scroll(true);timelineHorizontal_->setMaterialOpacity(96,204);timelineVertical_->setMaterialOpacity(96,204);canvasHorizontal_=scroll(false);canvasVertical_=scroll(true);canvasHorizontal_->setTransparent(false);canvasVertical_->setTransparent(false);homeScrollBar_=scroll(true);errorScrollBar_=scroll(true);preferenceNavBar_=scroll(true);preferenceContentBar_=scroll(true);
+    timelineHorizontal_=scroll(false);timelineVertical_=scroll(true);timelineHorizontal_->setMaterialOpacity(255,255);timelineVertical_->setMaterialOpacity(255,255);canvasHorizontal_=scroll(false);canvasVertical_=scroll(true);canvasHorizontal_->setTransparent(false);canvasVertical_->setTransparent(false);homeScrollBar_=scroll(true);errorScrollBar_=scroll(true);preferenceNavBar_=scroll(true);preferenceContentBar_=scroll(true);
 
     preferenceNavBar_->changed=[this](int value){preferenceNavPixels_=value;layoutModal();invalidateRect(dialogDisplayBounds());};
 
     preferenceContentBar_->changed=[this](int value){preferenceContentPixels_=value;layoutModal();invalidateRect(dialogDisplayBounds());};
 
-    timelineHorizontal_->changed=[this](int value){currentView().frames=value/(timelineFrameWidth()*uiScale);currentView().frameRemainder=value%(timelineFrameWidth()*uiScale);layoutLayers();invalidateTimelineGrid();};
-
-    timelineVertical_->changed=[this](int value){currentView().layers=value/(timelineRowHeight()*uiScale);currentView().layerRemainder=value%(timelineRowHeight()*uiScale);layoutLayers();invalidateTimelineGrid();};
+    const auto scrollTimeline=[this](SpaceDragScroll::Position p){
+      if(p.x==currentView().frames*timelineFrameWidth()*uiScale+currentView().frameRemainder&&p.y==currentView().layers*timelineRowHeight()*uiScale+currentView().layerRemainder)return;
+      currentView().frames=p.x/(timelineFrameWidth()*uiScale);currentView().frameRemainder=p.x%(timelineFrameWidth()*uiScale);
+      currentView().layers=p.y/(timelineRowHeight()*uiScale);currentView().layerRemainder=p.y%(timelineRowHeight()*uiScale);
+      const auto l=columnLayout(uiLogical(clientBounds()),2);
+      const auto coverage=toDisplay(gfx::Rect(l.workX,l.layerTop,l.workW,l.bottom-l.layerTop));
+      // Every moved hit widget belongs to this final repaint. Avoid walking
+      // the entire UI tree for each intermediate control rectangle.
+      {const ScopedGeometryDamage damage(coverage);layoutLayers();}
+      invalidateRect(coverage);
+    };
+    timelineHorizontal_->changed=[this,scrollTimeline](int value){scrollTimeline({value,currentView().layers*timelineRowHeight()*uiScale+currentView().layerRemainder});};
+    timelineVertical_->changed=[this,scrollTimeline](int value){scrollTimeline({currentView().frames*timelineFrameWidth()*uiScale+currentView().frameRemainder,value});};
 
     homeScrollBar_->changed=[this](int value){homeScrollPixels_=value;layoutHome();invalidate();};
 
@@ -170,7 +180,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
       [this]{const auto m=timelineScrollMetrics(columnLayout(uiLogical(clientBounds()),2));return SpaceDragScroll::Position{std::max(0,m.contentWidth-m.width),std::max(0,m.contentHeight-m.height)};},
 
-      [this](SpaceDragScroll::Position p){currentView().frames=p.x/(timelineFrameWidth()*uiScale);currentView().frameRemainder=p.x%(timelineFrameWidth()*uiScale);currentView().layers=p.y/(timelineRowHeight()*uiScale);currentView().layerRemainder=p.y%(timelineRowHeight()*uiScale);layoutLayers();invalidateTimelineGrid();}});
+      scrollTimeline});
 
     paletteSelectionOverlay_=new FloatingColumnSurface;paletteSelectionOverlay_->setTransparent(true);addChild(paletteSelectionOverlay_);
 
@@ -855,7 +865,7 @@ public:
 };
 }
 struct Editor::ScriptState {
- script::Runtime runtime;script::Client client;std::unique_ptr<ExtensionMenuAdapter> menus;std::unique_ptr<extension::JsRuntimeHost> extensions;std::unique_ptr<ExtensionInputObserver> extensionInput;std::unique_ptr<ScriptWindowHost> host;ui::Timer timer;std::future<PatternBrushListing> brushes;std::vector<StoredPatternBrush> localBrushes;std::vector<std::u32string> notifications;std::string queued;std::uint64_t queuedIdentity=0;std::string queuedLayer,queuedFrame;std::uint64_t menuRevision=0;bool pumping=false,publishingMenu=false;
+ script::Runtime runtime;script::Client client;std::unique_ptr<ExtensionMenuAdapter> menus;std::unique_ptr<extension::JsRuntimeHost> extensions;std::unique_ptr<ExtensionInputObserver> extensionInput;std::unique_ptr<ScriptWindowHost> host;ui::Timer timer;std::future<PatternBrushListing> brushes;std::vector<StoredPatternBrush> localBrushes;std::vector<std::u32string> notifications;std::string queued;std::uint64_t queuedIdentity=0;std::string queuedLayer,queuedFrame;std::uint64_t menuRevision=0;std::chrono::steady_clock::time_point editorSample_;bool pumping=false,publishingMenu=false;
  ScriptState(Editor& editor,const std::filesystem::path& root):runtime(root),client(runtime),timer(30,&editor){}
 };
 void Editor::initializeScripts(const std::filesystem::path& root){
@@ -924,8 +934,8 @@ void Editor::initializeScripts(const std::filesystem::path& root){
    if(scriptSaveClose_){scriptSaveClose_=false;auto callback=new ui::CallbackMessage([this]{requestClose();});callback->setRecipient(ui::Manager::getDefault());ui::Manager::getDefault()->enqueueMessage(callback);}
   });
   state->host->setPlaybackHost([this](Document& d,const script::PlaybackRequest& request){applyScriptPlayback(d,request);});
-  if(!smoke_){try{const auto directory=(root.empty()?script::executableDirectory():root)/"extensions";std::filesystem::create_directories(directory);extension::ensureBuiltinPackage(directory,"moonsprite.pet.nailong",assets_/"bundled-extensions/pet-companion.msext");}catch(const std::exception& error){state->notifications.push_back(U"内置宠物扩展更新失败："+unicodeText(error.what()));}catch(const winrt::hresult_error& error){state->notifications.push_back(U"内置宠物扩展更新失败："+unicodeText(winrt::to_string(error.message())));}}
-  state->menus=std::make_unique<ExtensionMenuAdapter>(font_,skin_,toolIcons_,this,menuBar_,palettePreferencePath().parent_path()/"extension-storage.json",[this]{return pending_==Pending::None;},[this]{return documentOpen_&&!homeOpen_;},[this]{return !scripts_||scripts_->client.busy()||!scripts_->queued.empty();},[this](const std::string& id){runScript(id);},[this]{refresh();},[this](const std::u32string& error){status_=error;invalidate();});
+  if(!smoke_){try{const auto directory=(root.empty()?script::executableDirectory():root)/"extensions";std::filesystem::create_directories(directory);extension::ensureBuiltinPackage(std::filesystem::canonical(directory),"moonsprite.pet.nailong",assets_/"bundled-extensions/pet-companion.msext");}catch(const std::exception& error){state->notifications.push_back(U"内置宠物扩展更新失败："+unicodeText(error.what()));}catch(const winrt::hresult_error& error){state->notifications.push_back(U"内置宠物扩展更新失败："+unicodeText(winrt::to_string(error.message())));}}
+  state->menus=std::make_unique<ExtensionMenuAdapter>(font_,skin_,toolIcons_,this,menuBar_,palettePreferencePath().parent_path()/"extension-storage.json",[this]{return pending_==Pending::None;},[this]{return documentOpen_&&!homeOpen_;},[this]{return !scripts_||scripts_->client.busy()||!scripts_->queued.empty();},[this](const std::string& id){runScript(id);},[this]{layoutTopMenu(menuBar_->bounds());refresh();},[this](const std::u32string& error){status_=error;invalidate();});
   state->extensions=std::make_unique<extension::JsRuntimeHost>((root.empty()?script::executableDirectory():root)/"extensions",smoke_?root/"extension-runtime-storage.json":palettePreferencePath().parent_path()/"extension-storage.json",extensionWorkspaceServices(),extension::nativeHostServices([this](const winrt::hstring& message){status_=unicodeText(winrt::to_string(message));invalidate();}),[this](const std::string& id){auto status=[this](const winrt::hstring& message){status_=unicodeText(winrt::to_string(message));invalidate();};return diagnostics_?extension::nativeDiagnosticServices(diagnostics_,id,status):extension::DiagnosticServices{{},status,{}};},[weak=std::weak_ptr<ScriptState>(state)](auto host,const auto& token){if(auto live=weak.lock();live&&live->menus)live->menus->bindRuntime(std::move(host),token.extensionId,token.generation);},[weak=std::weak_ptr<ScriptState>(state)](const std::string& id){if(auto live=weak.lock();live&&live->menus)live->menus->unbindRuntime(id);},[this](const std::string& error){status_=U"扩展 Runtime："+unicodeText(error);invalidate();},[this]{return homeOpen_;},[this,root](const std::string& id,const extension::WindowDefinition& definition,extension::JsFormCallbacks callbacks)->std::unique_ptr<extension::JsFormPresentation>{if(definition.component==L"sprite")return makeNativeJsSprite(font_,skin_,*this,definition,std::move(callbacks));return std::make_unique<NativeJsForm>(font_,skin_,assets_,display(),smoke_?root:palettePreferencePath().parent_path(),id,definition,std::move(callbacks));});
   auto bridge=std::make_shared<NativeExtensionBridge>();bridge->accepts=[weak=std::weak_ptr<ScriptState>(state)](const std::string& path){auto live=weak.lock();return live&&live->extensions&&live->extensions->acceptsFile(path);};bridge->route=[weak=std::weak_ptr<ScriptState>(state)](auto paths,auto done){if(auto live=weak.lock();live&&live->extensions)live->extensions->routeFiles(std::move(paths),std::move(done));};bridge->publish=[weak=std::weak_ptr<ScriptState>(state)](const auto& event){if(auto live=weak.lock();live&&live->extensions)live->extensions->publish(event);};setProperty(bridge);
   state->extensionInput=std::make_unique<ExtensionInputObserver>(display(),[weak=std::weak_ptr<ScriptState>(state)](bool pointer){if(auto live=weak.lock();live&&live->extensions)live->extensions->interaction(pointer);});
@@ -938,16 +948,29 @@ void Editor::runScript(const std::string& id){if(!scripts_||scripts_->client.bus
 bool Editor::escapeScript(){if(!scripts_||(!scripts_->client.session()&&!scripts_->host->hasReport()))return false;scripts_->host->queueEscape();return true;}
 void Editor::pumpScripts(){
  if(!scripts_||scripts_->pumping)return;auto state=scripts_;const int interval=nativeJsSpritesVisible()?16:30;if(state->timer.interval()!=interval)state->timer.setInterval(interval);state->pumping=true;struct Guard{bool& value;~Guard(){value=false;}} guard{state->pumping};
+ const auto sampleEditor=[&]{
+  // A visible sprite needs timely animation and input delivery. The editor
+  // snapshot traverses open documents and keeps its normal 30ms cadence.
+  const auto now=std::chrono::steady_clock::now();
+  if(!smoke_&&interval<30&&now-state->editorSample_<std::chrono::milliseconds(30))return;
+  state->editorSample_=now;
+  publishExtensionState();
+ };
  if(state->brushes.valid()&&state->brushes.wait_for(std::chrono::seconds(0))==std::future_status::ready){try{state->localBrushes=state->brushes.get().brushes;}catch(const std::exception& e){state->queued.clear();state->client.failRequest(e.what());}}
- if(pending_!=Pending::None){publishExtensionState();if(state->extensions)state->extensions->pump();return;}
+ state->client.pollListing();
+ // Publish discovery only after reception; do not enqueue another scan here.
+ if(state->menuRevision!=state->client.listingRevision()){struct Publishing{bool& flag;Publishing(bool& f):flag(f){flag=true;}~Publishing(){flag=false;}} publishing(state->publishingMenu);updateScriptsMenu();}
+ if(pending_!=Pending::None){
+  sampleEditor();if(state->extensions)state->extensions->pump();
+  if(pending_==Pending::Preferences&&state->menus)state->menus->pump(true);
+  return;
+ }
  if(state->menus)state->menus->pump();
- publishExtensionState();if(state->extensions)state->extensions->pump();
+ sampleEditor();if(state->extensions)state->extensions->pump();
  auto* active=documentOpen_&&!homeOpen_?&currentDocument():nullptr;
  const auto identity=currentDocument().identity(),content=currentDocument().contentRevision(),history=currentDocument().historyRevision(),overlay=currentDocument().floatingOverlayRevision();const auto frame=currentDocument().frame().id,layer=currentDocument().layer().id;
  if(!state->queued.empty()&&!state->brushes.valid()){auto id=std::move(state->queued);state->queued.clear();if(active&&state->queuedIdentity==currentDocument().identity()&&state->queuedLayer==currentDocument().layer().id&&state->queuedFrame==currentDocument().frame().id)state->host->run(active,std::move(id));}
  state->host->pump(active,std::chrono::steady_clock::now()+std::chrono::milliseconds(3));
- // Publish discovery only after reception; do not enqueue another scan here.
- if(state->menuRevision!=state->client.listingRevision()){struct Publishing{bool& flag;Publishing(bool& f):flag(f){flag=true;}~Publishing(){flag=false;}} publishing(state->publishingMenu);updateScriptsMenu();}
  // Legacy setTimeout(0): deliver after result handling and any tab adoption.
  if(!state->notifications.empty()){status_=std::move(state->notifications.back());state->notifications.clear();invalidate();}
  if(identity!=currentDocument().identity()||content!=currentDocument().contentRevision()||history!=currentDocument().historyRevision()||overlay!=currentDocument().floatingOverlayRevision()||frame!=currentDocument().frame().id||layer!=currentDocument().layer().id)refresh();
@@ -1033,7 +1056,7 @@ __declspec(noinline) void Editor::smokeScriptWorkspace(const std::filesystem::pa
 void Editor::smokeScriptEntry(){
  using namespace winrt::Windows::Data::Json;
  smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;currentPlayback().playing=false;replaceDocumentForSmoke(std::move(*std::make_unique<Document>(3,1)));refresh();const bool helloRuntime=std::wstring(GetCommandLineW()).find(L"--hello-runtime-only")!=std::wstring::npos;const bool petModule=std::wstring(GetCommandLineW()).find(L"--pet-module-only")!=std::wstring::npos;const bool indexedLifecycle=std::wstring(GetCommandLineW()).find(L"--indexed-lifecycle-only")!=std::wstring::npos;const bool indexedCreation=std::wstring(GetCommandLineW()).find(L"--indexed-creation-only")!=std::wstring::npos;const auto root=script::executableDirectory()/(helloRuntime?"hello-runtime-test-owned-"+std::to_string(GetTickCount64()):petModule?"pet-module-test-owned-"+std::to_string(GetTickCount64()):indexedCreation?"indexed-creation-test-owned-"+std::to_string(GetTickCount64()):indexedLifecycle?"indexed-lifecycle-test-owned-"+std::to_string(GetTickCount64()):"script-entry-test-owned");std::filesystem::create_directories(root/"scripts");std::ofstream(root/"test-owned.marker")<<"script entry fixture";std::ofstream(root/"scripts/entry.lua")<<"app.activeImage:drawPixel(1,0,0xff123456); print('entry'); local d=Dialog('Entry'); d:button{id='done',text='Done',onclick=function() app.activeImage:drawPixel(2,0,0xffabcdef); d:close() end}; d:show{wait=false}";
- if(petModule){std::filesystem::create_directories(root/"extensions");extension::ensureBuiltinPackage(root/"extensions","moonsprite.pet.nailong",assets_/"bundled-extensions/pet-companion.msext");}
+ if(petModule){std::filesystem::create_directories(root/"extensions");extension::ensureBuiltinPackage(root/"extensions","moonsprite.pet.nailong",assets_/"bundled-extensions/pet-companion.msext");extension::RuntimeDirectory::setEnabled(root/"extensions","moonsprite.pet.nailong",false);}
  if(helloRuntime){const auto target=root/"extensions/com.example.hello-runtime";std::filesystem::create_directories(target);std::filesystem::copy(assets_/"examples/hello-runtime",target,std::filesystem::copy_options::recursive|std::filesystem::copy_options::overwrite_existing);extension::RuntimeDirectory::setEnabled(root/"extensions","com.example.hello-runtime",true);}
  brushLibraryTestDirectory_=root/"brushes";initializeScripts(root);if(!scripts_)throw std::runtime_error("Script initialization failed");const bool operationOnly=std::wstring(GetCommandLineW()).find(L"--operation-events-only")!=std::wstring::npos;if(std::wstring(GetCommandLineW()).find(L"--sprite-ui-only")!=std::wstring::npos){checkNativeJsSprites(font_,skin_,*this,root);stopScripts();return;}
 
@@ -1083,14 +1106,37 @@ void Editor::smokeScriptEntry(){
   checkNativeJsSprites(font_,skin_,*this,root);
   auto waitPet=[&](auto ready){const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(20);do{pumpScripts();manager()->dispatchMessages();std::this_thread::yield();}while(!ready()&&std::chrono::steady_clock::now()<until);if(!ready())throw std::runtime_error("Actual pet module formal entry failed: "+utf8Text(status_));};
   std::function<PixelMenuItem*(ui::Menu*,const std::string&)> findPet=[&](ui::Menu* menu,const std::string& suffix)->PixelMenuItem*{for(auto child:menu->children())if(auto row=dynamic_cast<PixelMenuItem*>(child)){const std::string id=row->id();if(id.find("moonsprite.pet.nailong")!=std::string::npos&&id.size()>=suffix.size()&&id.compare(id.size()-suffix.size(),suffix.size(),suffix)==0)return row;if(row->getSubmenu())if(auto found=findPet(row->getSubmenu(),suffix))return found;}return nullptr;};
+  waitPet([&]{return !scripts_->client.loading();});
+  if(findPet(menuBar_->getMenu(),":pet-menu"))throw std::runtime_error("Disabled pet menu was published");
+  showPreferences();
+  extension::RuntimeDirectory::setEnabled(root/"extensions","moonsprite.pet.nailong",true);updateScriptsMenu();
   waitPet([&]{return !scripts_->client.loading()&&findPet(menuBar_->getMenu(),":dynamic:builtin");});
+  resolve(false);
+  const auto* petMenu=findPet(menuBar_->getMenu(),":pet-menu");
+  if(!petMenu||!petMenu->isVisible()||petMenu->bounds().isEmpty())throw std::runtime_error("Pet menu was published without a visible layout");
   if(!restoreTopMenuEntries(menuBar_->getMenu()))throw std::runtime_error("Pet top menu cannot restore closed menu layout");
   int petTopCount=0;for(auto child:menuBar_->getMenu()->children())if(auto row=dynamic_cast<PixelMenuItem*>(child)){if(row!=homeButton_&&!row->hasSubmenu())throw std::runtime_error("Obsolete static top menu placeholder remains");if(row->id()=="extension-menu:moonsprite.pet.nailong:pet-menu")++petTopCount;}
   if(petTopCount!=1)throw std::runtime_error("Actual bundled pet top menu missing or duplicated");
   auto toggle=findPet(menuBar_->getMenu(),":dynamic:builtin");toggle->Click();waitPet([&]{return nativeJsSpritesVisible();});
   waitPet([&]{for(const auto& layer:display()->layers())if(layer->surface()&&layer->surface()->width()==160&&layer->surface()->height()==160)return true;return false;});
   auto managerItem=findPet(menuBar_->getMenu(),":dynamic:manager");if(!managerItem)throw std::runtime_error("Actual pet manager menu missing");managerItem->Click();
-  auto form=[&]()->extension::FormWindow*{for(auto* window:display()->getWindows())if(auto* view=dynamic_cast<extension::FormWindow*>(window);view&&view->controlForCheck(L"newName"))return view;return nullptr;};waitPet([&]{return form()&&!form()->stateForCheck().busy();});auto* entry=dynamic_cast<PixelEntry*>(form()->controlForCheck(L"newName"));if(!entry)throw std::runtime_error("Actual pet native name field missing");entry->setText("原生模块月猫");entry->Change();auto* create=dynamic_cast<PixelButton*>(form()->controlForCheck(L"create"));if(!create)throw std::runtime_error("Actual pet create button missing");create->Click();
+  auto form=[&]()->extension::FormWindow*{for(auto* window:display()->getWindows())if(auto* view=dynamic_cast<extension::FormWindow*>(window);view&&view->controlForCheck(L"newName"))return view;return nullptr;};waitPet([&]{return form()&&!form()->stateForCheck().busy();});waitPet([&]{return form()->imageCountForCheck()>0;});
+  manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();
+  writeSmokeFrame(display()->nativeSurface().get(),root/"pet-manager.bmp");
+  auto* addTrigger=dynamic_cast<PixelButton*>(form()->controlForCheck(L"add-trigger"));
+  if(!addTrigger)throw std::runtime_error("Pet animation slot action missing");
+  addTrigger->Click();waitPet([&]{return form()->promptForCheck(L"trigger-dialog")&&!form()->stateForCheck().busy();});
+  auto* trigger=form()->promptForCheck(L"trigger-dialog");
+  const auto managerBounds=form()->bounds();
+  const gfx::Point outside{managerBounds.x+16*uiScale,managerBounds.y+40*uiScale};
+  if(trigger->bounds().contains(outside))throw std::runtime_error("Pet outside-click smoke point overlaps the prompt");
+  ui::MouseMessage dismiss(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,outside);
+  dismiss.setDisplay(display());dismiss.setRecipient(form());dismiss.setFromFilter(true);
+  if(!form()->onProcessMessage(&dismiss))throw std::runtime_error("Outside click did not dismiss the animation slot");
+  waitPet([&]{return !form()->promptForCheck(L"trigger-dialog")&&!form()->stateForCheck().busy();});
+  if(!form()->controlForCheck(L"create")->isEnabled())throw std::runtime_error("Manager controls stayed disabled after dismissal");
+
+  auto* entry=dynamic_cast<PixelEntry*>(form()->controlForCheck(L"newName"));if(!entry)throw std::runtime_error("Actual pet native name field missing");entry->setText("原生模块月猫");entry->Change();auto* create=dynamic_cast<PixelButton*>(form()->controlForCheck(L"create"));if(!create)throw std::runtime_error("Actual pet create button missing");create->Click();
   waitPet([&]{extension::Storage disk(root/"extension-runtime-storage.json");auto pets=disk.get(u"moonsprite.pet.nailong",u"pet-sprites");if(pets.ValueType()!=JsonValueType::Array)return false;for(const auto& item:pets.GetArray())if(item.GetObject().GetNamedString(L"name")==L"原生模块月猫")return form()&&!form()->stateForCheck().busy();return false;});
   extension::RuntimeDirectory::setEnabled(root/"extensions","moonsprite.pet.nailong",false);updateScriptsMenu();waitPet([&]{return !scripts_->client.loading()&&!nativeJsSpritesVisible()&&!form()&&!findPet(menuBar_->getMenu(),":dynamic:builtin");});stopScripts();std::ofstream(root/"pet-module-formal-passed.txt")<<"Actual bundled pet native menu, rendered sprite, actual FormWindow name/create persistence and disable cleanup passed";return;
  }

@@ -1,3 +1,7 @@
+#include "timeline_gif_placement.h"
+#include "move_input_support.h"
+#include "layer_move_composite_cache.h"
+#include "selection_region_fast.h"
 #include "javascript_text.h"
 #include "loop_dialog_language.h"
 #include "native_tooltip_policy.h"
@@ -8,6 +12,7 @@
 #include "editor.h"
 #include "native_pointer_frame.h"
 #include "interaction_profile.h"
+#include "timeline_emphasis.h"
 #include "native_repaint_profile.h"
 #include "aseprite_io.h"
 #include "image_save.h"
@@ -29,6 +34,7 @@ namespace moon::editor {bool playExportWave(const std::filesystem::path&,std::fu
 #include "native_canvas_color_sampling.h"
 #include "legacy_tools.h"
 #include "quick_command_drag_handle.h"
+#include "quick_command_bar.h"
 
 #include "project_file.h"
 #include "project_encode.h"
@@ -770,7 +776,14 @@ void Editor::smokePlainNumberEntry(){
 
   }
 
+__declspec(noinline) void runPaneInteractionCase(const std::function<void()>& run){run();}
+__declspec(noinline) void addPaneInteractionDocument(Editor& editor,int width,int height){
+    editor.addProject(std::move(*std::make_unique<Document>(width,height)));
+}
+
 void Editor::smokeMultiDocument(){
+    {auto* retired=new ui::Widget;addChild(retired);closedControlStates_.push_back({retired,true});delete retired;documentOpen_=true;refresh();if(!closedControlStates_.empty())throw std::runtime_error("Retired closed-document widget restoration");}
+
 
     smoke_=true;homeOpen_=false;ensureProjects();
 
@@ -780,6 +793,329 @@ void Editor::smokeMultiDocument(){
 
     recoveryDirectory_=directory/"recovery";
 
+    if(std::getenv("MOONSPRITE_PLAYBACK_TIMER_CHECK")){
+      runPaneInteractionCase([&]{
+       std::ofstream report(directory/"playback-timer.txt");report<<std::unitbuf;
+       replaceDocumentForSmoke(std::move(*std::make_unique<Document>(16,16)));reconcileDocumentPanes();
+       for(int i=0;i<3;++i){if(i)currentDocument().addFrame();currentDocument().fillSelectionOrCanvas(i==0?0xff0000ff:i==1?0xff00ff00:0xffff0000);}
+       currentDocument().selectFrame(currentDocument().timeline().state().frames.front().id);
+       currentPlayback().mode="all";currentPlayback().tagMode=false;currentPlayback().loop={};
+       layersPanelOpen_=true;dockColumn(2,panels::Dock::Bottom);setBounds({0,0,1280,960});fitCanvas();refresh();
+       const auto history=currentDocument().historySize(),revision=currentDocument().revision();
+       auto pump=[&](int milliseconds,const std::function<void()>& sample){
+        bool done=false;const auto end=std::chrono::steady_clock::now()+std::chrono::milliseconds(milliseconds);
+        ui::Timer observer(25,this);observer.Tick.connect([&]{sample();if(std::chrono::steady_clock::now()>=end){observer.stop();done=true;}});observer.start();
+        ui::MessageLoop loop(manager());while(!done)loop.pumpMessages();
+       };
+       std::set<std::string> frames;std::set<Pixel> colors;std::set<gfx::Color> screen;
+       timelineInactive_[2]->Click();check(currentPlayback().playing,"Play button did not start playback");
+       pump(900,[&]{
+        frames.insert(currentDocument().frame().id);colors.insert(currentDocument().canvasPixels().front());
+        const auto p=canvasDocumentToDisplay({8,8});auto surface=display()->backLayer()->surface();os::SurfaceLock lock(surface.get());
+        if(p.x>=0&&p.y>=0&&p.x<surface->width()&&p.y<surface->height())screen.insert(surface->getPixel(int(p.x),int(p.y)));
+       });
+       report<<"observed_frames="<<frames.size()<<" colors="<<colors.size()<<" playing="<<currentPlayback().playing<<" due_ms="<<std::chrono::duration<double,std::milli>(currentPlayback().due-std::chrono::steady_clock::now()).count()<<" active="<<currentDocument().active()<<" revision="<<currentDocument().revision()<<" playback_revision="<<currentPlayback().revision<<" mode="<<currentPlayback().mode<<" rate="<<currentPlayback().rate<<'\n';
+       check(currentPlayback().playing&&frames.size()==3&&colors.size()==3,"Real timer did not cycle all three distinct frames");
+       check(screen.size()>=2,"Real timer left the canvas image frozen");
+       report<<"real_timer_frames="<<frames.size()<<" model_colors="<<colors.size()<<" screen_colors="<<screen.size()<<'\n';
+       const auto panAt=canvasViewport().center();const auto panOrigin=currentView().canvas.origin();
+       ui::MouseMessage panDown(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,panAt);onProcessMessage(&panDown);
+       frames.clear();int motion=0;
+       pump(450,[&]{frames.insert(currentDocument().frame().id);ui::MouseMessage move(ui::kMouseMoveMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,panAt+gfx::Point(++motion,0));onProcessMessage(&move);});
+       ui::MouseMessage panUp(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,panAt+gfx::Point(motion,0));onProcessMessage(&panUp);
+       check(currentPlayback().playing&&frames.size()>=2&&currentView().canvas.origin()!=panOrigin,"Real timer playback did not survive canvas pan");
+       const auto panelBefore=columnFrame(2);const auto resizeAt=toDisplay(panelBefore).origin()+gfx::Point(60,1);
+       ui::MouseMessage resizeDown(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,resizeAt);beginPanelGesture(2,resizeDown,64);
+       frames.clear();motion=0;pump(450,[&]{frames.insert(currentDocument().frame().id);updatePanelGesture(resizeAt-gfx::Point(0,++motion));});finishPanelGesture();
+       check(currentPlayback().playing&&frames.size()>=2&&columnFrame(2)!=panelBefore,"Real timer playback did not survive dock resize");
+       report<<"real_timer_pan_and_resize=pass\n";
+       timelineInactive_[2]->Click();check(!currentPlayback().playing,"Pause button did not stop playback");const auto paused=currentDocument().frame().id;
+       pump(220,[]{});check(currentDocument().frame().id==paused,"Paused frame kept advancing");
+       for(int i=0;i<3;++i){toolbarSelectFrame(i);check(currentDocument().activeFrameIndex()==std::size_t(i),"Frame navigation failed after pause");
+        for(std::size_t col=0;col<frameHeaders_.size();++col)if(frameHeaders_[col]->timelineVisible)check(frameHeaders_[col]->active==(currentView().frames+int(col)==i),"Frame header highlight disagrees with selected frame");}
+       check(currentDocument().historySize()==history&&currentDocument().revision()==revision,"Playback changed document history");
+       report<<"pause_navigation_history=pass\n";
+       return;
+      });
+      return;
+    }
+
+    if(const auto sample=_wgetenv(L"MOONSPRITE_PLAYBACK_BENCHMARK")){
+      runPaneInteractionCase([&]{
+       std::ofstream report(directory/"playback-benchmark.txt");report<<std::unitbuf;
+       replaceDocumentForSmoke(std::move(*std::make_unique<Document>(openAseprite(sample))));reconcileDocumentPanes();
+       currentView().rotation={};layersPanelOpen_=true;dockColumn(2,panels::Dock::Bottom);setBounds({0,0,1600,1000});fitCanvas();refresh();
+       auto flush=[&]{NativePointerFrame::flush(*this);manager()->flushRedraw();manager()->dispatchMessages();};
+       report<<"layers="<<currentDocument().timeline().state().layers.size()<<" frames="<<currentDocument().timeline().state().frames.size()<<'\n';
+       if(std::getenv("MOONSPRITE_PLAYBACK_DAMAGE_CHECK")){
+        auto pixels=[&]{auto surface=display()->backLayer()->surface();const auto box=timelineScrollPaintBounds(columnLayout(uiLogical(clientBounds()),2)).offset(bounds().origin());std::vector<gfx::Color> result;os::SurfaceLock lock(surface.get());for(int y=box.y;y<box.y2();++y)for(int x=box.x;x<box.x2();++x)result.push_back(surface->getPixel(x,y));return result;};
+        const auto initialDock=docking_;const auto initialCanvas=currentView().canvas;
+        for(bool reference:{true,false}){
+         currentPlayback().playing=false;docking_=initialDock;currentView().canvas=initialCanvas;
+         currentDocument().selectFrame(currentDocument().timeline().state().frames.front().id);currentView().frames=0;currentView().frameRemainder=0;
+         currentPlayback().mode="all";currentPlayback().tagMode=false;refresh();togglePlayback();flush();
+         std::vector<double> times;
+         for(int i=0;i<64;++i){const auto begin=std::chrono::steady_clock::now();currentPlayback().due=std::chrono::steady_clock::now()-std::chrono::milliseconds(1);playbackTick();flush();times.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count());
+          if(!reference&&i%7==0){const auto actual=pixels();
+           const auto page=columnLayout(uiLogical(clientBounds()),2);const int stride=timelineColumns(page);const int activeColumn=int(currentDocument().activeFrameIndex())-currentView().frames;
+           const auto& visibleFrames=currentDocument().timeline().state().frames;
+           for(std::size_t slot=0;slot<frameCells_.size();++slot)if(frameCells_[slot]->timelineVisible){const int column=int(slot)%stride;check(frameCells_[slot]->bounds().x==frameHeaders_[column]->bounds().x,"Playback column geometry differs from frame header");}
+           std::vector<bool> active;for(auto* b:frameCells_)active.push_back(b->active);layoutLayers();for(std::size_t slot=0;slot<active.size();++slot)check(active[slot]==frameCells_[slot]->active,"Playback cell emphasis differs from full layout");invalidateTimelineGrid();flush();if(actual!=pixels()){writeSmokeFrame(display()->backLayer()->surface().get(),directory/"playback-damage-failed.bmp");check(false,"Playback partial repair differs from full timeline repaint");}}
+         }
+         currentPlayback().playing=false;double sum=0;for(double ms:times)sum+=ms;std::sort(times.begin(),times.end());report<<"damage_reference="<<reference<<" mean_ms="<<sum/times.size()<<" p95_ms="<<times[60]<<'\n';
+        }
+        report<<"playback_timeline_pixels_and_paging=pass\n";return;
+       }
+       if(std::getenv("MOONSPRITE_ZOOM_COMPOSITE_CHECK")){
+        currentPlayback().playing=true;
+        const auto layout=columnLayout(uiLogical(clientBounds()),2);const int width=timelineFrameWidth()*uiScale;
+        const int visible=timelineScrollMetrics(layout).width;const auto& frames=currentDocument().timeline().state().frames;
+        check(int(frames.size())*width>visible*3,"Paging fixture needs three pages");
+        currentView().frames=0;currentView().frameRemainder=0;
+        for(int index:{visible/width+2,2*visible/width+2,1,0}){
+         currentDocument().selectFrame(frames[index].id);layoutLayers();
+         const int left=(index-currentView().frames)*width-currentView().frameRemainder;
+         check(left>=0&&left+width<=visible,"Playback page lost active frame");
+         if(index>visible/width)check(std::abs(left-(visible-width)/2)<=1,"Playback did not page to middle");
+        }
+        currentPlayback().playing=false;report<<"playback_forward_reverse_wrap_paging=pass\n";
+        CanvasRenderer renderer;auto output=os::instance()->makeRgbaSurface(1400,900);
+        for(double scale:{.5,1.,2.,4.,8.,16.})for(bool playing:{false,true})for(bool reference:{true,false}){
+         _putenv_s("MOONSPRITE_ZOOM_COMPOSITE_REFERENCE",reference?"1":"");std::vector<double> samples;
+         currentDocument().selectFrame(frames.front().id);renderer.sync(currentDocument());
+         for(int i=0;i<28;++i){const auto start=std::chrono::steady_clock::now();
+          if(playing){currentDocument().selectFrame(frames[i%frames.size()].id);renderer.sync(currentDocument());}
+          ui::Graphics g(output);renderer.draw(g,{-double(i*2),-double(i),currentDocument().width()*scale,currentDocument().height()*scale},scale,gfx::rgba(192,192,192),gfx::rgba(128,128,128),8,scale<1);
+          if(i>=4)samples.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+         }
+         double sum=0;for(auto v:samples)sum+=v;std::sort(samples.begin(),samples.end());report<<"scale="<<scale<<" changing_frame="<<playing<<" reference="<<reference<<" mean_ms="<<sum/samples.size()<<" p95_ms="<<samples[22]<<'\n';
+        }
+        _putenv_s("MOONSPRITE_ZOOM_COMPOSITE_REFERENCE","");return;
+       }
+       if(std::getenv("MOONSPRITE_PLAYBACK_PAN_REUSE_CHECK")){
+        const auto startView=currentView().canvas;const auto startDock=docking_;
+        auto pixels=[&]{auto surface=display()->backLayer()->surface();const auto box=canvasViewport();std::vector<gfx::Color> result;result.reserve(std::size_t(box.w)*box.h);os::SurfaceLock lock(surface.get());for(int y=box.y;y<box.y2();++y)for(int x=box.x;x<box.x2();++x)result.push_back(surface->getPixel(x,y));return result;};
+        currentTools().selectionTool=false;
+        for(bool reference:{true,false}){
+         _putenv_s("MOONSPRITE_PLAYBACK_PAN_REFERENCE",reference?"1":"");
+         currentPlayback().playing=false;docking_=startDock;currentView().canvas=startView;
+         currentDocument().selectFrame(currentDocument().timeline().state().frames.front().id);currentView().frames=0;currentView().frameRemainder=0;
+         currentPlayback().mode="all";currentPlayback().tagMode=false;refresh();togglePlayback();flush();
+         const auto at=canvasViewport().center();ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,at);onProcessMessage(&down);flush();
+         const auto copies=navigation_.canvasBlitMoves_;const auto repaint=navigation_.canvasPanRepaintPixels_;
+         std::vector<double> latency;double steady=0;int steadyCount=0;
+         for(int i=1;i<=96;++i){const auto start=std::chrono::steady_clock::now();
+          if(i%8==0){currentPlayback().due=std::chrono::steady_clock::now()-std::chrono::milliseconds(1);playbackTick();}
+          ui::MouseMessage move(ui::kMouseMoveMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,at+gfx::Point(i*2,i));onProcessMessage(&move);flush();
+          const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();latency.push_back(ms);if(i%8){steady+=ms;++steadyCount;}
+          if(!reference&&(i%16==0||i%16==1)){const auto incremental=pixels();invalidateRect(canvasViewport());flush();check(pixels()==incremental,"Playing canvas pan differs from clean redraw");}
+         }
+         ui::MouseMessage up(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,at+gfx::Point(192,96));onProcessMessage(&up);flush();
+         check(currentPlayback().playing,"Pan reuse stopped animation");currentPlayback().playing=false;
+         double sum=0;for(auto ms:latency)sum+=ms;std::sort(latency.begin(),latency.end());
+         report<<"pan_reuse_reference="<<reference<<" mean_ms="<<sum/latency.size()<<" steady_ms="<<steady/steadyCount<<" p95_ms="<<latency[91]<<" copies="<<navigation_.canvasBlitMoves_-copies<<" repaint_pixels="<<navigation_.canvasPanRepaintPixels_-repaint<<'\n';
+         if(!reference)check(navigation_.canvasBlitMoves_>copies,"Playback still disabled canvas pixel reuse");
+        }
+        _putenv_s("MOONSPRITE_PLAYBACK_PAN_REFERENCE","");report<<"playing_pan_full_redraw_equivalence=pass\n";return;
+       }
+       for(int kind=0;kind<3;++kind)for(bool reference:{true,false}){
+        _putenv_s("MOONSPRITE_PLAYBACK_REFRESH_REFERENCE",reference?"1":"");
+        currentPlayback().playing=false;currentPlayback().mode="all";currentPlayback().tagMode=false;
+        currentDocument().selectFrame(currentDocument().timeline().state().frames.front().id);currentView().frames=0;currentView().frameRemainder=0;refresh();togglePlayback();flush();
+        const auto at=canvasViewport().center();const auto resizeAt=toDisplay(columnFrame(2)).origin()+gfx::Point(60,1);
+        if(kind==1){ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,at);onProcessMessage(&down);}
+        if(kind==2){ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,resizeAt);beginPanelGesture(2,down,64);}
+        std::vector<double> samples;const auto work=refreshWorkCounts_;
+        for(int i=0;i<24;++i){const auto start=std::chrono::steady_clock::now();
+         if(kind==1){ui::MouseMessage move(ui::kMouseMoveMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,at+gfx::Point(i*2,i));onProcessMessage(&move);}
+         if(kind==2)updatePanelGesture(resizeAt-gfx::Point(0,i%2?16:32));
+         currentPlayback().due=std::chrono::steady_clock::now()-std::chrono::milliseconds(1);playbackTick();flush();
+         samples.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+        }
+        if(kind==1){ui::MouseMessage up(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,at+gfx::Point(46,23));onProcessMessage(&up);}
+        if(kind==2)finishPanelGesture();
+        check(currentPlayback().playing,"Benchmark interaction stopped playback");currentPlayback().playing=false;
+        double sum=0;for(auto value:samples)sum+=value;std::sort(samples.begin(),samples.end());
+        report<<"kind="<<kind<<" reference="<<reference<<" mean_ms="<<sum/samples.size()<<" p95_ms="<<samples[22]<<" panel_refreshes="<<refreshWorkCounts_[0]-work[0]<<'\n';
+       }
+       _putenv_s("MOONSPRITE_PLAYBACK_REFRESH_REFERENCE","");
+      });return;
+    }
+
+    if(std::getenv("MOONSPRITE_PANE_PAINT_CHECK")){
+      runPaneInteractionCase([&]{
+       std::ofstream report(directory/"pane-paint.txt");
+       report<<std::unitbuf<<"begin\n";
+       auto flush=[&]{NativePointerFrame::flush(*this);manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();};
+       auto pixels=[&](gfx::Rect box){auto surface=display()->backLayer()->surface();box&=gfx::Rect(0,0,surface->width(),surface->height());std::vector<gfx::Color> result;os::SurfaceLock lock(surface.get());for(int y=box.y;y<box.y2();++y)for(int x=box.x;x<box.x2();++x)result.push_back(surface->getPixel(x,y));return result;};
+       replaceDocumentForSmoke(std::move(*std::make_unique<Document>(128,128)));
+       reconcileDocumentPanes();
+       for(int i=0;i<11;++i)currentDocument().addLayer();
+       for(int i=0;i<39;++i)currentDocument().addFrame();
+       currentView().zoom=8;currentView().canvas={100,100,2048,2048};constrainCanvas();refresh();flush();
+       check(canvasHorizontal_->isVisible()&&canvasVertical_->isVisible(),"Floating regression needs both canvas scrollbars");
+       const auto oldHorizontal=canvasHorizontal_->bounds(),oldVertical=canvasVertical_->bounds();
+       const auto id=std::to_string(currentDocument().identity());floatDocumentPane(id,canvasViewport().center());flush();
+       check(canvasHorizontal_->bounds()==PixelScrollBar::gridBounds(canvasViewport(),false)&&canvasVertical_->bounds()==PixelScrollBar::gridBounds(canvasViewport(),true),"Float action retained previous scrollbar geometry");
+       check(canvasHorizontal_->bounds()!=oldHorizontal&&canvasVertical_->bounds()!=oldVertical,"Float action did not relocate scrollbar tracks");
+       report<<"float_scrollbar_relocation=pass\n";
+       for(auto bar:quickBars_)if(bar&&bar->isVisible()){
+        bar->invalidate();flush();const auto expected=pixels(bar->bounds());
+        {auto surface=display()->backLayer()->surface();os::SurfaceLock lock(surface.get());const auto r=bar->bounds();for(int y=r.y;y<r.y2();++y)for(int x=r.x;x<r.x2();++x)surface->putPixel(gfx::rgba(255,255,255),x,y);}
+        bar->invalidate();flush();check(pixels(bar->bounds())==expected,"Quick bar transparent corners retained stale white pixels");
+       }
+       report<<"floating_quick_bar_clean_corners=pass\n";
+       writeSmokeFrame(display()->nativeSurface().get(),directory/"floating-controls.bmp");
+       returnFloatingDocumentPane(id);refresh();flush();
+       check(timelineHorizontal_->isVisible()&&timelineVertical_->isVisible(),"Timeline regression needs both scrollbars");
+       {const auto l=columnLayout(uiLogical(clientBounds()),2);const auto bottom=columnFloating(2)?ColumnChrome::workspaceBounds(columnFrame(2),true).y2():l.bottom-3;
+        check(timelineVertical_->bounds().x2()==toDisplay({l.workX+l.workW-3,0,1,1}).x&&timelineHorizontal_->bounds().y2()==toDisplay({0,bottom,1,1}).y,"Timeline tracks must touch inner frame");}
+       const auto h=pixels(timelineHorizontal_->bounds()),v=pixels(timelineVertical_->bounds());
+       invalidateTimelineGrid();flush();
+       check(pixels(timelineHorizontal_->bounds())==h&&pixels(timelineVertical_->bounds())==v,"Timeline grid overwrote scrollbar tracks");
+       report<<"timeline_tracks_survive_grid_repaint=pass\n";
+       dockColumn(2,panels::Dock::Bottom);setBounds({0,0,2560,1400});
+       currentDocument().selectFrame(currentDocument().timeline().state().frames.front().id);currentView().frames=0;currentView().frameRemainder=0;refresh();flush();
+       currentPlayback().mode="all";currentPlayback().tagMode=false;togglePlayback();flush();
+       for(bool reference:{true,false}){
+        _putenv_s("MOONSPRITE_PLAYBACK_REFRESH_REFERENCE",reference?"1":"");
+        const auto work=refreshWorkCounts_;const auto start=std::chrono::steady_clock::now();
+        for(int i=0;i<8;++i){currentPlayback().due=std::chrono::steady_clock::now()-std::chrono::milliseconds(1);playbackTick();flush();}
+        const double elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        report<<"playback_reference="<<reference<<" mean_ms="<<elapsed/8<<" unrelated_panel_refreshes="<<refreshWorkCounts_[0]-work[0]<<std::endl;
+        if(!reference){
+         const auto area=timelineScrollPaintBounds(columnLayout(uiLogical(clientBounds()),2)).offset(bounds().origin());
+         const auto incremental=pixels(area);writeSmokeFrame(display()->nativeSurface().get(),directory/"playback-incremental.bmp");
+         layoutLayers();invalidateTimelineGrid();flush();writeSmokeFrame(display()->nativeSurface().get(),directory/"playback-full.bmp");
+         check(pixels(area)==incremental,"Playback incremental timeline differs from full refresh");
+        }
+       }
+       _putenv_s("MOONSPRITE_PLAYBACK_REFRESH_REFERENCE","");
+       const auto origin=currentView().canvas.origin();const auto at=canvasViewport().center();
+       ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,at);onProcessMessage(&down);
+       ui::MouseMessage move(ui::kMouseMoveMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,at+gfx::Point(24,16));onProcessMessage(&move);flush();
+       currentPlayback().due=std::chrono::steady_clock::now()-std::chrono::milliseconds(1);playbackTick();flush();
+       ui::MouseMessage up(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,at+gfx::Point(24,16));onProcessMessage(&up);flush();
+       check(currentPlayback().playing&&currentView().canvas.origin()!=origin,"Playback blocked canvas pan");
+       report<<"playback_canvas_pan=pass\n";currentPlayback().playing=false;
+       writeSmokeFrame(display()->nativeSurface().get(),directory/"timeline-playback-controls.bmp");
+       report<<"playback_incremental_equivalence=pass\n";
+      });
+      return;
+    }
+
+    if(std::getenv("MOONSPRITE_PANE_INTERACTION_CHECK")){
+      runPaneInteractionCase([&]{
+      std::ofstream report(directory/"pane-interaction.txt");
+      auto flush=[&]{NativePointerFrame::flush(*this);manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();};
+      auto input=[&](ui::MessageType type,ui::MouseButton button,gfx::Point point,bool native=false){
+        if(native){auto event=new ui::MouseMessage(type,os::PointerType::Mouse,button,ui::kKeyNoneModifier,point);event->setDisplay(display());event->setRecipient(manager()->getCapture()?manager()->getCapture():manager()->pickFromScreenPos(event->screenPosition()));manager()->enqueueMessage(event);manager()->dispatchMessages();}
+        else{ui::MouseMessage event(type,os::PointerType::Mouse,button,ui::kKeyNoneModifier,point);event.setDisplay(display());onProcessMessage(&event);}
+      };
+      addPaneInteractionDocument(*this,32,32);
+      addPaneInteractionDocument(*this,32,32);refresh();flush();
+      const auto tab=projectTabRects_[activeProject_].center();const auto workspace=documentWorkspaceViewport();const auto edge=gfx::Point(workspace.x2()-2*uiScale,workspace.center().y);
+      input(ui::kMouseDownMessage,ui::kButtonLeft,tab,true);
+      const auto started=std::chrono::steady_clock::now();
+      for(int i=0;i<200;++i)input(ui::kMouseMoveMessage,ui::kButtonLeft,edge+gfx::Point(0,i%2));
+      check(!getProperty("moonsprite.tab-dock-drag"),"Tab pointer burst performed eager layout");
+      flush();check(bool(getProperty("moonsprite.pane-dock-motion")),"Tab dock preview missing");
+      report<<"tab_burst_200_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count()<<std::endl;
+      const auto preview=documentPaneBounds(documentPanes_.main);
+      for(int i=0;i<30;++i){input(ui::kMouseMoveMessage,ui::kButtonLeft,edge);flush();}
+      check(documentPaneBounds(documentPanes_.main)==preview,"Repeated tab position changed preview geometry");
+      input(ui::kMouseUpMessage,ui::kButtonLeft,edge,true);flush();
+      check(documentPanes_.visible()&&!getProperty("moonsprite.pane-dock-motion"),"Dock commit retained preview or lost split");
+      auto regions=documentPaneRegions();check(!regions.dividers.empty(),"Dock has no divider");
+      const auto divider=regions.dividers.front();const auto center=gfx::Point(int((divider.bounds.left+divider.bounds.right)/2),int((divider.bounds.top+divider.bounds.bottom)/2));
+      check(std::string_view(cursorAt(center))=="ew-resize","Horizontal split divider lacks resize cursor");
+      const auto viewBefore=currentView().canvas;const auto ratio=divider.node->ratio;
+      input(ui::kMouseDownMessage,ui::kButtonLeft,center,true);check(documentPaneResize_.has_value(),"Background handler stole divider press");
+      for(int i=1;i<=200;++i)input(ui::kMouseMoveMessage,ui::kButtonLeft,center+gfx::Point(i*40/200,0));
+      check(documentPaneResize_->ratio==ratio,"Divider pointer burst performed eager layout");flush();
+      check(documentPaneResize_->ratio!=ratio&&currentView().canvas==viewBefore,"Divider failed to resize or moved canvas content");
+      input(ui::kMouseUpMessage,ui::kButtonLeft,center+gfx::Point(40,0),true);flush();
+      check(!documentPaneResize_&&!hasCapture()&&documentPaneRegions().dividers.front().node->ratio!=ratio,"Divider failed to commit");
+      report<<"tab_dock_divider_cursor_batch_frozen_canvas=pass\n";
+      auto pixels=[&](gfx::Rect area){auto surface=display()->nativeSurface();area&=gfx::Rect(0,0,surface->width(),surface->height());std::vector<gfx::Color> result;result.reserve(std::size_t(area.w)*area.h);os::SurfaceLock lock(surface.get());for(int y=area.y;y<area.y2();++y)for(int x=area.x;x<area.x2();++x)result.push_back(surface->getPixel(x,y));return result;};
+      for(bool reference:{true,false}){
+       _putenv_s("MOONSPRITE_PANE_GEOMETRY_REFERENCE",reference?"1":"");
+       const auto bar=documentPaneRegions().dividers.front();const gfx::Point origin(int((bar.bounds.left+bar.bounds.right)/2),int((bar.bounds.top+bar.bounds.bottom)/2));
+       input(ui::kMouseDownMessage,ui::kButtonLeft,origin,true);const auto chrome=chromePaints_;double elapsed=0;
+       for(int i=0;i<24;++i){const auto stamp=std::chrono::steady_clock::now();input(ui::kMouseMoveMessage,ui::kButtonLeft,origin+gfx::Point(i%2?24:-24,0));flush();elapsed+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-stamp).count();
+        if(!reference&&i<2){const auto incremental=pixels(bounds());invalidate();flush();check(incremental==pixels(bounds()),"Pane resize local repaint differs from full redraw");}
+       }
+       input(ui::kMouseUpMessage,ui::kButtonLeft,origin,true);flush();
+       report<<"split_resize_reference="<<reference<<" mean_ms="<<elapsed/24<<" chrome_paints="<<chromePaints_-chrome<<std::endl;
+      }
+      _putenv_s("MOONSPRITE_PANE_GEOMETRY_REFERENCE","");
+
+      const auto id=std::to_string(currentDocument().identity());floatDocumentPane(id,canvasViewport().center());refresh();flush();
+      auto frame=[&]{for(const auto& f:documentPanes_.floating)if(f.document==id)return gfx::Rect(int(f.initial.left),int(f.initial.top),int(f.initial.width),int(f.initial.height));return gfx::Rect{};};
+      const auto originalFrame=frame();check(!originalFrame.isEmpty(),"Float fixture missing");const auto at=documentPaneBounds(id).center();
+      int backgroundClicks=0;auto behind=new PixelButton(font_,skin_,U"background",[&]{++backgroundClicks;});addChild(behind);behind->setBounds({at.x-40,at.y-20,80,40});behind->setVisible(true);raiseDockWidgets();
+      check(frontWidgetAt(at)==this,"Floating document does not occlude background button");
+      std::string coverId;
+      for(const auto& session:projects_)if(std::to_string(session->value->identity())!=id&&documentPaneBounds(std::to_string(session->value->identity())).isEmpty()){coverId=std::to_string(session->value->identity());break;}
+      check(!coverId.empty(),"Overlapping floating fixture needs an unused tab");floatDocumentPane(coverId,originalFrame.center());
+      for(auto& cover:documentPanes_.floating)if(cover.document==coverId){cover.initial=workspace::panes::rectangle(originalFrame.x+originalFrame.w/2,originalFrame.y+60*uiScale,180*uiScale,160*uiScale);cover.pinned=true;}
+      for(std::size_t i=0;i<projects_.size();++i)if(std::to_string(projects_[i]->value->identity())==id){activateProject(i);break;}
+      layoutDocumentPanes();layoutCanvasScrollBars();syncQuickCommands();raiseDockWidgets();invalidate();flush();
+      for(bool reference:{true,false}){
+       _putenv_s("MOONSPRITE_PANE_GEOMETRY_REFERENCE",reference?"1":"");
+       const auto start=frame().origin()+gfx::Point(30*uiScale,10*uiScale);input(ui::kMouseDownMessage,ui::kButtonLeft,start,true);flush();
+       const auto copies=panelBlitMoves_;double elapsed=0;
+       for(int i=0;i<24;++i){const auto stamp=std::chrono::steady_clock::now();input(ui::kMouseMoveMessage,ui::kButtonLeft,start+gfx::Point(i%2?13:-13,i%2?7:-7));flush();elapsed+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-stamp).count();
+        if(!reference&&i<2){const auto incremental=pixels(bounds());writeSmokeFrame(display()->nativeSurface().get(),directory/"floating-move-incremental.bmp");invalidate();flush();const auto complete=pixels(bounds());if(incremental!=complete){writeSmokeFrame(display()->nativeSurface().get(),directory/"floating-move-full.bmp");int left=bounds().w,top=bounds().h,right=0,bottom=0;std::size_t changed=0;for(std::size_t at=0;at<incremental.size();++at)if(incremental[at]!=complete[at]){const int x=int(at%bounds().w),y=int(at/bounds().w);left=std::min(left,x);top=std::min(top,y);right=std::max(right,x);bottom=std::max(bottom,y);++changed;}report<<"floating_pixel_difference="<<changed<<" bounds="<<left<<","<<top<<","<<right<<","<<bottom<<std::endl;check(false,"Floating move pixel reuse differs from full redraw");}}
+       }
+       input(ui::kMouseUpMessage,ui::kButtonLeft,start,true);flush();
+       check(frame()==originalFrame,"Floating move release lost final position");
+       report<<"floating_move_reference="<<reference<<" mean_ms="<<elapsed/24<<" copies="<<panelBlitMoves_-copies<<std::endl;
+      }
+      _putenv_s("MOONSPRITE_PANE_GEOMETRY_REFERENCE","");
+      returnFloatingDocumentPane(coverId);
+      for(std::size_t i=0;i<projects_.size();++i)if(std::to_string(projects_[i]->value->identity())==id){activateProject(i);break;}refresh();flush();
+      // A main-canvas scroll must never copy pixels belonging to a floating
+      // document. Compare the entire overlay during several real input frames.
+      const auto floatingSession=activeSession_;
+      for(std::size_t i=0;i<projects_.size();++i)if(projects_[i]!=floatingSession&&!documentPaneBounds(std::to_string(projects_[i]->value->identity())).isEmpty()){activateProject(i);break;}
+      refresh();flush();gfx::Point mainPoint;bool exposed=false;const auto mainArea=canvasViewport();
+      for(int y=mainArea.y+16;y<mainArea.y2()-16&&!exposed;y+=16)for(int x=mainArea.x+16;x<mainArea.x2()-16;++x){const gfx::Point point(x,y);if(!frame().contains(point)&&frontWidgetAt(point)==this){mainPoint=point;exposed=true;break;}}
+      check(exposed,"Main canvas must have an exposed pan target");
+      for(bool reference:{true,false}){
+       _putenv_s("MOONSPRITE_FLOAT_PAN_REFERENCE",reference?"1":"");
+       input(ui::kMouseDownMessage,ui::kButtonMiddle,mainPoint,true);flush();const auto overlayBefore=pixels(frame());const auto stationaryFrame=frame();const auto chrome=chromePaints_;double elapsed=0;
+       for(int i=1;i<=12;++i){const auto start=std::chrono::steady_clock::now();input(ui::kMouseMoveMessage,ui::kButtonMiddle,mainPoint+gfx::Point(i*3,i*2),true);flush();elapsed+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();check(frame()==stationaryFrame&&pixels(frame())==overlayBefore,"Main pan moved floating document pixels");}
+       input(ui::kMouseUpMessage,ui::kButtonMiddle,mainPoint+gfx::Point(36,24),true);flush();
+       report<<"main_pan_float_reference="<<reference<<" mean_ms="<<elapsed/12<<" chrome="<<chromePaints_-chrome<<std::endl;
+      }
+      _putenv_s("MOONSPRITE_FLOAT_PAN_REFERENCE","");
+      for(std::size_t i=0;i<projects_.size();++i)if(projects_[i]==floatingSession){activateProject(i);break;}refresh();flush();
+      report<<"main_pan_stationary_floating_pixels=pass\n";
+      const auto panBefore=currentView().canvas;input(ui::kMouseDownMessage,ui::kButtonMiddle,at,true);
+      check(navigation_.pan_.active&&panelGesture_.id<0,"Floating middle press moved underlying column");
+      input(ui::kMouseMoveMessage,ui::kButtonMiddle,at+gfx::Point(20,12),true);flush();input(ui::kMouseUpMessage,ui::kButtonMiddle,at+gfx::Point(20,12),true);flush();
+      check(frame()==originalFrame&&currentView().canvas!=panBefore&&backgroundClicks==0,"Floating middle pan moved window or clicked background");
+      const auto header=originalFrame.origin()+gfx::Point(30*uiScale,10*uiScale);input(ui::kMouseDownMessage,ui::kButtonLeft,header,true);
+      const auto strip=gfx::Point(header.x,Layout::documentY*uiScale+4);input(ui::kMouseMoveMessage,ui::kButtonLeft,strip,true);flush();input(ui::kMouseUpMessage,ui::kButtonLeft,strip,true);flush();
+      check(!documentPanes_.floating.empty()&&frame()!=originalFrame&&!getProperty("moonsprite.pane-return-preview."+id),"Floating drag returned to tabs");
+      report<<"floating_pan_no_window_move_no_tab_return=pass\n";
+      const auto beforeResize=frame();const auto resizeStart=gfx::Point(beforeResize.x2()-1,beforeResize.y2()-1);
+      input(ui::kMouseDownMessage,ui::kButtonLeft,resizeStart,true);input(ui::kMouseMoveMessage,ui::kButtonLeft,resizeStart-gfx::Point(5000,5000),true);flush();input(ui::kMouseUpMessage,ui::kButtonLeft,resizeStart-gfx::Point(5000,5000),true);flush();
+      check(frame().w==96*uiScale&&frame().h==64*uiScale,"Floating document did not shrink to the new usable minimum");
+      report<<"floating_minimum=96x64_logical\n";
+
+      class ProbeDialog final:public PixelDialog{
+       public:ProbeDialog(const Skin& skin):PixelDialog(skin,"Pane input probe"){}gfx::Size minimumDialogSize(int)const override{return {220,140};}void paintDialogContents(ui::PaintEvent&)override{}
+      } popup(skin_);
+      popup.setDisplay(display(),false);popup.setBounds({at.x-110,at.y-70,220,140});int popupClicks=0;
+      auto button=new PixelButton(font_,skin_,U"probe",[&]{++popupClicks;});popup.addChild(button);button->setBounds({at.x-40,at.y-10,80,40});
+      ui::Timer probe(20,&popup);probe.Tick.connect([&]{probe.stop();const auto screen=popup.display()->nativeWindow()->pointToScreen(button->bounds().center());check(manager()->pickFromScreenPos(screen)==button,"Floating popup lost input to background");
+       for(const auto type:{ui::kMouseDownMessage,ui::kMouseUpMessage}){auto event=new ui::MouseMessage(type,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,button->bounds().center());event->setDisplay(popup.display());event->setRecipient(button);manager()->enqueueMessage(event);manager()->dispatchMessages();}popup.closeWindow(nullptr);});
+      probe.start();popup.openWindowInForeground();check(popupClicks==1&&backgroundClicks==0,"Popup click leaked into background");removeChild(behind);delete behind;
+      report<<"popup_owns_click_over_background=pass\n";
+      });return;
+    }
     if(std::wstring(GetCommandLineW()).find(L"--document-frames-only")!=std::wstring::npos){
       colorRolesOverride_=directory/"brush-fixture-colors.json";
       paletteLocked_=true;
@@ -866,7 +1202,7 @@ void Editor::smokeMultiDocument(){
       const auto point=targetArea.center();
       const auto original=(*targetOwner)->view.canvas;
       ui::MouseMessage dragStart(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,point);
-      dragStart.setDisplay(display());check(processDocumentPanes(&dragStart)&&hasCapture(),"Middle click did not capture the inactive pane");
+      dragStart.setDisplay(display());check(processDocumentPanes(&dragStart)&&hasCapture()&&activeSession_==*targetOwner,"Middle click did not activate and capture target pane");
       check(std::string_view(cursorAt(documentPaneBounds(std::to_string(startOwner->value->identity())).center()))=="grabbing","Middle drag lost its cursor crossing another canvas");
       for(int i=1;i<=12;++i){
        ui::MouseMessage drag(ui::kMouseMoveMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,point+gfx::Point(i,i));
@@ -874,7 +1210,7 @@ void Editor::smokeMultiDocument(){
       }
       if(!_wgetenv(L"MOONSPRITE_POINTER_FRAME_REFERENCE"))check((*targetOwner)->view.canvas==original,"Middle drag computed pane layout before the pointer batch completed");
       ui::MouseMessage panePanUp(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,point+gfx::Point(12,12));
-      panePanUp.setDisplay(display());check(processDocumentPanes(&panePanUp)&&!hasCapture()&&activeSession_==startOwner&&(*targetOwner)->view.canvas!=original,"Middle release changed focus or lost viewport movement");
+      panePanUp.setDisplay(display());check(processDocumentPanes(&panePanUp)&&!hasCapture()&&activeSession_==*targetOwner&&(*targetOwner)->view.canvas!=original,"Middle release lost target focus or viewport movement");
       manager()->invalidate();manager()->flushRedraw();manager()->dispatchMessages();writeSmokeFrame(display()->nativeSurface().get(),directory/"document-frames.bmp");
       // Real tab drags into existing secondary panes preserve the entire tree.
       for(int n=3;n<=4;++n){
@@ -1038,9 +1374,9 @@ void Editor::smokeMultiDocument(){
       }
       if(!_wgetenv(L"MOONSPRITE_POINTER_FRAME_REFERENCE"))check(b->view.canvas==previousCanvas,"Inactive pan updated the view for every queued sample");
       NativePointerFrame::flush(*this);
-      check(b->view.canvas!=previousCanvas&&activeSession_==a,"Pointer batch switched the active document or lost its final sample");
+      check(b->view.canvas!=previousCanvas&&activeSession_==b,"Pointer batch lost the active target or its final sample");
       ui::MouseMessage middleUp(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonMiddle,ui::kKeyNoneModifier,middlePoint+gfx::Point(12,8));processDocumentPanes(&middleUp);
-      if(!(activeSession_==a&&activeDocument_==a->value&&b->view.canvas!=previousCanvas))throw std::runtime_error("Inactive middle pan: captured="+std::to_string(panCaptured)+" owned="+std::to_string(panOwned)+" active="+std::to_string(activeSession_==a)+" point="+std::to_string(middlePoint.x)+","+std::to_string(middlePoint.y)+" pane="+std::to_string(documentPaneBounds(bid).x)+","+std::to_string(documentPaneBounds(bid).y)+","+std::to_string(documentPaneBounds(bid).w)+","+std::to_string(documentPaneBounds(bid).h)+" before="+std::to_string(previousCanvas.x)+","+std::to_string(previousCanvas.y)+" after="+std::to_string(b->view.canvas.x)+","+std::to_string(b->view.canvas.y));
+      if(!(activeSession_==b&&activeDocument_==b->value&&b->view.canvas!=previousCanvas))throw std::runtime_error("Inactive middle pan: captured="+std::to_string(panCaptured)+" owned="+std::to_string(panOwned)+" active="+std::to_string(activeSession_==a)+" point="+std::to_string(middlePoint.x)+","+std::to_string(middlePoint.y)+" pane="+std::to_string(documentPaneBounds(bid).x)+","+std::to_string(documentPaneBounds(bid).y)+","+std::to_string(documentPaneBounds(bid).w)+","+std::to_string(documentPaneBounds(bid).h)+" before="+std::to_string(previousCanvas.x)+","+std::to_string(previousCanvas.y)+" after="+std::to_string(b->view.canvas.x)+","+std::to_string(b->view.canvas.y));
       stage("pane-scrollbars");
       runtimePreferences_.values["editing.canvasViewScrollbarsEnabled"]="true";
       const auto savedBView=b->view.canvas;const auto savedBZoom=b->view.zoom;
@@ -3041,6 +3377,25 @@ void Editor::smokeAnts(const std::filesystem::path& output) {
 
 void Editor::smokeModalComponents() {
     smoke_=true;homeOpen_=false;documentOpen_=true;setBounds({0,0,1280,960});refresh();
+    if(std::getenv("MOONSPRITE_PREFERENCES_GEOMETRY_CHECK")){
+      ui_motion::configure(ui_motion::Level::Off);showPreferences();
+      auto drain=[&]{manager()->dispatchMessages();manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();};
+      auto frame=[&]{auto surface=display()->backLayer()->surface();os::SurfaceLock lock(surface.get());std::vector<gfx::Color> pixels;for(int y=0;y<statusBounds().y;++y)for(int x=0;x<surface->width();++x)pixels.push_back(surface->getPixel(x,y));return pixels;};
+      std::filesystem::create_directories("build/test-tmp");std::ofstream report("build/test-tmp/preferences-geometry.txt");
+      for(bool reference:{true,false})for(int section:{0,9,12})for(bool resize:{false,true}){
+        _putenv_s("MOONSPRITE_PREFERENCE_GEOMETRY_REFERENCE",reference?"1":"");preferenceSection_=section;preferenceContentPixels_=0;
+        modalGeometry_[Pending::Preferences]={50,30,500,400};refresh();drain();const auto initial=dialogDisplayBounds();
+        const auto anchor=resize?gfx::Point(initial.x2()-1,initial.y2()-1):initial.origin()+gfx::Point(20,16);
+        auto send=[&](ui::MessageType type,gfx::Point point){ui::MouseMessage event(type,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,point);event.setDisplay(display());processSizeDrag(&event);flushSizeGeometry();};
+        send(ui::kMouseDownMessage,anchor);double total=0,maximum=0;
+        for(int step=1;step<=12;++step){const auto start=std::chrono::steady_clock::now();send(ui::kMouseMoveMessage,anchor+gfx::Point(step*3,step*2));drain();const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();total+=elapsed;maximum=std::max(maximum,elapsed);
+          if(step%4==0){const auto partial=frame();_putenv_s("MOONSPRITE_PREFERENCE_GEOMETRY_REFERENCE","1");layoutModal();invalidate();drain();if(partial!=frame()){const auto actual=frame();std::size_t changed=0;int left=bounds().w,top=bounds().h,right=0,bottom=0;for(std::size_t i=0;i<actual.size();++i)if(actual[i]!=partial[i]){++changed;const int x=int(i%display()->nativeWindow()->surface()->width()),y=int(i/display()->nativeWindow()->surface()->width());left=std::min(left,x);top=std::min(top,y);right=std::max(right,x);bottom=std::max(bottom,y);}throw std::runtime_error("Preference geometry pixels differ from full layout reference="+std::to_string(reference)+" section="+std::to_string(section)+" resize="+std::to_string(resize)+" pixels="+std::to_string(changed)+" bounds="+std::to_string(left)+","+std::to_string(top)+","+std::to_string(right)+","+std::to_string(bottom));}_putenv_s("MOONSPRITE_PREFERENCE_GEOMETRY_REFERENCE",reference?"1":"");}
+        }
+        send(ui::kMouseUpMessage,anchor+gfx::Point(36,24));drain();if(hasCapture())throw std::runtime_error("Preference geometry capture leaked");
+        report<<"reference="<<reference<<" section="<<section<<" resize="<<resize<<" mean_ms="<<total/12<<" max_ms="<<maximum<<" pixels=pass"<<std::endl;
+      }
+      _putenv_s("MOONSPRITE_PREFERENCE_GEOMETRY_REFERENCE","");resolve(false);return;
+    }
     const auto pixels=currentDocument().pixels();const auto history=currentDocument().historySize();std::string spacingErrors;
     for(auto kind:{Pending::LayerOpacity,Pending::FrameDuration,Pending::LoopSection,Pending::PaletteName,Pending::PaletteLibrary,Pending::PaletteSave,Pending::PaletteExtract,Pending::ColorAdjustment,Pending::Convolution,Pending::AntiAlias,Pending::ReplaceColor,Pending::ImageResize,Pending::BrushFolderName,Pending::StaticExport,Pending::SpriteSheet,Pending::GifExport,Pending::SheetImport,Pending::Preferences}){
       pending_=kind;modalGeometry_.erase(kind);refresh();
@@ -3611,7 +3966,43 @@ void Editor::smokeDockResizeMigration(){smoke_=true;homeOpen_=false;documentOpen
  }
  const auto start=std::chrono::steady_clock::now();const auto original=bounds();
  for(int i=0;i<12;++i){auto next=original;next.w-=i%3*20;next.h-=i%4*16;setBounds(next);verify();drain();}
- setBounds(original);drain();report<<"window resize samples=12 total_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<"\ngeometry_equivalence=pass; floating_move_resize_framebuffer=pass\n";
+ setBounds(original);drain();
+ // User GIF: changing column extents clips/reveals the existing canvas without
+ // recentering, scaling, or moving its rotated artwork. Cover both splitters.
+ for(double angle:{0.,33.,90.})for(int pivot:{0,1}){
+   runtimePreferences_.set("editing.rotationIndicatorPosition.Select",std::to_string(pivot));
+   currentView().rotation.degrees=angle;fitCanvas();refresh();drain();
+   for(int edge:{16,64}){
+     const auto zoom=currentView().zoom;const auto size=currentView().canvas.size();
+     const auto p=currentView().rotation.forward({currentView().canvas.x,currentView().canvas.y},canvasRotationPivot());
+     const int id=edge==16?0:2;const auto panel=columnGeometry(uiLogical(clientBounds())).panel[id];
+     const auto origin=toDisplay({panel.x,panel.y,1,1}).origin();
+     ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,origin);down.setDisplay(display());
+     beginPanelGesture(id,down,edge);
+     for(int step:{8,16,24}){
+       updatePanelGesture(origin+(edge==16?gfx::Point(step,0):gfx::Point(0,-step)));drain();
+       const auto next=currentView().rotation.forward({currentView().canvas.x,currentView().canvas.y},canvasRotationPivot());
+       if(std::abs(next.x-p.x)>1e-5||std::abs(next.y-p.y)>1e-5||currentView().zoom!=zoom||currentView().canvas.size()!=size)throw std::runtime_error("Column resize moved/scaled canvas artwork");
+       const auto partial=pixels();writeSmokeFrame(display()->nativeWindow()->surface(),"build/test-tmp/pinned-partial.bmp");invalidate();drain();const auto complete=pixels();if(partial!=complete){writeSmokeFrame(display()->nativeWindow()->surface(),"build/test-tmp/pinned-full.bmp");const auto at=std::mismatch(partial.begin(),partial.end(),complete.begin()).first-partial.begin();throw std::runtime_error("Pinned column resize differs from full redraw angle="+std::to_string(angle)+" pivot="+std::to_string(pivot)+" edge="+std::to_string(edge)+" step="+std::to_string(step)+" pixel="+std::to_string(at%display()->nativeWindow()->surface()->width())+","+std::to_string(at/display()->nativeWindow()->surface()->width()));}
+     }
+     finishPanelGesture();drain();const auto next=currentView().rotation.forward({currentView().canvas.x,currentView().canvas.y},canvasRotationPivot());
+     if(std::abs(next.x-p.x)>1e-5||std::abs(next.y-p.y)>1e-5)throw std::runtime_error("Column release recentered canvas artwork");
+   }
+ }
+ for(double angle:{0.,33.}){
+   docking_=panels::Model{};docking_.custom=false;currentView().rotation.degrees=angle;refresh();fitCanvas();drain();
+   for(auto kind:{SizeDrag::DockWidth,SizeDrag::Timeline}){
+     const auto fixed=currentView().rotation.forward({currentView().canvas.x,currentView().canvas.y},canvasRotationPivot());
+     const auto zoom=currentView().zoom;const auto size=currentView().canvas.size();
+     sizeDrag_=kind;sizeDragMouse_=canvasViewport().center();sizeDragValue_=kind==SizeDrag::DockWidth?dockWidth_:timelineHeight_;captureMouse();
+     pendingSizePointer_=sizeDragMouse_+gfx::Point(18,-14);flushSizeGeometry();drain();
+     const auto next=currentView().rotation.forward({currentView().canvas.x,currentView().canvas.y},canvasRotationPivot());
+     if(std::abs(next.x-fixed.x)>1e-5||std::abs(next.y-fixed.y)>1e-5||zoom!=currentView().zoom||size!=currentView().canvas.size())throw std::runtime_error("Default column resize moved/scaled artwork");
+     finishSizeDrag();const auto partial=pixels();invalidate();drain();if(partial!=pixels())throw std::runtime_error("Default pinned column resize framebuffer mismatch");
+   }
+ }
+ currentView().rotation={};report<<"column_resize_keeps_artwork_position_scale=pass\n";
+ report<<"window resize samples=12 total_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<"\ngeometry_equivalence=pass; floating_move_resize_framebuffer=pass\n";
 }
 
 void Editor::smokeDockResizeHover(){
@@ -4926,7 +5317,7 @@ void Editor::smokeLayers(const std::filesystem::path& directory) {
 
     const auto hoverLayout=workspaceLayout(uiLogical(bounds()));
 
-    const int hx=hoverLayout.workX+5,hy=hoverLayout.layerTop+37;
+    const int hx=hoverLayout.workX+5,hy=hoverLayout.layerTop+timelineHeaderOffset();
 
     const std::vector<gfx::Point> samples{{hx+1,hy+13},{hx+13,hy+13},{hx+25,hy+13},
 
@@ -5409,7 +5800,7 @@ void Editor::smokeCanvasResize(){
    openCanvasResize(4);if(currentDocument().width()!=2049||currentDocument().height()!=6||currentDocument().historySize()!=h+1||canvasResizePreview_)throw std::runtime_error("Large canvas dialog apply");currentDocument().undo();if(currentDocument().width()!=1025||currentDocument().pixels()!=baseline)throw std::runtime_error("Large canvas dialog undo");currentDocument().redo();if(currentDocument().width()!=2049)throw std::runtime_error("Large canvas dialog redo");currentDocument().undo();replaceDocumentForSmoke(Document(1025,3));currentDocument().beginStroke({1024,2},0xff2040c0);currentDocument().commitStroke();currentDocument().markSaved();refresh();
    openImageResize();resizeInputs_[0]->setText("2049");resizeInputs_[0]->Change();if(resizeInputs_[0]->blur)resizeInputs_[0]->blur();if(resizeWidth_!=2049||resizeHeight_!=6)throw std::runtime_error("Large image ratio fields");resolve(false);if(currentDocument().width()!=1025||currentDocument().historySize()!=h||currentDocument().pixels()!=baseline)throw std::runtime_error("Large image dialog cancel");
    openImageResize();resizeInputs_[0]->setText("2049");resizeInputs_[0]->Change();if(resizeInputs_[0]->blur)resizeInputs_[0]->blur();manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();writeSmokeFrame(display()->nativeSurface().get(),assets_.parent_path()/"image-resize-large-smoke.bmp");resolve(true);waitImageResizeForSmoke();if(pending_!=Pending::None||currentDocument().width()!=2049||currentDocument().height()!=6||currentDocument().historySize()!=h+1)throw std::runtime_error("Large image dialog apply");currentDocument().undo();if(currentDocument().width()!=1025||currentDocument().pixels()!=baseline)throw std::runtime_error("Large image dialog undo");currentDocument().redo();if(currentDocument().width()!=2049)throw std::runtime_error("Large image dialog redo");
-   currentDocument().undo();const auto failureHistory=currentDocument().historySize(),failureRevision=currentDocument().revision();openImageResize();resizeLock_->Click();resizeInputs_[0]->setText("8192");resizeInputs_[0]->Change();if(resizeInputs_[0]->blur)resizeInputs_[0]->blur();resizeInputs_[1]->setText("8192");resizeInputs_[1]->Change();if(resizeInputs_[1]->blur)resizeInputs_[1]->blur();resolve(true);waitImageResizeForSmoke();if(pending_!=Pending::ImageResize||currentDocument().width()!=1025||currentDocument().pixels()!=baseline||currentDocument().historySize()!=failureHistory||currentDocument().revision()!=failureRevision)throw std::runtime_error("Large image failed resize lost editable dialog/state");resolve(false);
+   currentDocument().undo();{raster_memory::Scope failureBudget(128ull*1024*1024);const auto failureHistory=currentDocument().historySize(),failureRevision=currentDocument().revision();openImageResize();resizeLock_->Click();resizeInputs_[0]->setText("8192");resizeInputs_[0]->Change();if(resizeInputs_[0]->blur)resizeInputs_[0]->blur();resizeInputs_[1]->setText("8192");resizeInputs_[1]->Change();if(resizeInputs_[1]->blur)resizeInputs_[1]->blur();resolve(true);waitImageResizeForSmoke();if(pending_!=Pending::ImageResize||currentDocument().width()!=1025||currentDocument().pixels()!=baseline||currentDocument().historySize()!=failureHistory||currentDocument().revision()!=failureRevision)throw std::runtime_error("Large image failed resize lost editable dialog/state");resolve(false);}
    std::ofstream(assets_.parent_path()/"large-resize-ui-result.txt")<<"Actual canvas/image size dialogs: large input, ratio/center, local undo/redo, side/area rejection and valid recovery, cancel/apply/document undo/redo and image allocation-budget failure state passed.\n";
   };large();
  for(bool free:{false,true}){
@@ -5853,7 +6244,7 @@ void Editor::smokeBrushPreview(){
     brushFeedback_.brushPreviewShift_=true;brushFeedback_.brushLineAnchors_[0]=BrushLineAnchor{{2,2},currentDocument().identity(),currentDocument().revision(),currentDocument().layer().id,currentDocument().frame().id,{},false};updatePaletteMouse(point(12,7));auto line=render();brushFeedback_.brushPreviewShift_=false;if(same(line,render()))throw std::runtime_error("Shift connected line preview missing");
 
     brushFeedback_.brushLineAnchors_[0].reset();updatePaletteMouse({});
-    {currentView().rotation.degrees=23;currentTools().brushProfiles[0]={3,100,BrushShape::Square};const auto at=canvasDocumentToDisplay({6.5,5.5});const auto damage=brushPreviewDamage(at);if(damage!=canvasViewport())throw std::runtime_error("Rotated brush coverage must retain the exact full-scene antialias clip");currentView().rotation={};}
+    {currentView().rotation.degrees=23;currentTools().brushProfiles[0]={3,100,BrushShape::Square};const auto at=canvasDocumentToDisplay({6.5,5.5});const auto damage=brushPreviewDamage(at);if(damage.isEmpty())throw std::runtime_error("Rotated brush coverage is empty");currentView().rotation={};}
 
     // Idle color preview is bounded by the same selection mask as painting.
     currentTools().brushProfiles[0]={5,100,BrushShape::Square};runtimePreferences_.set("cursor.brushPreviewMode.Select","2");
@@ -5887,6 +6278,20 @@ void Editor::smokeBrushPreviewPerformance(){
     const auto directory=std::filesystem::path("build")/"test-tmp";std::filesystem::create_directories(directory);
 
     std::ofstream report(directory/"brush-preview-performance.txt");
+    if(std::getenv("MOONSPRITE_ROTATED_BRUSH_CHECK")){
+      brushFeedback_.brushPreviewBatch_=true;
+      runtimePreferences_.set("cursor.brushPreviewMode.Select","2");currentTools().eraser=false;currentTools().pencilImageBrush.reset();
+      const auto baseline=currentDocument().canvasPixels();const auto history=currentDocument().historyPosition();
+      for(double angle:{0.,33.,137.})for(double zoom:{1.,2.5})for(int size:{16,64,128,16}){
+        currentView().rotation.degrees=angle;setCanvasZoom(canvasViewport().center(),zoom);currentTools().brushProfiles[0]={size,50,BrushShape::Round};std::vector<std::vector<gfx::Color>> expected;
+        for(bool reference:{true,false}){_putenv_s("MOONSPRITE_ROTATED_BRUSH_BATCH_REFERENCE",reference?"1":"");double elapsed=0;
+          for(int step=0;step<8;++step){updatePaletteMouse(canvasDocumentToDisplay({100.5+step,100.5+step/2}));auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();const auto begin=std::chrono::steady_clock::now();{ui::Graphics g(image);g.clipRect(canvasViewport());g.concat(canvasRotationMatrix());paintBrushPreview(g,currentView().canvas);}elapsed+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();std::vector<gfx::Color> pixels;for(int y=0;y<image->height();++y)for(int x=0;x<image->width();++x)pixels.push_back(image->getPixel(x,y));if(reference)expected.push_back(std::move(pixels));else if(pixels!=expected[step])throw std::runtime_error("Rotated batch preview differs angle="+std::to_string(angle)+" zoom="+std::to_string(zoom)+" size="+std::to_string(size));
+          }
+          report<<"rotated_brush="<<(reference?"reference":"optimized")<<" angle="<<angle<<" zoom="<<zoom<<" size="<<size<<" mean_ms="<<elapsed/8<<std::endl;
+        }
+      }
+      _putenv_s("MOONSPRITE_ROTATED_BRUSH_BATCH_REFERENCE","");if(currentDocument().canvasPixels()!=baseline||currentDocument().historyPosition()!=history)throw std::runtime_error("Rotated preview changed artwork/history");report<<"rotated_brush_oracles=pass"<<std::endl;return;
+    }
 
     auto point=[&](int x,int y){return canvasDocumentToDisplay({x+.5,y+.5});};
 
@@ -5902,9 +6307,11 @@ void Editor::smokeBrushPreviewPerformance(){
 
         const auto old=brushPreviewDamage(paletteMousePosition_);paletteMousePosition_=position;const auto next=brushPreviewDamage(position);
 
-        brushFeedback_.brushPreviewBatch_=true;paint(local,old);paint(local,next);brushFeedback_.brushPreviewBatch_=false;paint(full,canvasViewport());brushFeedback_.brushPreviewBatch_=true;
+        brushFeedback_.brushPreviewBatch_=true;paint(local,old);paint(local,next);brushFeedback_.brushPreviewBatch_=false;
+        {const auto prior=_wgetenv(L"MOONSPRITE_BRUSH_CONTRAST_FULL_REFERENCE");const std::wstring saved=prior?prior:L"";_wputenv_s(L"MOONSPRITE_BRUSH_CONTRAST_FULL_REFERENCE",L"1");paint(full,canvasViewport());_wputenv_s(L"MOONSPRITE_BRUSH_CONTRAST_FULL_REFERENCE",saved.c_str());}
+        brushFeedback_.brushPreviewBatch_=true;
 
-        for(int y=0;y<bounds().h;++y)for(int x=0;x<bounds().w;++x)if(full->getPixel(x,y)!=local->getPixel(x,y))throw std::runtime_error(std::string("Partial brush repaint mismatch: ")+name+" at "+std::to_string(x)+","+std::to_string(y)+" full="+std::to_string(full->getPixel(x,y))+" local="+std::to_string(local->getPixel(x,y))+" next="+std::to_string(next.x)+","+std::to_string(next.y)+","+std::to_string(next.w)+","+std::to_string(next.h));
+        for(int y=0;y<bounds().h;++y)for(int x=0;x<bounds().w;++x)if(full->getPixel(x,y)!=local->getPixel(x,y)){writeSmokeFrame(full.get(),directory/"preview-full.bmp");writeSmokeFrame(local.get(),directory/"preview-local.bmp");throw std::runtime_error(std::string("Partial brush repaint mismatch: ")+name+" at "+std::to_string(x)+","+std::to_string(y)+" full="+std::to_string(full->getPixel(x,y))+" local="+std::to_string(local->getPixel(x,y))+" next="+std::to_string(next.x)+","+std::to_string(next.y)+","+std::to_string(next.w)+","+std::to_string(next.h)+" old="+std::to_string(old.x)+","+std::to_string(old.y)+","+std::to_string(old.w)+","+std::to_string(old.h)+" pointer="+(position?std::to_string(position->x)+","+std::to_string(position->y):"none"));}
 
       }
 
@@ -5958,6 +6365,15 @@ void Editor::smokeBrushPreviewPerformance(){
 
     for(double angle:{17.,33.,90.}){currentView().rotation.degrees=angle;for(int mode:{1,2,3}){runtimePreferences_.set("cursor.brushPreviewMode.Select",std::to_string(mode));const auto context="rotated brush preview angle="+std::to_string(angle)+" mode="+std::to_string(mode);verify(context.c_str());}}
     runtimePreferences_.set("cursor.brushPreviewMode.Select","1");
+    currentView().rotation.degrees=33;runtimePreferences_.set("cursor.brushPreviewMode.Select","2");
+    currentTools().brushProfiles[0]={16,70,BrushShape::Round};
+    for(double angle:{0.,33.}){
+      currentView().rotation.degrees=angle;paletteMousePosition_=point(100,100);paint(local,canvasViewport());
+      const auto smoothStart=std::chrono::steady_clock::now();std::uint64_t pixels=0;
+      for(int i=0;i<120;++i){const auto old=brushPreviewDamage(paletteMousePosition_);paletteMousePosition_=point(100+i%30,100+i%7);const auto next=brushPreviewDamage(paletteMousePosition_);const auto damage=old|next;pixels+=std::uint64_t(damage.w)*damage.h;paint(local,damage);}
+      report<<(angle?"rotated":"unrotated")<<"_smooth_preview_mean_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-smoothStart).count()/120<<" mean_damage_pixels="<<pixels/120<<std::endl;
+    }
+    full->clear();paint(full,canvasViewport());writeSmokeFrame(full.get(),directory/"smooth-rotated-preview.bmp");
     currentView().rotation={};
 
     if(currentDocument().contentRevision()!=revision || currentDocument().historySize()!=history || currentDocument().dirty() || renderer_.uploads()!=uploads)throw std::runtime_error("Hover performance replay mutated document/cache");
@@ -6016,7 +6432,7 @@ void Editor::smokeModifierBrushPerformance(){
 
     currentTools().selectionTool=currentTools().shapeTool=currentTools().gradientTool=currentTools().fillTool=currentTools().handTool=currentTools().zoomTool=currentTools().eyedropperTool=currentTools().eraser=spaceHeld_=eyedropperHeld_=false;
 
-    currentTools().pencilImageBrush.reset();paletteMousePosition_.reset();replaceDocumentForSmoke(Document(256,256));fitCanvas();refresh();
+    currentTools().pencilImageBrush.reset();paletteMousePosition_.reset();replaceDocumentForSmoke(Document(256,256));fitCanvas();if(std::getenv("MOONSPRITE_ROTATED_MODIFIER_CHECK"))currentView().rotation.degrees=33;refresh();
 
     auto drain=[&]{manager()->flushRedraw();manager()->dispatchMessages();};drain();invalidate();drain();
 
@@ -6374,7 +6790,7 @@ void Editor::smokeLargeTimelinePerformance(){
 
     std::filesystem::create_directories("build/test-tmp");std::ofstream report("build/test-tmp/large-timeline-performance.txt");
 
-    const std::filesystem::path asepriteFixture="air-attack-fixture.aseprite";
+    const std::filesystem::path asepriteFixture=_wgetenv(L"MOONSPRITE_TIMELINE_FIXTURE")?std::filesystem::path(_wgetenv(L"MOONSPRITE_TIMELINE_FIXTURE")):std::filesystem::path("air-attack-fixture.aseprite");
     if(std::filesystem::is_regular_file(asepriteFixture)){
       docking_=panels::Model{};
       palettePanelOpen_=colorPickerOpen_=true;
@@ -6387,8 +6803,10 @@ void Editor::smokeLargeTimelinePerformance(){
       report<<"source=ASE frames="<<state.frames.size()<<" layers="<<state.layers.size()
             <<" cels="<<state.cels.size()<<" canvas="<<document.width()<<'x'<<document.height()<<'\n';
       if(std::getenv("MOONSPRITE_SAVE_PERFORMANCE")){smokeLargeSavePerformance(currentDocument(),report);return;}
-      auto present=[&]{manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();};
+      auto present=[&]{manager()->dispatchMessages();manager()->flushRedraw();manager()->dispatchMessages();manager()->flushRedraw();manager()->flipAllDisplays();};
       auto verifyRepaint=[&](const char* action,gfx::Rect region){
+        // The pointer status HUD is asynchronous and is not part of panel damage.
+        region&=gfx::Rect(0,0,bounds().w,statusBounds().y);
         auto snapshot=[&]{
           auto* surface=display()->nativeWindow()->surface();
           os::SurfaceLock lock(surface);
@@ -6402,9 +6820,20 @@ void Editor::smokeLargeTimelinePerformance(){
         writeSmokeFrame(display()->nativeWindow()->surface(),"build/test-tmp/incremental.bmp");
         invalidate();present();
         const auto full=snapshot();
-        if(incremental!=full){
+        // Compact loop-label antialiasing can round by one 8-bit level when
+        // the native surface is composed through a partial clip. Permit that
+        // only in the loop band; artwork, geometry and other controls stay exact.
+        const auto loopBand=loopTrackViewport();std::size_t rounded=0;
+        auto equivalent=[&](std::size_t at){
+          if(incremental[at]==full[at])return true;
+          if((!std::getenv("MOONSPRITE_TIMELINE_INTERACTION_CHECK")&&!std::getenv("MOONSPRITE_TIMELINE_PAN_CHECK"))||!loopBand.contains(gfx::Point(region.x+int(at%region.w),region.y+int(at/region.w))))return false;
+          for(int shift:{0,8,16,24})if(std::abs(int((unsigned(incremental[at])>>shift)&255)-int((unsigned(full[at])>>shift)&255))>1)return false;
+          ++rounded;return true;
+        };
+        std::size_t at=0;while(at<incremental.size()&&equivalent(at))++at;
+        if(rounded)report<<"loop_label_rounding_pixels="<<rounded<<" max_channel_error=1/255"<<std::endl;
+        if(at!=incremental.size()){
           writeSmokeFrame(display()->nativeWindow()->surface(),"build/test-tmp/full.bmp");
-          const auto at=std::mismatch(incremental.begin(),incremental.end(),full.begin()).first-incremental.begin();
           report<<"pixel_mismatch x="<<region.x+at%region.w<<" y="<<region.y+at/region.w
                 <<" before="<<incremental[at]<<" after="<<full[at]<<std::endl;
           throw std::runtime_error(action);
@@ -6433,7 +6862,98 @@ void Editor::smokeLargeTimelinePerformance(){
             report<<"  repaint_"<<i<<" self_ms="<<repaint[i].self-repaintBefore[i].self<<'\n';
         }
       };
+      if(std::getenv("MOONSPRITE_TIMELINE_LARGE_PANEL")){dockColumn(2,panels::Dock::Bottom);docking_.bottomHeight=300;docking_.bottomShare=0;setBounds({0,0,1280,960});}
       fitCanvas();refresh();present();
+      if(std::getenv("MOONSPRITE_TIMELINE_LARGE_PANEL")){require(timelineRowViewport().h>=400,"Enlarged timeline fixture is too short");report<<"enlarged_rows="<<timelineCapacity(columnLayout(uiLogical(clientBounds()),2))<<std::endl;}
+      if(std::getenv("MOONSPRITE_TIMELINE_CONTROLS_CHECK")){
+        Document controlFixture(8,8);auto fixture=controlFixture.timeline().state();
+        timeline::Group outer;outer.id="outer";outer.name=U"Outer";outer.visible=false;
+        timeline::Group inner;inner.id="inner";inner.name=U"Inner";inner.parentGroupId=outer.id;
+        fixture.groups={outer,inner};fixture.layers.front().groupId=inner.id;
+        const auto leaf=fixture.layers.front().id;
+        for(int i=0;i<3;++i)fixture.loopSections.push_back({"loop-"+std::to_string(i),U"Loop",fixture.frames.front().id,fixture.frames.front().id});
+        replaceDocumentForSmoke(Document::fromImported(8,8,std::move(fixture),{},"timeline-controls",U"Timeline controls",std::make_shared<const std::vector<std::uint8_t>>()));
+        currentView().layers=currentView().frames=currentView().layerRemainder=currentView().frameRemainder=0;refresh();present();
+        auto eyeFor=[&](const std::string& id){TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);const int index=rows.index(id)-currentView().layers;require(index>=0&&index<int(layerEyes_.size()),"Inherited eye row not visible");return layerEyes_[index];};
+        auto hasInherited=[&](const std::string& id){return eyeFor(id)->hasProperty("moonsprite.inherited-hidden-eye");};
+        require(hasInherited(leaf)&&hasInherited("inner")&&!hasInherited("outer"),"Hidden ancestor eye feedback missing");
+        require(eyeFor(leaf)->icon=="eye"&&eyeFor("inner")->icon=="eye"&&eyeFor("outer")->icon=="eyeOff","Inherited visibility changed own eye state");
+        const auto renderEye=[&]{auto surface=os::instance()->makeRgbaSurface(24,24);surface->clear();{ui::Graphics g(surface);eyeFor(leaf)->paintTimelineContent(g,{0,0,12,12});}std::vector<gfx::Color> pixels;os::SurfaceLock lock(surface.get());for(int y=0;y<24;++y)for(int x=0;x<24;++x)pixels.push_back(surface->getPixel(x,y));return pixels;};
+        currentDocument().beginLockGesture();currentDocument().previewLockGesture("outer",true);currentDocument().commitLockGesture();refresh();
+        {TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);require(layerLocks_[rows.index(leaf)]->hasProperty("moonsprite.inherited-locked-control")&&layerLocks_[rows.index("inner")]->hasProperty("moonsprite.inherited-locked-control")&&!layerLocks_[rows.index("outer")]->hasProperty("moonsprite.inherited-locked-control"),"Nested lock restriction lacks dim feedback");}
+        currentDocument().beginLockGesture();currentDocument().previewLockGesture("outer",false);currentDocument().commitLockGesture();refresh();
+        const auto hiddenEye=renderEye();currentDocument().beginVisibilityGesture();currentDocument().previewVisibilityGesture("outer",true);currentDocument().commitVisibilityGesture();refresh();
+        require(!hasInherited(leaf)&&!hasInherited("inner")&&renderEye()!=hiddenEye,"Restoring ancestor did not restore eye ink");
+        eyeFor(leaf)->Click();require(!currentDocument().layer().visible&&eyeFor(leaf)->icon=="eyeOff","Own eye remains interactive");
+        currentDocument().beginVisibilityGesture();currentDocument().previewVisibilityGesture("outer",false);currentDocument().commitVisibilityGesture();refresh();require(hasInherited(leaf)&&eyeFor(leaf)->icon=="eyeOff","Own hidden state lost under ancestor");eyeFor(leaf)->Click();require(!hasInherited(leaf)&&eyeFor(leaf)->icon=="eye"&&currentDocument().findGroup("outer")->visible,"Legacy reopening own eye must reveal ancestors");currentDocument().beginVisibilityGesture();currentDocument().previewVisibilityGesture("outer",false);currentDocument().commitVisibilityGesture();refresh();
+        const auto assertToolbar=[&]{const auto header=frameHeaders_.front()->bounds();require(timelineInactive_[0]->bounds().y2()+UiSpacing::related*uiScale==header.y,"Playback toolbar not aligned above frame header");require(layerQuickSettings_->bounds().y==timelineInactive_[0]->bounds().y,"Quick toolbar vertical alignment");const auto l=columnLayout(uiLogical(clientBounds()),2);require(layerQuickSettings_->bounds().x2()==toDisplay({l.workX+l.workW-3,0,1,1}).x,"Quick toolbar not flush right");};
+        assertToolbar();require(layerQuickSettings_->isVisible(),"Short loop track hides right actions");
+        invalidate();present();writeSmokeFrame(display()->nativeWindow()->surface(),"build/test-tmp/timeline-controls-short.bmp");
+        for(int i=0;i<100;++i)currentDocument().addFrame();currentDocument().selectFrame(currentDocument().timeline().state().frames.front().id);currentView().frames=currentView().frameRemainder=0;refresh();assertToolbar();
+        require(!layerQuickSettings_->isVisible(),"Long loop track covers visible right actions");for(auto button:layerQuickButtons_)require(!button->isVisible(),"Long loop track must hide overlapping actions");
+        const auto metrics=timelineScrollMetrics(columnLayout(uiLogical(clientBounds()),2));timelineHorizontal_->changed(std::max(0,metrics.contentWidth-metrics.width));assertToolbar();require(layerQuickSettings_->isVisible(),"Actions must return after scrolling past track end");
+        report<<"inherited_eye_own_state_and_ink=pass\n"<<"bottom_aligned_toolbar_and_track_occlusion=pass"<<std::endl;
+        return;
+      }
+      if(std::getenv("MOONSPRITE_TIMELINE_PAN_CHECK")){
+        const auto baselinePixels=document.canvasPixels();const auto baselineHistory=document.historyPosition();
+        const auto origin=timelineRowViewport().center();
+        for(bool reference:{true,false})for(bool space:{false,true}){
+          _putenv_s("MOONSPRITE_SCROLL_DRAG_REFERENCE",reference?"1":"");
+          timelineHorizontal_->changed(0);timelineVertical_->changed(0);present();
+          panelScrollSpace_=space;
+          const auto button=space?ui::kButtonLeft:ui::kButtonMiddle;
+          ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,button,ui::kKeyNoneModifier,origin);down.setDisplay(display());
+          require(processScrollDrag(&down)&&hasCapture(),"Timeline pan did not capture");
+          report<<"pan_reference="<<reference<<" space="<<space<<std::endl;
+          measure("pan_16_input_burst",24,[&](int i){for(int n=0;n<16;++n){const auto point=origin-gfx::Point(20+(i%5)*11+n,10+(i%4)*7+n);ui::MouseMessage move(ui::kMouseMoveMessage,os::PointerType::Mouse,button,ui::kKeyNoneModifier,point);move.setDisplay(display());processScrollDrag(&move);}NativePointerFrame::flush(*this);});
+          const auto release=origin-gfx::Point(91,37);
+          ui::MouseMessage up(ui::kMouseUpMessage,os::PointerType::Mouse,button,ui::kKeyNoneModifier,release);up.setDisplay(display());processScrollDrag(&up);
+          require(!hasCapture()&&!panelScrollDrag_.active(),"Timeline pan capture leaked");
+          require(currentView().frames*timelineFrameWidth()*uiScale+currentView().frameRemainder==91&&currentView().layers*timelineRowHeight()*uiScale+currentView().layerRemainder==37,"Timeline pan lost release position");
+          panelScrollSpace_=false;
+          const auto l=columnLayout(uiLogical(clientBounds()),2);
+          verifyRepaint("Timeline pan incremental differs from full repaint",toDisplay({l.workX,l.layerTop,l.workW,l.bottom-l.layerTop}));
+        }
+        _putenv_s("MOONSPRITE_SCROLL_DRAG_REFERENCE","");
+        timelineHorizontal_->changed(0);timelineVertical_->changed(0);present();
+        const auto header=timelineFrameViewport(true);
+        auto headerPixels=[&]{auto surface=os::instance()->makeRgbaSurface(bounds().w,bounds().h);surface->clear();{ui::Graphics g(surface);paintTimelineGrid(g);}os::SurfaceLock lock(surface.get());std::vector<gfx::Color> pixels;for(int y=header.y;y<header.y2();++y)for(int x=header.x;x<header.x2();++x)pixels.push_back(surface->getPixel(x,y));return pixels;};
+        const auto headerBefore=headerPixels();
+        for(int offset:{1,7,timelineRowHeight()*uiScale-1,timelineRowHeight()*uiScale+7}){timelineVertical_->changed(offset);require(headerPixels()==headerBefore,"Body grid leaked into fixed frame header");}
+        report<<"fixed_header_subpixel_scroll=pass"<<std::endl;
+        timelineHorizontal_->changed(0);timelineVertical_->changed(0);
+        const auto rowArea=timelineRowViewport();const gfx::Rect names(rowArea.x,rowArea.y,timelineFrameViewport().x-rowArea.x,rowArea.h);
+        auto namePixels=[&]{auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();{ui::Graphics g(image);paintTimelineGrid(g);}os::SurfaceLock lock(image.get());std::vector<gfx::Color> pixels;for(int y=names.y;y<names.y2();++y)for(int x=names.x;x<names.x2();++x)pixels.push_back(image->getPixel(x,y));return pixels;};
+        const auto nameReference=namePixels();for(int offset:{1,7,timelineFrameWidth()*uiScale-1}){timelineHorizontal_->changed(offset);require(namePixels()==nameReference,"Frame grid lines leaked into layer name area");}
+        report<<"fixed_name_frame_seam=pass"<<std::endl;
+
+        std::vector<std::string> roots;for(const auto& group:state.groups)if(!group.parentGroupId)roots.push_back(group.id);for(const auto& layer:state.layers)if(!layer.groupId)roots.push_back(layer.id);
+        require(roots.size()>1,"Header test requires mixed root layers");
+        currentDocument().beginVisibilityGesture();for(std::size_t i=0;i<roots.size();++i)currentDocument().previewVisibilityGesture(roots[i],i!=0);currentDocument().commitVisibilityGesture();refresh();
+        require(timelineInactive_[10]->icon=="eye","Mixed visibility must display open global eye");
+        timelineInactive_[10]->Click();require(std::all_of(roots.begin(),roots.end(),[&](const auto& id){return visibilityValue(id);}),"Mixed global eye must show all roots");
+        timelineInactive_[10]->Click();require(timelineInactive_[10]->icon=="eyeOff"&&std::none_of(roots.begin(),roots.end(),[&](const auto& id){return visibilityValue(id);}),"Global eye must close only when all roots are hidden");
+        while(currentDocument().historyPosition()>baselineHistory)currentDocument().undo();refresh();
+        report<<"aseprite_global_visibility=pass"<<std::endl;
+        for(bool selected:{false,true}){TimelineButton icon(font_,skin_,U"",[]{});icon.skinStyle="timeline-row";icon.iconSkin=&toolIcons_;icon.icon="eye";icon.active=selected;icon.timelineImmediate=true;auto surface=os::instance()->makeRgbaSurface(24*uiScale,24*uiScale);surface->clear();{ui::Graphics g(surface);icon.paintTimelineContent(g,{0,0,12,12});}os::SurfaceLock lock(surface.get());const auto ink=timelineEmphasisInk(skin_,selected);int matches=0;for(int y=0;y<12*uiScale;++y)for(int x=0;x<12*uiScale;++x)matches+=surface->getPixel(x,y)==ink;require(matches>0,"Timeline icon does not use name emphasis ink");}
+        require(document.historyPosition()==baselineHistory&&document.canvasPixels()==baselinePixels,"Pan/header checks changed source pixels or history");
+        report<<"icon_ink_and_source_integrity=pass"<<std::endl;
+        invalidate();present();writeSmokeFrame(display()->nativeWindow()->surface(),"build/test-tmp/timeline-pan-final.bmp");return;
+      }
+      if(std::getenv("MOONSPRITE_TIMELINE_INTERACTION_CHECK")){
+        const auto baselinePixels=document.canvasPixels();const auto baselineHistory=document.historyPosition();
+        for(bool reference:{true,false}){
+          _putenv_s("MOONSPRITE_TIMELINE_REFRESH_REFERENCE",reference?"1":"");
+          report<<"refresh_reference="<<reference<<std::endl;
+          measure("layer_click",24,[&](int i){selectTimelineLayer(std::size_t(i)%state.layers.size());});
+          measure("cel_click",24,[&](int i){selectTimelineCel(std::size_t(i)%state.layers.size(),std::size_t(i*7)%state.frames.size());});
+          seekFrame(0);currentView().layers=currentView().frames=0;refresh();present();
+          measure("frame_select_begin_cancel",24,[&](int i){const int column=i%std::max(1,int(frameHeaders_.size()));const auto at=frameHeaders_[column]->bounds().center();ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,at);down.setDisplay(display());beginTimelineGesture(2,-1,column,down);finishTimelineGesture(true);});
+          verifyRepaint("Timeline selection differs from full redraw",bounds());
+        }
+        _putenv_s("MOONSPRITE_TIMELINE_REFRESH_REFERENCE","");seekFrame(0);require(document.canvasPixels()==baselinePixels,"Timeline selection changed source pixels");require(document.historyPosition()==baselineHistory,"Timeline selection changed history");report<<"selection_history_and_pixels=pass"<<std::endl;return;
+      }
       measure("timeline_scroll",24,[&](int i){timelineHorizontal_->changed((i*11)*timelineFrameWidth()*uiScale);});
       measure("timeline_seek",24,[&](int i){seekFrame(std::size_t(i*13));});
       seekFrame(0);
@@ -9286,20 +9806,79 @@ void Editor::smokeTimelineGifDrop(){
     }
 
     runDocumentDropSmokeCase([this]{
-    const auto fixtureRoot=assets_.parent_path()/"gif-timeline-test-owned";std::filesystem::create_directories(fixtureRoot);const auto path=fixtureRoot/"walk.gif";auto sourceOwner=std::make_unique<Document>(2,1);auto& source=*sourceOwner;source.beginStroke({0,0},0xff0000ff);source.commitStroke();source.setFrameDuration(120);source.addFrame();source.beginStroke({1,0},0xff00ff00);source.commitStroke();source.setFrameDuration(270);GifExportOptions options;options.trim=false;const auto encoded=encodeAnimationGif(source,options);writeExportBytesAtomic(path,encoded.bytes);const auto decodedOwner=std::make_unique<Document>(openGifAnimation(path));const auto& decoded=*decodedOwner;if(decoded.timeline().state().frames.size()!=2 || decoded.timeline().state().frames[0].duration!=120 || decoded.timeline().state().frames[1].duration!=270 || decoded.timeline().resolveSurface(decoded.timeline().findCel(decoded.layer().id,decoded.timeline().state().frames[1].id)->id).surface->pixels!=std::vector<Pixel>({0,0xff00ff00}))throw std::runtime_error("GIF drop decoder fixture duration");
+    std::ofstream("build/test-tmp/gif-stage.txt")<<"entered gif tests";
+    const auto fixtureRoot=assets_.parent_path()/"gif-timeline-test-owned";std::filesystem::create_directories(fixtureRoot);const auto path=fixtureRoot/"walk.gif";auto sourceOwner=std::make_unique<Document>(2,1);auto& source=*sourceOwner;source.beginStroke({0,0},0xff0000ff);source.commitStroke();source.setFrameDuration(120);source.addFrame();source.beginStroke({1,0},0xff00ff00);source.commitStroke();source.setFrameDuration(270);GifExportOptions options;options.trim=false;const auto encoded=encodeAnimationGif(source,options);writeExportBytesAtomic(path,encoded.bytes);const auto decodedOwner=std::unique_ptr<Document>(new Document(openGifAnimation(path)));const auto& decoded=*decodedOwner;if(decoded.timeline().state().frames.size()!=2 || decoded.timeline().state().frames[0].duration!=120 || decoded.timeline().state().frames[1].duration!=270 || decoded.timeline().resolveSurface(decoded.timeline().findCel(decoded.layer().id,decoded.timeline().state().frames[1].id)->id).surface->pixels!=std::vector<Pixel>({0,0xff00ff00}))throw std::runtime_error("GIF drop decoder fixture duration");
 
     class Paths final:public os::DragDataProvider{base::paths paths_;public:explicit Paths(base::paths paths):paths_(std::move(paths)){}base::paths getPaths()override{return paths_;}os::SurfaceRef getImage()override{return {};}std::string getUrl()override{return {};}bool contains(os::DragDataItemType type)override{return type==os::DragDataItemType::Paths;}};
 
     auto event=[&](gfx::Point point,base::paths paths){return os::DragEvent(display()->nativeWindow(),os::DropOperation::Copy,point,std::make_unique<Paths>(std::move(paths)));};
 
+    std::ofstream("build/test-tmp/gif-stage.txt")<<"decoded fixture";
+    // User: a sparse third-frame drop selects an actual future frame and row.
+    runDocumentDropSmokeCase([&]{brushLibraryDropPaths_=PatternBrushDropPaths{};replaceDocumentForSmoke(std::move(*std::make_unique<Document>(2,1)));currentDocument().addLayer();currentDocument().addLayer();refresh();
+      const auto before=currentDocument().timeline().state();const auto history=currentDocument().historyPosition();const auto viewport=timelineFrameViewport();
+      const auto at=viewport.origin()+gfx::Point(2*timelineFrameWidth()*uiScale+uiScale,timelineRowHeight()*uiScale+uiScale);
+      TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);const auto target=*rows.at(1);
+      auto hover=event(at,{path.u8string()});display()->nativeWindow()->notifyDragEnter(hover);const auto placement=std::dynamic_pointer_cast<TimelineGifPlacement>(getProperty(TimelineGifPlacement::key));
+      if(gifDropTargetIndex_!=2||!placement||placement->target.id!=target.id||placement->row!=1)throw std::runtime_error("GIF sparse frame or vertical insertion preview is incorrect");
+      // Render the actual parent composition directly: OLE test windows may not
+      // present a native swapchain while hidden, but the marker pixels must exist.
+      const auto renderPreview=[&]{auto surface=os::instance()->makeRgbaSurface(bounds().w,bounds().h);surface->clear();{ui::Graphics g(surface);paintChrome(g);paintTimelineGrid(g);}return surface;};
+      const auto withMarkers=renderPreview();const auto savedIndex=gifDropTargetIndex_;gifDropTargetIndex_.reset();const auto withoutMarkers=renderPreview();gifDropTargetIndex_=savedIndex;
+      const auto l=columnLayout(uiLogical(bounds()),2);const int markerX=(l.workX+3+timelineNameOffset())*uiScale-8;
+      const int markerY=viewport.y+timelineRowHeight()*uiScale-6;
+      {os::SurfaceLock a(withMarkers.get()),b(withoutMarkers.get());int changed=0;for(int yy=markerY;yy<markerY+14;++yy)for(int xx=markerX;xx<markerX+10;++xx)if(xx>=0&&yy>=0&&xx<bounds().w&&yy<bounds().h&&withMarkers->getPixel(xx,yy)!=withoutMarkers->getPixel(xx,yy))++changed;if(!changed)throw std::runtime_error("GIF layer insertion endpoint is missing");}
+      {os::SurfaceLock a(withMarkers.get()),b(withoutMarkers.get());
+        const auto header=timelineFrameViewport(true);const int frameX=header.x+2*timelineFrameWidth()*uiScale;
+        for(int yy=header.y-8;yy<header.y;++yy)for(int xx=frameX-6;xx<frameX+8;++xx)
+          if(withMarkers->getPixel(xx,yy)!=withoutMarkers->getPixel(xx,yy))throw std::runtime_error("Future GIF frame must not show vertical insertion markers");
+        int bottomPixels=0;for(int xx=frameX+uiScale;xx<frameX+timelineFrameWidth()*uiScale-uiScale;++xx)
+          bottomPixels+=withMarkers->getPixel(xx,header.y2())!=withoutMarkers->getPixel(xx,header.y2());
+        if(bottomPixels<(timelineFrameWidth()-2)*uiScale/2)throw std::runtime_error("Future GIF frame header bottom border is incomplete");
+      }
+      writeSmokeFrame(withMarkers.get(),"build/test-tmp/gif-sparse-preview.bmp");
+      auto drop=event(at,{path.u8string()});display()->nativeWindow()->notifyDrop(drop);const auto imported=currentDocument().layer().id;TimelineRows afterRows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);
+      if(!drop.acceptDrop()||currentDocument().activeFrameIndex()!=2||currentDocument().timeline().state().frames.size()!=4||afterRows.index(imported)!=1||currentDocument().historyPosition()!=history+1)throw std::runtime_error("GIF sparse row/frame placement did not commit as one edit");
+      for(int frame=0;frame<2;++frame){const auto* cel=currentDocument().timeline().findCel(imported,currentDocument().timeline().state().frames[frame].id);const auto surface=currentDocument().timeline().resolveSurface(cel->id).surface;if(!surface||std::any_of(surface->pixels.begin(),surface->pixels.end(),[](auto pixel){return pixel!=0;}))throw std::runtime_error("GIF gap frames must be blank");}
+      currentDocument().undo();if(currentDocument().timeline().state().layers.size()!=before.layers.size()||currentDocument().timeline().state().frames.size()!=1)throw std::runtime_error("GIF sparse placement Undo lost original structure");currentDocument().redo();if(currentDocument().activeFrameIndex()!=2||currentDocument().timeline().state().frames.size()!=4)throw std::runtime_error("GIF sparse placement Redo failed");
+    });
+    runDocumentDropSmokeCase([&]{
+      brushLibraryDropPaths_=PatternBrushDropPaths{};replaceDocumentForSmoke(std::move(*std::make_unique<Document>(2,1)));currentDocument().addLayer();refresh();
+      const auto owner=currentDocument().layer().id;const auto before=currentDocument().timeline().state();const auto history=currentDocument().historyPosition();const auto viewport=timelineFrameViewport();
+      const auto at=viewport.origin()+gfx::Point(2*timelineFrameWidth()*uiScale+timelineFrameWidth()*uiScale/2,timelineRowHeight()*uiScale/2);
+      TimelineRows rows(currentDocument().timeline(),currentDocument().collapsedGroupIds(),!timelineHidden_);const auto destination=rows.at(0)->id;
+      auto hover=event(at,{path.u8string()});display()->nativeWindow()->notifyDragEnter(hover);
+      const auto placement=std::dynamic_pointer_cast<TimelineGifPlacement>(getProperty(TimelineGifPlacement::key));
+      if(gifDropTargetIndex_!=2||!placement||!placement->intoLayer()||placement->row!=0||placement->target.id!=destination)throw std::runtime_error("GIF center hover must target existing layer");
+      auto render=[&]{auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();{ui::Graphics g(image);paintChrome(g);paintTimelineGrid(g);}return image;};
+      const auto preview=render();const auto saved=gifDropTargetIndex_;gifDropTargetIndex_.reset();const auto base=render();gifDropTargetIndex_=saved;
+      {os::SurfaceLock a(preview.get()),b(base.get());const int left=(columnLayout(uiLogical(bounds()),2).workX+3+timelineNameOffset())*uiScale-8;int markerPixels=0;for(int y=viewport.y-6;y<viewport.y+8;++y)for(int x=left;x<left+10;++x)markerPixels+=preview->getPixel(x,y)!=base->getPixel(x,y);if(markerPixels)throw std::runtime_error("GIF existing-layer hover must not show insertion markers");}
+      writeSmokeFrame(preview.get(),"build/test-tmp/gif-existing-layer-preview.bmp");
+      auto drop=event(at,{path.u8string()});display()->nativeWindow()->notifyDrop(drop);
+      if(!drop.acceptDrop()||currentDocument().timeline().state().layers.size()!=before.layers.size()||currentDocument().layer().id!=destination||currentDocument().activeFrameIndex()!=2||currentDocument().timeline().state().frames.size()!=4||currentDocument().historyPosition()!=history+1)throw std::runtime_error("GIF center drop must replace cells without adding layer");
+      currentDocument().undo();if(currentDocument().timeline().state().layers.size()!=before.layers.size()||currentDocument().timeline().state().frames.size()!=1)throw std::runtime_error("GIF existing-layer undo failed");currentDocument().redo();if(currentDocument().layer().id!=destination||currentDocument().activeFrameIndex()!=2)throw std::runtime_error("GIF existing-layer redo failed");
+    });
+    runDocumentDropSmokeCase([&]{
+      auto target=std::make_unique<Document>(2,1);target->beginStroke({0,0},0xff123456);target->commitStroke();
+      const LayerPanelDropTarget into{LayerPanelDropTarget::Kind::Inside,LayerPanelKind::Layer,target->layer().id};const auto history=target->historyPosition();bool refused=false;
+      try{target->importGifAnimationLayer(decoded,0,nullptr,nullptr,&into);}catch(const std::runtime_error&){refused=true;}
+      if(!refused||target->historyPosition()!=history||target->pixels()[0]!=0xff123456)throw std::runtime_error("GIF occupied target must refuse overwrite atomically");
+      brushLibraryDropPaths_=PatternBrushDropPaths{};replaceDocumentForSmoke(std::move(*target));refresh();const auto viewport=timelineFrameViewport();const auto at=viewport.origin()+gfx::Point(timelineFrameWidth()*uiScale/2,timelineRowHeight()*uiScale/2);
+      auto hover=event(at,{path.u8string()});display()->nativeWindow()->notifyDragEnter(hover);const auto placement=std::dynamic_pointer_cast<TimelineGifPlacement>(getProperty(TimelineGifPlacement::key));if(!placement||placement->intoLayer())throw std::runtime_error("GIF occupied hover must fall back to layer insertion");clearTimelineGifDrop();
+      // The first cell is empty but the GIF's second frame would hit content.
+      currentDocument().addFrame();currentDocument().beginStroke({1,0},0xffabcdef);currentDocument().commitStroke();currentDocument().selectFrame(currentDocument().timeline().state().frames.front().id);refresh();
+      // Original first frame is occupied too; use a fresh empty first frame fixture.
+      auto gap=std::make_unique<Document>(2,1);gap->addFrame();gap->beginStroke({0,0},0xffabcdef);gap->commitStroke();gap->selectFrame(gap->timeline().state().frames.front().id);replaceDocumentForSmoke(std::move(*gap));brushLibraryDropPaths_=PatternBrushDropPaths{};refresh();
+      auto rangeHover=event(at,{path.u8string()});display()->nativeWindow()->notifyDragEnter(rangeHover);const auto rangePlacement=std::dynamic_pointer_cast<TimelineGifPlacement>(getProperty(TimelineGifPlacement::key));if(!rangePlacement||rangePlacement->intoLayer())throw std::runtime_error("GIF must check entire destination range, not just first cell");clearTimelineGifDrop();
+    });
     // Actual legacy /\.gif$/i accepts a leading-dot filename too. Exercise
     // registered native routing, not only the decoder or core import command.
     for(const auto filename:{L".gif",L".GIF",L"Unicode 名前.GiF"}){
-      const auto input=fixtureRoot/filename;writeExportBytesAtomic(input,encoded.bytes);brushLibraryDropPaths_=PatternBrushDropPaths{};replaceDocumentForSmoke(Document(2,1));currentDocument().addFrame();currentDocument().setFrameDuration(355);refresh();const auto before=currentDocument().timeline().state();const auto history=currentDocument().historyPosition();const auto viewport=timelineFrameViewport();const auto at=gfx::Point(viewport.x+timelineFrameWidth()*uiScale+uiScale,viewport.y+uiScale);auto window=display()->nativeWindow();auto hover=event(at,{input.u8string()});window->notifyDragEnter(hover);if(gifDropTargetIndex_!=1||hover.dropResult()!=os::DropOperation::Copy)throw std::runtime_error("Legacy GIF suffix rejected by registered timeline hover");auto drop=event(at,{input.u8string()});window->notifyDrop(drop);if(!drop.acceptDrop()||gifDropTargetIndex_||currentDocument().historyPosition()!=history+1||currentDocument().layer().name!=input.filename().u32string()||currentDocument().timeline().state().frames.size()!=3||currentDocument().timeline().state().frames[1].duration!=355||currentDocument().timeline().state().frames[2].duration!=270||currentDocument().pixels()[0]!=0xff0000ff)throw std::runtime_error("GIF filename drop lost layer name, first frame, timing or single history edit");for(int i=0;i<2;++i){currentDocument().undo();if(currentDocument().timeline().state().layers.size()!=before.layers.size()||currentDocument().timeline().state().frames.size()!=before.frames.size()||currentDocument().historyPosition()!=history)throw std::runtime_error("GIF filename drop Undo lost original timeline");currentDocument().redo();if(currentDocument().layer().name!=input.filename().u32string()||currentDocument().timelineSelection().cels.size()!=2)throw std::runtime_error("GIF filename drop Redo lost import identity/selection");}
+      const auto input=fixtureRoot/filename;writeExportBytesAtomic(input,encoded.bytes);brushLibraryDropPaths_=PatternBrushDropPaths{};replaceDocumentForSmoke(std::move(*std::make_unique<Document>(2,1)));currentDocument().addFrame();currentDocument().setFrameDuration(355);refresh();const auto before=currentDocument().timeline().state();const auto history=currentDocument().historyPosition();const auto viewport=timelineFrameViewport();const auto at=gfx::Point(viewport.x+timelineFrameWidth()*uiScale+uiScale,viewport.y+uiScale);auto window=display()->nativeWindow();auto hover=event(at,{input.u8string()});window->notifyDragEnter(hover);if(gifDropTargetIndex_!=1||hover.dropResult()!=os::DropOperation::Copy)throw std::runtime_error("Legacy GIF suffix rejected by registered timeline hover");auto drop=event(at,{input.u8string()});window->notifyDrop(drop);if(!drop.acceptDrop()||gifDropTargetIndex_||currentDocument().historyPosition()!=history+1||currentDocument().layer().name!=input.filename().u32string()||currentDocument().timeline().state().frames.size()!=3||currentDocument().timeline().state().frames[1].duration!=355||currentDocument().timeline().state().frames[2].duration!=270||currentDocument().pixels()[0]!=0xff0000ff)throw std::runtime_error("GIF filename drop lost layer name, first frame, timing or single history edit");for(int i=0;i<2;++i){currentDocument().undo();if(currentDocument().timeline().state().layers.size()!=before.layers.size()||currentDocument().timeline().state().frames.size()!=before.frames.size()||currentDocument().historyPosition()!=history)throw std::runtime_error("GIF filename drop Undo lost original timeline");currentDocument().redo();if(currentDocument().layer().name!=input.filename().u32string()||currentDocument().timelineSelection().cels.size()!=2)throw std::runtime_error("GIF filename drop Redo lost import identity/selection");}
     }
 
 
-    replaceDocumentForSmoke(Document(2,1));currentDocument().beginStroke({1,0},0xff112233);currentDocument().commitStroke();if(!currentDocument().createAttachedMask(currentDocument().layer().id,currentDocument().frame().id))throw std::runtime_error("GIF first mask fixture");currentDocument().exitAttachedMask();currentDocument().addFrame();currentDocument().beginStroke({1,0},0xffaabbcc);currentDocument().commitStroke();currentDocument().setFrameDuration(350);const auto maskOwner=currentDocument().layer().id,maskFrame=currentDocument().frame().id;if(!currentDocument().createAttachedMask(maskOwner,maskFrame))throw std::runtime_error("GIF drop mask fixture");const auto originalMask=*timeline::directMask(currentDocument().timeline().state(),maskOwner,maskFrame);refresh();currentView().maskSlots={{maskOwner,currentDocument().timeline().state().frames.front().id},{maskOwner,maskFrame}};currentView().maskAnchor=currentView().maskSlots.front();const auto previousMaskSlots=currentView().maskSlots;const auto previousMaskAnchor=currentView().maskAnchor;const auto grid=timelineFrameViewport();const auto point=gfx::Point(grid.x+timelineFrameWidth()*uiScale+uiScale,grid.y+uiScale);auto native=display()->nativeWindow();if(!native->hasDragTarget())throw std::runtime_error("Native OLE drag target not registered");
+    replaceDocumentForSmoke(std::move(*std::make_unique<Document>(2,1)));currentDocument().beginStroke({1,0},0xff112233);currentDocument().commitStroke();if(!currentDocument().createAttachedMask(currentDocument().layer().id,currentDocument().frame().id))throw std::runtime_error("GIF first mask fixture");currentDocument().exitAttachedMask();currentDocument().addFrame();currentDocument().beginStroke({1,0},0xffaabbcc);currentDocument().commitStroke();currentDocument().setFrameDuration(350);const auto maskOwner=currentDocument().layer().id,maskFrame=currentDocument().frame().id;if(!currentDocument().createAttachedMask(maskOwner,maskFrame))throw std::runtime_error("GIF drop mask fixture");const auto originalMask=*timeline::directMask(currentDocument().timeline().state(),maskOwner,maskFrame);refresh();currentView().maskSlots={{maskOwner,currentDocument().timeline().state().frames.front().id},{maskOwner,maskFrame}};currentView().maskAnchor=currentView().maskSlots.front();const auto previousMaskSlots=currentView().maskSlots;const auto previousMaskAnchor=currentView().maskAnchor;const auto grid=timelineFrameViewport();const auto point=gfx::Point(grid.x+timelineFrameWidth()*uiScale+uiScale,grid.y+uiScale);auto native=display()->nativeWindow();if(!native->hasDragTarget())throw std::runtime_error("Native OLE drag target not registered");
 
     auto enter=event(point,{path.u8string()});native->notifyDragEnter(enter);if(gifDropTargetIndex_!=1 || enter.dropResult()!=os::DropOperation::Copy)throw std::runtime_error("Native OLE GIF drag enter target");auto outside=event(canvasViewport().center(),{path.u8string()});native->notifyDrag(outside);if(gifDropTargetIndex_)throw std::runtime_error("Native GIF preview outside grid");auto mixed=event(point,{path.u8string(),"other.png"});native->notifyDrag(mixed);if(gifDropTargetIndex_)throw std::runtime_error("Native GIF mixed file preview");auto move=event(point,{path.u8string()});native->notifyDrag(move);if(gifDropTargetIndex_!=1)throw std::runtime_error("Native GIF drag preview restore");native->notifyDragLeave(move);if(gifDropTargetIndex_)throw std::runtime_error("Native GIF drag leave preview");
 
@@ -9307,18 +9886,20 @@ void Editor::smokeTimelineGifDrop(){
 
     const auto importedHistory=currentDocument().historyPosition();auto duplicateGif=event(point,{path.u8string()});native->notifyDrop(duplicateGif);if(!duplicateGif.acceptDrop()||currentDocument().historyPosition()!=importedHistory||currentDocument().timeline().state().layers.size()!=2)throw std::runtime_error("Duplicate single GIF drop must not import a second layer");
 
-    brushLibraryDropPaths_=PatternBrushDropPaths{};replaceDocumentForSmoke(Document(3,1));refresh();const auto historyBefore=currentDocument().historyPosition();auto portable=event(point,{path.u8string()});native->notifyDragEnter(portable);native->notifyDrop(portable);if(currentDocument().historyPosition()!=historyBefore+1||currentDocument().width()!=3||currentDocument().timeline().state().layers.size()!=2||currentDocument().timeline().state().frames.size()!=3||gifDropTargetIndex_)throw std::runtime_error("Different canvas GIF drop follows portable import");
+    brushLibraryDropPaths_=PatternBrushDropPaths{};replaceDocumentForSmoke(std::move(*std::make_unique<Document>(3,1)));refresh();const auto historyBefore=currentDocument().historyPosition();auto portable=event(point,{path.u8string()});native->notifyDragEnter(portable);native->notifyDrop(portable);if(currentDocument().historyPosition()!=historyBefore+1||currentDocument().width()!=3||currentDocument().timeline().state().layers.size()!=2||currentDocument().timeline().state().frames.size()!=3||gifDropTargetIndex_)throw std::runtime_error("Different canvas GIF drop follows portable import");
     const auto failureOwner=currentDocument().layer().id,failureFrame=currentDocument().frame().id;if(!currentDocument().createAttachedMask(failureOwner,failureFrame))throw std::runtime_error("GIF failure mask fixture");currentView().maskSlots={{failureOwner,failureFrame}};currentView().maskAnchor=currentView().maskSlots.front();refresh();const auto slots=currentView().maskSlots;const auto anchor=currentView().maskAnchor;const auto activeMask=currentDocument().activeMaskId();const auto revision=currentDocument().revision(),failureHistory=currentDocument().historyPosition();const auto layerSelection=currentDocument().timelineSelection().layers;auto missing=event(point,{(fixtureRoot/"missing.gif").u8string()});native->notifyDrop(missing);if(currentDocument().revision()!=revision||currentDocument().historyPosition()!=failureHistory||currentDocument().timeline().state().layers.size()!=2||currentDocument().timeline().state().frames.size()!=3||currentView().maskSlots!=slots||currentView().maskAnchor!=anchor||currentDocument().activeMaskId()!=activeMask||currentDocument().timelineSelection().layers!=layerSelection||gifDropTargetIndex_)throw std::runtime_error("GIF decode failure changes document or mask selection");currentView().maskSlots.clear();currentView().maskAnchor.reset();
 
     // Registered native drag/drop must accept mixed editable layer kinds too.
     for(bool freeActive:{false,true}){
-      brushLibraryDropPaths_=PatternBrushDropPaths{};replaceDocumentForSmoke(Document(6,5));if(!currentDocument().createFreeTileLayer(U"GIF free layer"))throw std::runtime_error("Mixed GIF free fixture");const auto freeOwner=currentDocument().layer().id;if(!currentDocument().createTilemapLayer(4,2,U"GIF grid layer"))throw std::runtime_error("Mixed GIF grid fixture");const auto gridOwner=currentDocument().layer().id;if(freeActive)currentDocument().selectLayer(freeOwner);const auto oldOwner=currentDocument().layer().id;refresh();const auto mixedGrid=timelineFrameViewport();const auto mixedPoint=gfx::Point(mixedGrid.x+timelineFrameWidth()*uiScale+uiScale,mixedGrid.y+uiScale);const auto h=currentDocument().historyPosition();const auto resources=currentDocument().timeline().state().tilesets.size();auto mixedDrop=event(mixedPoint,{path.u8string()});native->notifyDragEnter(mixedDrop);native->notifyDrop(mixedDrop);if(currentDocument().historyPosition()!=h+1||currentDocument().timeline().state().layers.size()!=4||currentDocument().timeline().state().frames.size()!=3||!currentDocument().rasterToolsAvailable()||!currentDocument().layer().kind.empty()||currentDocument().timeline().state().tilesets.size()!=resources||currentDocument().timelineSelection().cels.size()!=2)throw std::runtime_error("Mixed GIF native drop import and activation");const auto last=currentDocument().timeline().state().frames.back().id;const auto* gridBlank=currentDocument().timeline().findCel(gridOwner,last);const auto* freeBlank=currentDocument().timeline().findCel(freeOwner,last);if(!gridBlank||!gridBlank->tilemap||gridBlank->surface->width!=8||gridBlank->surface->height!=6||!std::all_of(gridBlank->tilemap->cells.begin(),gridBlank->tilemap->cells.end(),[](const auto& c){return !c;})||!freeBlank||!freeBlank->freeTiles||!freeBlank->freeTiles->instances.empty()||freeBlank->surface->width!=6||freeBlank->surface->height!=5)throw std::runtime_error("Mixed GIF native drop editable overflow slots");currentDocument().undo();refresh();if(currentDocument().layer().id!=oldOwner||currentDocument().timeline().state().frames.size()!=1||currentDocument().timeline().state().layers.size()!=3)throw std::runtime_error("Mixed GIF native drop Undo");currentDocument().redo();refresh();if(currentDocument().timeline().state().layers.size()!=4||currentDocument().timeline().state().frames.size()!=3||!currentDocument().rasterToolsAvailable())throw std::runtime_error("Mixed GIF native drop Redo");
+      brushLibraryDropPaths_=PatternBrushDropPaths{};replaceDocumentForSmoke(std::move(*std::make_unique<Document>(6,5)));if(!currentDocument().createFreeTileLayer(U"GIF free layer"))throw std::runtime_error("Mixed GIF free fixture");const auto freeOwner=currentDocument().layer().id;if(!currentDocument().createTilemapLayer(4,2,U"GIF grid layer"))throw std::runtime_error("Mixed GIF grid fixture");const auto gridOwner=currentDocument().layer().id;if(freeActive)currentDocument().selectLayer(freeOwner);const auto oldOwner=currentDocument().layer().id;refresh();const auto mixedGrid=timelineFrameViewport();const auto mixedPoint=gfx::Point(mixedGrid.x+timelineFrameWidth()*uiScale+uiScale,mixedGrid.y+uiScale);const auto h=currentDocument().historyPosition();const auto resources=currentDocument().timeline().state().tilesets.size();auto mixedDrop=event(mixedPoint,{path.u8string()});native->notifyDragEnter(mixedDrop);native->notifyDrop(mixedDrop);if(currentDocument().historyPosition()!=h+1||currentDocument().timeline().state().layers.size()!=4||currentDocument().timeline().state().frames.size()!=3||!currentDocument().rasterToolsAvailable()||!currentDocument().layer().kind.empty()||currentDocument().timeline().state().tilesets.size()!=resources||currentDocument().timelineSelection().cels.size()!=2)throw std::runtime_error("Mixed GIF native drop import and activation");const auto last=currentDocument().timeline().state().frames.back().id;const auto* gridBlank=currentDocument().timeline().findCel(gridOwner,last);const auto* freeBlank=currentDocument().timeline().findCel(freeOwner,last);if(!gridBlank||!gridBlank->tilemap||gridBlank->surface->width!=8||gridBlank->surface->height!=6||!std::all_of(gridBlank->tilemap->cells.begin(),gridBlank->tilemap->cells.end(),[](const auto& c){return !c;})||!freeBlank||!freeBlank->freeTiles||!freeBlank->freeTiles->instances.empty()||freeBlank->surface->width!=6||freeBlank->surface->height!=5)throw std::runtime_error("Mixed GIF native drop editable overflow slots");currentDocument().undo();refresh();if(currentDocument().layer().id!=oldOwner||currentDocument().timeline().state().frames.size()!=1||currentDocument().timeline().state().layers.size()!=3)throw std::runtime_error("Mixed GIF native drop Undo");currentDocument().redo();refresh();if(currentDocument().timeline().state().layers.size()!=4||currentDocument().timeline().state().frames.size()!=3||!currentDocument().rasterToolsAvailable())throw std::runtime_error("Mixed GIF native drop Redo");
     }
 
+    std::ofstream("build/test-tmp/gif-timeline-targets.txt")<<"sparse_frame3_layer_row_preview=pass\nlayer_insertion_endpoint_pixels=pass\ncenter_existing_layer_and_boundary_new_layer=pass\noccupied_cells_refused_and_preview_falls_back=pass\nblank_gap_frames=pass\nframe_timings_pixels_single_undo_redo=pass\nmask_restore_decode_failure=pass\nmixed_tile_free_layer_import=pass\n";
+    if(std::getenv("MOONSPRITE_TIMELINE_GIF_ONLY"))return;
     // Legacy routes multiple GIFs to document sessions, while one GIF over
     // the timeline imports a layer. Preserve a dirty original project.
     projects_.clear();activeProject_=0;brushLibraryDropPaths_=PatternBrushDropPaths{};
-    replaceDocumentForSmoke(Document(3,1));currentPath().clear();currentDocument().beginStroke({2,0},0xff765432);currentDocument().commitStroke();ensureProjects();refresh();
+    replaceDocumentForSmoke(std::move(*std::make_unique<Document>(3,1)));currentPath().clear();currentDocument().beginStroke({2,0},0xff765432);currentDocument().commitStroke();ensureProjects();refresh();
     const auto originalIdentity=currentDocument().identity(),originalHistory=currentDocument().historyPosition();
     const auto secondPath=fixtureRoot/"second drop.gif",thirdPath=fixtureRoot/"third.gif";
     writeExportBytesAtomic(secondPath,encoded.bytes);writeExportBytesAtomic(thirdPath,encoded.bytes);
@@ -9540,7 +10121,7 @@ void Editor::smokeTimelineGifDrop(){
     {
       auto previousOwner=std::make_unique<Document>(std::move(currentDocument()));auto& previous=*previousOwner;struct RestoreDocument {Document& target;Document& previous;~RestoreDocument(){target=std::move(previous);}} restore{currentDocument(),previous};
       const auto output=fixtureRoot/("pending-capture-export-"+std::to_string(GetCurrentProcessId()));std::filesystem::create_directories(output);
-      replaceDocumentForSmoke(Document(2,1));currentDocument().mutableTimelapseSettings().enabled=true;currentDocument().mutableTimelapseSettings().mode=timelapse::Mode::Full;
+      replaceDocumentForSmoke(std::move(*std::make_unique<Document>(2,1)));currentDocument().mutableTimelapseSettings().enabled=true;currentDocument().mutableTimelapseSettings().mode=timelapse::Mode::Full;
       auto session=timelapse::ensureRecordingSession(currentDocument(),output/"library");currentDocument().beginStroke({0,0},0xff123456);currentDocument().commitStroke();session->flush(currentDocument());
       const auto originalChooser=chooseSaveFile_;struct RestoreChooser {decltype(chooseSaveFile_)& target;decltype(chooseSaveFile_) original;~RestoreChooser(){target=std::move(original);}} restoreChooser{chooseSaveFile_,originalChooser};
       chooseSaveFile_=[&](OPENFILENAMEW* request){const auto chosen=(output/L"pending.png").wstring();wcsncpy_s(request->lpstrFile,request->nMaxFile,chosen.c_str(),_TRUNCATE);return true;};
@@ -9733,6 +10314,7 @@ void Editor::smokeSelectedLayerPropertiesEntry(){
 
 void Editor::smokeLayerRowProperties(){
     smokeLayerContentIcons();
+    if(std::getenv("MOONSPRITE_LAYER_ICON_COLOR_ONLY"))return;
 
     smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;currentPlayback().playing=false;setBounds(gfx::Rect(0,0,1280,960));replaceDocumentForSmoke(Document(1,1));currentDocument().addLayer();currentDocument().addLayer();const auto layers=currentDocument().timeline().state().layers;currentDocument().selectTimelineLayer(layers[1].id);currentDocument().selectTimelineLayer(layers[2].id,1);currentDocument().selectLayer(layers[0].id);refresh();const auto selected=currentDocument().timelineSelection().layers;const auto active=currentDocument().layer().id;auto history=currentDocument().historySize();auto twice=[&](int row,ui::MouseButton button){ui::MouseMessage mouse(ui::kDoubleClickMessage,os::PointerType::Mouse,button,ui::kKeyNoneModifier,layerRows_[row]->bounds().center());layerRows_[row]->onProcessMessage(&mouse);};twice(1,ui::kButtonRight);if(pending_!=Pending::None)throw std::runtime_error("Layer right double ignored");twice(1,ui::kButtonLeft);if(pending_!=Pending::LayerOpacity || currentDocument().layer().id!=active || currentDocument().timelineSelection().layers!=selected || currentDocument().historySize()!=history)throw std::runtime_error("Layer double preserves active/selection");paletteInput_->setText("batch");paletteInput_->Change();resolve(false);if(currentDocument().timeline().state().layers[0].name==U"batch" || currentDocument().timeline().state().layers[1].name!=U"batch" || currentDocument().timeline().state().layers[2].name!=U"batch" || currentDocument().historySize()!=history+1)throw std::runtime_error("Layer double selected batch targets");currentDocument().undo();twice(0,ui::kButtonLeft);paletteInput_->setText("single");paletteInput_->Change();resolve(false);if(currentDocument().timeline().state().layers[0].name!=U"single" || currentDocument().timeline().state().layers[1].name==U"single" || currentDocument().timelineSelection().layers!=selected)throw std::runtime_error("Layer double outside selection target");currentDocument().undo();refresh();ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,layerRows_[1]->bounds().center());beginTimelineGesture(1,1,-1,down);ui::MouseMessage captured(ui::kDoubleClickMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,layerRows_[1]->bounds().center());onProcessMessage(&captured);if(pending_!=Pending::LayerOpacity || timelineGesture_.kind || hasCapture() || currentDocument().timelineSelection().layers!=selected)throw std::runtime_error("Layer captured double preserves batch/release");resolve(false);replaceDocumentForSmoke(Document());refresh();
 
@@ -10362,6 +10944,19 @@ void Editor::smokeCelAndPicker(){
   }
 
 void Editor::smokeSkinResize(const std::filesystem::path& directory) {
+    if(std::getenv("MOONSPRITE_ROTATED_SKIN_CULL_CHECK")){
+      auto actual=os::instance()->makeRgbaSurface(640,480),reference=os::instance()->makeRgbaSurface(640,480);
+      int cases=0;
+      for(double angle:{17.,33.,90.,137.})for(auto frame:{gfx::Rect(-900,-600,2400,1600),gfx::Rect(50,40,480,360),gfx::Rect(-100,40,480,360)})for(auto clip:{gfx::Rect(0,0,640,480),gfx::Rect(80,70,150,120)}){
+        auto paint=[&](const os::SurfaceRef& target,bool old){_putenv_s("MOONSPRITE_ROTATED_SKIN_CULL_REFERENCE",old?"1":"");target->clear();ui::Graphics g(target);g.clipRect(clip);gfx::Matrix rotate;rotate.setRotate(float(angle),320,240);g.concat(rotate);skin_.draw(g,"document_frame",frame);};
+        paint(reference,true);paint(actual,false);
+        for(int y=0;y<480;++y)for(int x=0;x<640;++x)if(reference->getPixel(x,y)!=actual->getPixel(x,y))throw std::runtime_error("Rotated frame culling changed pixels");
+        ++cases;
+      }
+      _putenv_s("MOONSPRITE_ROTATED_SKIN_CULL_REFERENCE","");
+      std::filesystem::create_directories("build/test-tmp");std::ofstream out("build/test-tmp/rotated-skin-cull.txt");out<<"pixel_oracle_cases="<<cases<<" pass\n";return;
+    }
+
 
     // Entry/dropdown field focus must render exactly the shared selection
 
@@ -11115,6 +11710,7 @@ void Editor::smokeDrawingPanPerformance(){
     if(std::wstring(GetCommandLineW()).find(L"--selection-transform-performance-check")!=std::wstring::npos){
       smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;currentPlayback().playing=false;
       ui_motion::configure(ui_motion::Level::Off);setBounds({0,0,1280,960});
+
       auto require=[](bool ok,const std::string& why){if(!ok)throw std::runtime_error(why);};
       auto drain=[&]{flushPanelGeometry();manager()->flushRedraw();manager()->dispatchMessages();};
       auto send=[&](ui::MessageType type,gfx::Point point,ui::KeyModifiers modifiers=ui::kKeyNoneModifier){ui::MouseMessage event(type,os::PointerType::Mouse,ui::kButtonLeft,modifiers,point);event.setDisplay(display());onProcessMessage(&event);};
@@ -11174,6 +11770,7 @@ void Editor::smokeDrawingPanPerformance(){
     layersPanelOpen_=true;docking_.place(2,panels::Dock::Bottom);
     previewPanelOpen_=true;docking_.place(3,panels::Dock::Right);docking_.custom=true;
     setBounds({0,0,1280,960});
+    if(std::getenv("MOONSPRITE_LARGE_DISPLAY_CHECK"))setBounds({0,0,GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN)});
 
     currentTools().selectionTool=currentTools().shapeTool=currentTools().gradientTool=currentTools().fillTool=currentTools().handTool=currentTools().zoomTool=currentTools().eyedropperTool=currentTools().eraser=spaceHeld_=eyedropperHeld_=false;currentTools().pencilImageBrush.reset();brushFeedback_.brushPreviewShift_=false;
 
@@ -11186,12 +11783,345 @@ void Editor::smokeDrawingPanPerformance(){
     auto pixels=[&]{auto surface=display()->nativeWindow()->surface();os::SurfaceLock lock(surface);std::vector<gfx::Color> out;for(int y=0;y<surface->height();++y)for(int x=0;x<surface->width();++x)out.push_back(surface->getPixel(x,y));return out;};
 
     std::filesystem::create_directories("build/test-tmp");std::ofstream report("build/test-tmp/drawing-pan-performance.txt");
+    if(const auto fixture=_wgetenv(L"MOONSPRITE_LARGE_DRAWING_FIXTURE")){
+      auto present=[&]{drain();manager()->flipAllDisplays();};
+      const std::filesystem::path path(fixture);std::ifstream input(path,std::ios::binary);
+      auto bytes=std::make_shared<project::Bytes>(std::istreambuf_iterator<char>(input),std::istreambuf_iterator<char>());
+      project::Limits limits;MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};if(GlobalMemoryStatusEx(&memory))limits.expandedBytes=std::size_t(std::clamp<ULONGLONG>(memory.ullAvailPhys/4,256ull*1024*1024,2ull*1024*1024*1024));
+      if(std::getenv("MOONSPRITE_LARGE_DIALOG_CHECK"))limits.expandedBytes=raster_memory::byteLimit(); // Match production project admission.
+      replaceDocumentForSmoke(project::createEditableDocument(project::prepareEditableImport(project::readProjectManifest(bytes,limits))));
+      auto& doc=currentDocument();
+      if(std::getenv("MOONSPRITE_STYLE_ASYNC_CHECK")){
+        refresh();fitCanvas();onion_.enabled=false;refresh();present();const auto baseline=doc.canvasPixels();const auto history=doc.historyPosition();require(doc.beginLayerStyle(),"Async style begin");
+        const bool apply=std::getenv("MOONSPRITE_STYLE_APPLY_CHECK")!=nullptr;int completedFrames=0;
+        {
+          ColorOverlayDialog popup(font_,skin_,toolIcons_,assets_/"color-picker",doc,[&]{invalidateRect(canvasViewport());},[](Pixel p){return paletteHex(p);},[](const std::string& text,Pixel& p){return parsePaletteHex(text,p);},[this]{return gradientMapStore();});
+          popup.setDisplay(display(),false);auto size=popup.minimumDialogSize(0);popup.setBounds({100,100,size.w,size.h});ui::Timer timer(16,&popup);const auto start=std::chrono::steady_clock::now();bool requested=false,applySent=false;int ticks=0,kind=0,phaseStart=0;auto requestedAt=std::chrono::steady_clock::now();
+          timer.Tick.connect([&]{++ticks;if(!requested){const auto before=std::chrono::steady_clock::now();for(int i=1;i<=37;++i)popup.smokeAsyncValue(i,kind);report<<"async_style_kind="<<kind<<" requests37_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-before).count()<<std::endl;requested=true;phaseStart=ticks;requestedAt=std::chrono::steady_clock::now();}
+            if(!applySent&&ticks>phaseStart&&ticks-phaseStart<=20)popup.smokeAsyncValue(17+ticks-phaseStart,kind);
+            if(!applySent&&ticks-phaseStart>=20&&popup.smokeAsyncReady()){
+              ++completedFrames;report<<"whole_frame_kind="<<kind<<" latency_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-requestedAt).count()<<std::endl;const auto expected=compositeNormalRegion(doc.timeline(),doc.frame().id,{0,0,doc.width(),doc.height()});require(*LayerStylePreviewCache::find(doc)==expected,"Async style cached pixels differ");require(doc.layer().layerStyles&&doc.layer().layerStyles->color==(0x80112200u|37u),"Async style latest value lost");renderer_.sync(doc);report<<"async_style_kind="<<kind<<" event_ticks="<<ticks<<" cached_pixels=pass"<<std::endl;
+              if(++kind<6)requested=false;else if(apply){popup.smokeAsyncValue(38,5);const auto before=std::chrono::steady_clock::now();popup.smokeAsyncApply();report<<"apply_request_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-before).count()<<std::endl;applySent=true;}else{timer.stop();popup.smokeAsyncCancel();}
+            }
+            else if(std::chrono::steady_clock::now()-start>std::chrono::seconds(180)){timer.stop();popup.smokeAsyncCancel();throw std::runtime_error("Async style timeout: "+popup.smokeAsyncError());}
+          });timer.start();popup.openWindowInForeground();timer.stop();
+        }
+        require(completedFrames==6,"Whole style frames missing");report<<"whole_frames="<<completedFrames<<std::endl;
+        if(apply){require(doc.historyPosition()==history+1,"Style apply must create one history entry");const auto* cached=LayerStylePreviewCache::find(doc);require(cached,"Applied result cache discarded");const auto expected=compositeNormalRegion(doc.timeline(),doc.frame().id,{0,0,doc.width(),doc.height()});require(*cached==expected,"Applied cached pixels differ");const auto before=std::chrono::steady_clock::now();renderer_.sync(doc);report<<"apply_final_upload_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-before).count()<<std::endl;doc.undo();require(!LayerStylePreviewCache::find(doc)&&doc.canvasPixels()==baseline,"Apply undo pixels/cache");doc.redo();require(compositeNormalRegion(doc.timeline(),doc.frame().id,{0,0,doc.width(),doc.height()})==expected,"Apply redo pixels");doc.undo();LayerStylePreviewCache::current.reset();report<<"async_style_apply_undo_redo=pass"<<std::endl;}
+        else {require(doc.canvasPixels()==baseline&&doc.historyPosition()==history,"Async style cancel changed source/history");require(!LayerStylePreviewCache::current,"Async style cache outlived dialog");report<<"async_style_cancel=pass"<<std::endl;}
+        require(!LayerStylePreviewCache::progressive,"Progressive cache outlived dialog");return;
+      }
+      if(std::getenv("MOONSPRITE_STYLE_GEOMETRY_CHECK")){
+        refresh();fitCanvas();onion_.enabled=false;refresh();present();const auto baseline=doc.canvasPixels();
+        for(int kind=0;kind<6;++kind){std::vector<std::vector<gfx::Color>> expected;
+          for(bool reference:{true,false}){_putenv_s("MOONSPRITE_STYLE_RENDER_REFERENCE",reference?"1":"");require(doc.beginLayerStyle(),"Style benchmark begin");CanvasRenderer rendered;double elapsed=0;
+            for(int step=0;step<3;++step){timeline::ColorOverlayStyle style;style.enabled=true;style.overlayEnabled=false;
+              if(kind==0){style.overlayEnabled=true;style.color=0x80112233+step;}
+              if(kind==1){style.gradientEnabled=true;style.gradientAngle=31+step*17;style.gradientFrom=0x80112233;style.gradientTo=0xc044aacc;}
+              if(kind==2){style.shadow.enabled=true;style.shadow.blur=1+step;style.shadow.offsetX=3;style.shadow.offsetY=-2;}
+              if(kind==3){style.innerGlow.enabled=true;style.innerGlow.size=1+step;}
+              if(kind==4){style.stroke.enabled=true;style.stroke.size=1+step;style.stroke.position=2;}
+              if(kind==5){style.gradientMapEnabled=true;style.gradientMap.dither=step;}
+              doc.previewLayerStyle(style);const auto start=std::chrono::steady_clock::now();rendered.sync(doc);const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();if(step)elapsed+=ms;
+              std::vector<gfx::Color> actual;auto image=rendered.contrastSource();for(int y=0;y<doc.height();++y)for(int x=0;x<doc.width();++x)actual.push_back(image->getPixel(x,y));if(reference)expected.push_back(std::move(actual));else require(actual==expected[step],"Style optimized/reference pixels");
+            }
+            report<<"style="<<kind<<" reference="<<reference<<" mean_ms="<<elapsed/2<<" pixels=pass"<<std::endl;doc.cancelLayerStyle();
+          }
+        }
+        _putenv_s("MOONSPRITE_STYLE_RENDER_REFERENCE","");require(doc.canvasPixels()==baseline,"Style preview changed source");report<<"all_style_pixels_and_cancel=pass"<<std::endl;return;
+      }
+      if(std::getenv("MOONSPRITE_LARGE_DIALOG_CHECK")){
+        refresh();fitCanvas();onion_.enabled=false;refresh();present();
+        const auto baseline=doc.canvasPixels();const auto history=doc.historyPosition();
+        for(auto kind:{ColorAdjustmentKind::BrightnessContrast,ColorAdjustmentKind::HueSaturation,ColorAdjustmentKind::ColorBalance,ColorAdjustmentKind::Curves}){
+          require(doc.beginColorAdjustment(),"Begin adjustment");ColorAdjustment options;options.kind=kind;options.brightness=13;options.contrast=17;options.hue=19;options.saturation=11;options.balance[1][0]=12;options.curves[0]={{0,4},{127,160},{255,250}};
+          const auto at=std::chrono::steady_clock::now();require(doc.updateColorAdjustment(options),"Scalar adjustment");const auto scalar=compositeNormalRegion(doc.displayTimeline(),doc.frame().id,{0,0,doc.width(),doc.height()});
+          const auto scalarMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-at).count();doc.cancelColorAdjustment();require(doc.beginColorAdjustment(),"Begin async adjustment");
+          auto task=doc.captureGradientMapTask();require(bool(task),"Capture adjustment");const auto start=std::chrono::steady_clock::now();require(Document::runColorAdjustmentTask(*task,options,{}),"Worker adjustment");require(doc.publishGradientMapTask(std::move(*task)),"Publish adjustment");const auto workerMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+          require(scalar==compositeNormalRegion(doc.displayTimeline(),doc.frame().id,{0,0,doc.width(),doc.height()}),"Worker/scalar adjustment pixels");doc.cancelColorAdjustment();require(doc.canvasPixels()==baseline&&doc.historyPosition()==history,"Adjustment cancel changed baseline");report<<"adjustment="<<int(kind)<<" scalar_with_composite_ms="<<scalarMs<<" worker_publish_ms="<<workerMs<<" pixels=pass"<<std::endl;
+        }
+        require(doc.beginColorAdjustment(),"UI adjustment baseline");auto expectedTask=doc.captureGradientMapTask();ColorAdjustment latest;latest.kind=ColorAdjustmentKind::BrightnessContrast;latest.brightness=37;require(bool(expectedTask)&&Document::runColorAdjustmentTask(*expectedTask,latest,{}),"Expected UI adjustment");doc.cancelColorAdjustment();
+        smoke_=false;openColorAdjustment(ColorAdjustmentKind::BrightnessContrast);const auto revision=doc.gradientRevision();const auto submitted=std::chrono::steady_clock::now();
+        for(int i=1;i<=37;++i){adjustmentSpec_.brightness=i;previewAdjustment();}
+        const auto submitMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-submitted).count();
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);while(doc.gradientRevision()==revision&&std::chrono::steady_clock::now()<deadline){manager()->generateMessages();manager()->dispatchMessages();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        require(doc.gradientRevision()!=revision,"Async UI adjustment timeout");for(const auto& target:expectedTask->targets){const auto actual=doc.displayTimeline().resolveSurface(target.ownerId);require(actual.surface&&actual.surface->pixels==target.surface.pixels,"Latest UI adjustment differs from oracle");}
+        report<<"adjustment_ui_37_requests_ms="<<submitMs<<" latest_preview=pass"<<std::endl;resolve(false);smoke_=true;require(doc.canvasPixels()==baseline,"UI adjustment cancellation");
+        auto compare=[&](const char* name){renderer_.sync(doc);auto cached=renderer_.contrastSource();std::vector<gfx::Color> expected;for(int y=0;y<doc.height();++y)for(int x=0;x<doc.width();++x)expected.push_back(cached->getPixel(x,y));_putenv_s("MOONSPRITE_PROPERTY_COMPOSITE_REFERENCE","1");CanvasRenderer oracle;oracle.sync(doc);_putenv_s("MOONSPRITE_PROPERTY_COMPOSITE_REFERENCE","");std::size_t i=0;for(int y=0;y<doc.height();++y)for(int x=0;x<doc.width();++x)require(expected[i++]==oracle.contrastSource()->getPixel(x,y),name);};
+        doc.beginLayerProperties();for(int i=0;i<4;++i){doc.previewLayerOpacity(.25+i*.17);compare("Property cached/full pixels");}doc.cancelLayerOpacity();
+        require(doc.beginLayerStyle(),"Begin style");for(int i=0;i<3;++i){timeline::ColorOverlayStyle style;style.enabled=true;style.overlayEnabled=true;style.color=0x80ff3311+i;doc.previewLayerStyle(style);compare("Style cached/full pixels");}doc.cancelLayerStyle();
+        report<<"property_style_cache_pixels=pass"<<std::endl;
+        for(bool reference:{true,false}){
+          _putenv_s("MOONSPRITE_PROPERTY_COMPOSITE_REFERENCE",reference?"1":"");doc.beginLayerProperties();double elapsed=0;
+          for(int i=0;i<6;++i){doc.previewLayerOpacity(.22+i*.1);const auto start=std::chrono::steady_clock::now();renderer_.sync(doc);if(i)elapsed+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();}doc.cancelLayerOpacity();
+          report<<"property_composite="<<(reference?"reference":"cached")<<" mean_ms="<<elapsed/5<<std::endl;
+          require(doc.beginLayerStyle(),"Style benchmark begin");elapsed=0;
+          for(int i=0;i<6;++i){timeline::ColorOverlayStyle style;style.enabled=style.overlayEnabled=true;style.color=0x80112233+i;doc.previewLayerStyle(style);const auto start=std::chrono::steady_clock::now();renderer_.sync(doc);if(i)elapsed+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();}doc.cancelLayerStyle();
+          report<<"style_composite="<<(reference?"reference":"cached")<<" mean_ms="<<elapsed/5<<std::endl;
+        }
+        _putenv_s("MOONSPRITE_PROPERTY_COMPOSITE_REFERENCE","");
+
+        const auto oldIndex=activeProject_;auto* retired=new ui::Widget;addChild(retired);closedControlStates_.push_back({retired,true});delete retired;
+        addProject(Document(16,16));refresh();require(closedControlStates_.empty(),"Retired closed controls not discarded");activateProject(oldIndex);refresh();require(currentDocument().canvasPixels()==baseline,"Second document changed original");
+        report<<"large_then_second_document=pass"<<std::endl;
+        const auto secondPath=path.parent_path()/std::filesystem::path(L"小画布-复杂内容.moonsprite");
+        require(std::filesystem::exists(secondPath),"Missing second project fixture");
+        for(int pass=0;pass<3;++pass){
+          activateProject(oldIndex);showHome(true);refresh();
+          openPath(secondPath);require(pending_==Pending::None&&currentPath()==secondPath,"Actual second project open failed");
+          closeDocumentTab();activateProject(oldIndex);refresh();
+          require(currentDocument().canvasPixels()==baseline,"Repeated open changed large project");
+        }
+        report<<"actual_open_home_switch_close_three_cycles=pass"<<std::endl;
+        while(documentOpen_&&!projects_.empty())closeDocumentTab();
+        openPath(secondPath);require(pending_==Pending::None&&currentPath()==secondPath&&closedControlStates_.empty(),"Open after closing all documents failed");
+        report<<"close_all_then_actual_open=pass"<<std::endl;return;
+      }
+      if(std::getenv("MOONSPRITE_PRESENTED_PAN_CHECK")){
+        refresh();fitCanvas();onion_.enabled=false;refresh();present();paletteMousePosition_.reset();
+        for(double zoom:{.25,.5,1.})for(double angle:{0.,33.,137.}){
+          currentView().rotation.degrees=angle;setCanvasZoom(canvasViewport().center(),zoom);invalidateRect(canvasViewport());present();
+          const auto anchor=canvasViewport().center();send(ui::kMouseDownMessage,ui::kButtonMiddle,anchor);present();
+          std::vector<double> samples;double inputMs=0,redrawMs=0,flipMs=0;const auto blits=navigation_.canvasBlitMoves_;
+          for(int step=0;step<60;++step){const auto started=std::chrono::steady_clock::now();send(ui::kMouseMoveMessage,ui::kButtonMiddle,anchor+gfx::Point(step*(std::getenv("MOONSPRITE_LONG_PAN_CHECK")?17:3),step));send(ui::kSetCursorMessage,ui::kButtonMiddle,anchor+gfx::Point(step*(std::getenv("MOONSPRITE_LONG_PAN_CHECK")?17:3),step));const auto inputDone=std::chrono::steady_clock::now();drain();const auto redrawDone=std::chrono::steady_clock::now();manager()->flipAllDisplays();const auto flipDone=std::chrono::steady_clock::now();inputMs+=std::chrono::duration<double,std::milli>(inputDone-started).count();redrawMs+=std::chrono::duration<double,std::milli>(redrawDone-inputDone).count();flipMs+=std::chrono::duration<double,std::milli>(flipDone-redrawDone).count();samples.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count());}
+          send(ui::kMouseUpMessage,ui::kButtonMiddle,anchor+gfx::Point(177,59));present();std::sort(samples.begin(),samples.end());double total=0;for(auto ms:samples)total+=ms;
+          report<<"presented_pan zoom="<<zoom<<" angle="<<angle<<" mean_ms="<<total/samples.size()<<" p95_ms="<<samples[56]<<" max_ms="<<samples.back()<<" blits="<<navigation_.canvasBlitMoves_-blits<<" input_ms="<<inputMs/60<<" redraw_ms="<<redrawMs/60<<" flip_ms="<<flipMs/60<<std::endl;
+        }
+        return;
+      }
+      if(std::getenv("MOONSPRITE_ROTATION_DRAG_CHECK")){
+        refresh();fitCanvas();onion_.enabled=false;currentTools().moveAutoSelect=false;doc.clearTimelineSelection();doc.clearFrameSelection();useMoveTool();runtimePreferences_.set("tools.smartAlignmentEnabled","false");runtimePreferences_.set("tools.moveLayerClickFlashEnabled","false");runtimePreferences_.set("tools.moveLayerContentPreviewEnabled","true");refresh();present();previewPanel_->zoomPreviewTo(.05);
+        const auto baseline=doc.canvasPixels();const auto history=doc.historyPosition();
+        auto paintAll=[&]{NativePointerFrame::flush(*this);ensureContentCache();auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();{ui::Graphics g(image);paintCanvas(g);}const auto box=previewPanel_->bounds();ui::Graphics g(nullptr,image,box.x,box.y);g.saveClip();g.clipRect(previewPanel_->clientBounds());ui::PaintEvent ev(previewPanel_,&g);previewPanel_->onPaint(ev);g.restoreClip();return image;};
+        auto pixelsOf=[&](const os::SurfaceRef& image){std::vector<gfx::Color> result;for(const auto area:{canvasViewport(),previewPanel_->bounds()})for(int y=area.y;y<area.y2();++y)for(int x=area.x;x<area.x2();++x)result.push_back(image->getPixel(x,y));return result;};
+        auto input=[&](ui::MessageType type,ui::MouseButton button,gfx::Point p){updatePaletteMouse(p);ui::MouseMessage ev(type,os::PointerType::Mouse,button,ui::kKeyNoneModifier,p);ev.setDisplay(display());onProcessMessage(&ev);};
+        for(const bool pan:{true,false})for(const double zoom:{.75,1.,2.5})for(const double angle:{0.,33.,137.}){
+          if(std::getenv("MOONSPRITE_PAN_ONLY_CHECK")&&!pan)continue;if(std::getenv("MOONSPRITE_LONG_PAN_CHECK")&&zoom==.75)continue;const auto referenceFlag=pan?(std::getenv("MOONSPRITE_LONG_PAN_CHECK")?"MOONSPRITE_ROTATION_REBASE_REFERENCE":"MOONSPRITE_ROTATION_PAN_REFERENCE"):"MOONSPRITE_ROTATION_DRAG_REFERENCE";currentView().rotation.degrees=angle;setCanvasZoom(canvasViewport().center(),zoom);const auto originalCanvas=currentView().canvas;std::vector<std::vector<gfx::Color>> expected;
+          for(bool reference:{true,false}){_putenv_s(referenceFlag,reference?"1":"");currentView().canvas=originalCanvas;const auto anchor=canvasViewport().center();double elapsed=0;input(ui::kMouseDownMessage,pan?ui::kButtonMiddle:ui::kButtonLeft,anchor);require(pan?navigation_.pan_.active:moveDragging_,"Rotation drag begin");
+            for(int step=0;step<9;++step){const auto at=std::chrono::steady_clock::now();input(ui::kMouseMoveMessage,pan?ui::kButtonMiddle:ui::kButtonLeft,anchor+gfx::Point(3+step*(std::getenv("MOONSPRITE_LONG_PAN_CHECK")?131:13),2+step*(std::getenv("MOONSPRITE_LONG_PAN_CHECK")?71:7)));NativePointerFrame::flush(*this);auto image=paintAll();if(step)elapsed+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-at).count();auto pixels=pixelsOf(image);if(reference)expected.push_back(std::move(pixels));else{_putenv_s(referenceFlag,"1");const auto oracle=paintAll();_putenv_s(referenceFlag,"");if(pixels!=pixelsOf(oracle)){writeSmokeFrame(image.get(),"build/test-tmp/rotation-drag-mismatch.bmp");writeSmokeFrame(oracle.get(),"build/test-tmp/rotation-drag-reference.bmp");throw std::runtime_error("Rotation drag framebuffer mismatch pan="+std::to_string(pan)+" zoom="+std::to_string(zoom)+" angle="+std::to_string(angle)+" step="+std::to_string(step));}}}
+            report<<"rotation_drag="<<(reference?"reference":"optimized")<<" pan="<<pan<<" zoom="<<zoom<<" angle="<<angle<<" mean_ms="<<elapsed/8<<std::endl;
+            input(ui::kMouseUpMessage,pan?ui::kButtonMiddle:ui::kButtonLeft,anchor+gfx::Point(107,58));if(!pan){doc.undo();require(doc.historyPosition()==history,"Rotation drag undo history");}require(doc.canvasPixels()==baseline,"Rotation drag changed baseline");
+          }
+        }
+        _putenv_s("MOONSPRITE_ROTATION_PAN_REFERENCE","");_putenv_s("MOONSPRITE_ROTATION_DRAG_REFERENCE","");report<<"rotation_drag_oracles=pass"<<std::endl;return;
+      }
+      if(std::getenv("MOONSPRITE_REPEAT_MOVE_CHECK")){
+        refresh();fitCanvas();setCanvasZoom(canvasViewport().center(),1.);onion_.enabled=false;currentTools().moveAutoSelect=false;doc.clearTimelineSelection();doc.clearFrameSelection();useMoveTool();runtimePreferences_.set("tools.smartAlignmentEnabled","false");refresh();present();require(previewPanel_&&previewPanel_->isVisible(),"Repeat move requires preview");previewPanel_->zoomPreviewTo(.05);
+        const auto baseline=doc.canvasPixels();const auto history=doc.historyPosition();
+        auto paintAll=[&]{NativePointerFrame::flush(*this);ensureContentCache();auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();{ui::Graphics g(image);paintCanvas(g);}const auto box=previewPanel_->bounds();ui::Graphics g(nullptr,image,box.x,box.y);g.saveClip();g.clipRect(previewPanel_->clientBounds());ui::PaintEvent ev(previewPanel_,&g);previewPanel_->onPaint(ev);g.restoreClip();return image;};
+        auto pointer=[&](ui::MessageType type,TransformPoint p){ui::MouseMessage ev(type,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,canvasDocumentToDisplay(p));ev.setDisplay(display());onProcessMessage(&ev);};
+        for(double angle:{0.,33.}){currentView().rotation.degrees=angle;std::vector<std::vector<gfx::Color>> expected;
+          for(bool reference:{true,false}){_putenv_s("MOONSPRITE_INTERACTION_V3_REFERENCE",reference?"1":"");double total=0;for(int attempt=0;attempt<4;++attempt){const auto center=canvasDocumentPoint(canvasViewport().center());const TransformPoint p{std::floor(center.x)+.25,std::floor(center.y)+.25};const auto at=std::chrono::steady_clock::now();pointer(ui::kMouseDownMessage,p);require(moveDragging_,"Repeat move press");pointer(ui::kMouseMoveMessage,{p.x+2,p.y+1});const auto image=paintAll();const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-at).count();if(attempt)total+=ms;
+            std::vector<gfx::Color> pixels;for(const auto area:{canvasViewport(),previewPanel_->bounds()})for(int y=area.y;y<area.y2();++y)for(int x=area.x;x<area.x2();++x)pixels.push_back(image->getPixel(x,y));if(reference)expected.push_back(std::move(pixels));else require(pixels==expected[attempt],"Repeated cache framebuffer mismatch");
+            pointer(ui::kMouseUpMessage,{p.x+2,p.y+1});require(!moveDragging_&&doc.historyPosition()==history+1,"Repeat move history");doc.undo();require(doc.canvasPixels()==baseline,"Repeat move undo");}
+            report<<"repeat_move="<<(reference?"reference":"optimized")<<" angle="<<angle<<" first_frame_ms="<<total/3<<std::endl;
+          }
+        }
+        _putenv_s("MOONSPRITE_INTERACTION_V3_REFERENCE","");report<<"repeat_move_oracles=pass"<<std::endl;return;
+      }
+      if(std::getenv("MOONSPRITE_GRADIENT_V2_CHECK")){
+        refresh();fitCanvas();setCanvasZoom(canvasViewport().center(),1.);onion_.enabled=false;useGradientTool();refresh();present();require(previewPanel_&&previewPanel_->isVisible(),"Gradient check needs preview panel");previewPanel_->zoomPreviewTo(.05);
+        const auto baseline=doc.canvasPixels();auto now=[] {return std::chrono::steady_clock::now();};auto elapsed=[&](auto at){return std::chrono::duration<double,std::milli>(now()-at).count();};
+        auto paintAll=[&]{ensureContentCache();auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();{ui::Graphics g(image);paintCanvas(g);}const auto box=previewPanel_->bounds();ui::Graphics g(nullptr,image,box.x,box.y);g.saveClip();g.clipRect(previewPanel_->clientBounds());ui::PaintEvent event(previewPanel_,&g);previewPanel_->onPaint(event);g.restoreClip();return image;};
+        auto pixelsOf=[&](const os::SurfaceRef& image){std::vector<gfx::Color> result;for(const auto area:{canvasViewport(),previewPanel_->bounds()})for(int y=area.y;y<area.y2();++y)for(int x=area.x;x<area.x2();++x)result.push_back(image->getPixel(x,y));return result;};
+        for(bool radial:{false,true})for(double angle:{0.,33.}){currentView().rotation.degrees=angle;std::vector<std::vector<gfx::Color>> frames;std::vector<Pixel> expected;
+          for(bool reference:{true,false}){_putenv_s("MOONSPRITE_INTERACTION_V3_REFERENCE",reference?"1":"");WandOptions options;options.contiguous=false;const auto history=doc.historyPosition();auto start=now();require(doc.beginGradient({doc.width()/2,doc.height()/2},options),"Gradient begin");const auto beginMs=elapsed(start);double update=0,paint=0,first=0;
+            for(int step=0;step<6;++step){GradientSpec spec;spec.start={10.,10.};spec.end={doc.width()/2.+step*17,doc.height()/2.+step*11};spec.first=0x80445566;spec.last=0xffbbccdd;spec.radial=radial;spec.angle=radial?17.:0.;start=now();require(doc.updateGradient(spec,options),"Gradient update");const auto updateMs=elapsed(start);start=now();const auto image=paintAll();const auto paintMs=elapsed(start);if(step){update+=updateMs;paint+=paintMs;}else first=updateMs+paintMs;auto pixels=pixelsOf(image);if(reference)frames.push_back(std::move(pixels));else require(pixels==frames[step],"Gradient canvas/preview framebuffer differs from reference");}
+            report<<"gradient_v3="<<(reference?"reference":"optimized")<<" radial="<<radial<<" angle="<<angle<<" begin_ms="<<beginMs<<" first_ms="<<first<<" update_ms="<<update/5<<" paint_ms="<<paint/5<<" total_ms="<<(update+paint)/5<<std::endl;
+            const auto preview=*doc.gradientPreviewPixels();if(reference)expected=preview;else require(preview==expected,"Gradient final source differs from reference");require(doc.commitGradient(),"Gradient commit");require(doc.canvasPixels()==preview&&doc.historyPosition()==history+1,"Gradient commit preview/history");doc.undo();require(doc.canvasPixels()==baseline,"Gradient undo");doc.redo();require(doc.canvasPixels()==preview,"Gradient redo");doc.undo();
+            require(doc.beginGradient({doc.width()/2,doc.height()/2},options),"Gradient cancel begin");GradientSpec cancelled;cancelled.start={2,3};cancelled.end={81,57};require(doc.updateGradient(cancelled,options),"Gradient cancel update");doc.cancelGradient();require(doc.canvasPixels()==baseline&&doc.historyPosition()==history,"Gradient cancel changed source/history");
+          }
+        }
+        _putenv_s("MOONSPRITE_INTERACTION_V3_REFERENCE","");report<<"gradient_v3_oracles=pass"<<std::endl;return;
+      }
+      if(std::getenv("MOONSPRITE_REAL_MOVE_CHECK")){
+        report<<"move_fixture masks="<<doc.timeline().state().masks.size()<<" preview="<<bool(doc.gradientPreviewPixels())<<std::endl;
+        for(const auto& l:doc.timeline().state().layers)if(!l.kind.empty()||l.blendMode!="normal"||l.clippingMask||timeline::styleVisible(l.layerStyles))report<<"move_layer kind="<<l.kind<<" blend="<<l.blendMode<<" clip="<<l.clippingMask<<" style="<<timeline::styleVisible(l.layerStyles)<<std::endl;
+        for(const auto& g:doc.timeline().state().groups)report<<"move_group opacity="<<g.opacity<<" blend="<<g.blendMode<<" clip="<<g.clippingMask<<" cumulative="<<g.cumulativeBlend<<" style="<<timeline::styleVisible(g.layerStyles)<<std::endl;
+        refresh();fitCanvas();setCanvasZoom(canvasViewport().center(),1.);onion_.enabled=false;currentTools().moveAutoSelect=false;doc.clearTimelineSelection();doc.clearFrameSelection();useMoveTool();refresh();present();require(previewPanel_&&previewPanel_->isVisible(),"Real move check needs preview panel");previewPanel_->zoomPreviewTo(.05);
+        const auto baseline=doc.canvasPixels();const auto history=doc.historySize();auto stamp=[] {return std::chrono::steady_clock::now();};auto ms=[&](auto at){return std::chrono::duration<double,std::milli>(stamp()-at).count();};
+        auto paintAll=[&]{NativePointerFrame::flush(*this);ensureContentCache();auto frame=os::instance()->makeRgbaSurface(bounds().w,bounds().h);frame->clear();{ui::Graphics g(frame);paintCanvas(g);}const auto box=previewPanel_->bounds();ui::Graphics g(nullptr,frame,box.x,box.y);g.saveClip();g.clipRect(previewPanel_->clientBounds());ui::PaintEvent event(previewPanel_,&g);previewPanel_->onPaint(event);g.restoreClip();return frame;};
+        auto pointer=[&](ui::MessageType type,gfx::Point at,ui::KeyModifiers modifiers=ui::kKeyNoneModifier){updatePaletteMouse(at);ui::MouseMessage event(type,os::PointerType::Mouse,ui::kButtonLeft,modifiers,at);event.setDisplay(display());onProcessMessage(&event);};
+        auto key=[&](ui::MessageType type,ui::KeyScancode code,ui::KeyModifiers modifiers){ui::KeyMessage event(type,code,modifiers,0,0);onProcessMessage(&event);};
+        runtimePreferences_.set("tools.moveLayerClickFlashEnabled","true");runtimePreferences_.set("tools.moveLayerContentPreviewEnabled","true");
+        for(bool smart:{false,true})for(double angle:{0.,33.}){std::vector<Pixel> expected;std::vector<std::vector<gfx::Color>> expectedFrames;std::pair<int,int> constrainedExpected;currentView().rotation.degrees=angle;runtimePreferences_.set("tools.smartAlignmentEnabled",smart?"true":"false");
+          for(bool reference:{true,false}){_putenv_s("MOONSPRITE_MOVE_INPUT_REFERENCE",reference?"1":"");alignmentBoundsCache_={};moveFlashCache_.clear();const auto point=canvasDocumentPoint(canvasViewport().center());const int x=int(std::floor(point.x)),y=int(std::floor(point.y));const auto startPoint=canvasDocumentToDisplay({x+.25,y+.25});
+            auto at=stamp();pointer(ui::kMouseDownMessage,startPoint);require(moveDragging_&&hasCapture(),"Real mouse press did not begin layer move");const auto downMs=ms(at);at=stamp();pointer(ui::kMouseMoveMessage,canvasDocumentToDisplay({x+2.25,y+1.25}));auto firstFrame=paintAll();const auto firstMs=ms(at);double input=0,paint=0;const auto applied=moveInputApplied;
+            auto verifyFlash=[&](const os::SurfaceRef& expected){_putenv_s("MOONSPRITE_MOVE_INPUT_REFERENCE","1");moveFlashSurface_.reset();moveFlashStarted_=0;auto full=paintAll();const auto area=canvasViewport();for(const auto region:{area,previewPanel_->bounds()})for(int py=region.y;py<region.y2();++py)for(int px=region.x;px<region.x2();++px)require(expected->getPixel(px,py)==full->getPixel(px,py),"Clipped move feedback or cached preview differs from full bitmap");_putenv_s("MOONSPRITE_MOVE_INPUT_REFERENCE","");moveFlashSurface_.reset();moveFlashStarted_=0;paintAll();};
+            auto compareFrame=[&](const os::SurfaceRef& image,std::size_t index){std::vector<gfx::Color> pixels;for(const auto region:{canvasViewport(),previewPanel_->bounds()})for(int py=region.y;py<region.y2();++py)for(int px=region.x;px<region.x2();++px)pixels.push_back(image->getPixel(px,py));if(reference)expectedFrames.push_back(std::move(pixels));else require(pixels==expectedFrames.at(index),"Real cached canvas/preview framebuffer differs from reference");};compareFrame(firstFrame,0);if(!reference)verifyFlash(firstFrame);
+            for(int frame=1;frame<=6;++frame){at=stamp();for(int sample=1;sample<=32;++sample){const double dx=frame*4.+sample/32.;pointer(ui::kMouseMoveMessage,canvasDocumentToDisplay({x+dx+.25,y+frame*2.+.25}));}input+=ms(at);at=stamp();auto frameImage=paintAll();paint+=ms(at);compareFrame(frameImage,frame);}
+            report<<"real_move="<<(reference?"reference":"optimized")<<" smart="<<smart<<" angle="<<angle<<" down_ms="<<downMs<<" first_ms="<<firstMs<<" burst_input_ms="<<input/6<<" paint_ms="<<paint/6<<" total_ms="<<(input+paint)/6<<" applied="<<moveInputApplied-applied<<std::endl;
+            if(!reference){pointer(ui::kMouseMoveMessage,canvasDocumentToDisplay({x+320.25,y+180.25}));verifyFlash(paintAll());}
+            // Modifier transitions consume the pending sample before applying
+            // their own axis constraint; mouse-up must keep the latest point.
+            pointer(ui::kMouseMoveMessage,canvasDocumentToDisplay({x+8.25,y+12.25}),ui::kKeyShiftModifier);pointer(ui::kMouseMoveMessage,canvasDocumentToDisplay({x+11.25,y+10.25}),ui::kKeyShiftModifier);NativePointerFrame::flush(*this);const auto constrained=std::make_pair(doc.activeSurface().offsetX,doc.activeSurface().offsetY);if(reference)constrainedExpected=constrained;else require(constrained==constrainedExpected,"Queued Shift axis hysteresis differs");
+            pointer(ui::kMouseMoveMessage,canvasDocumentToDisplay({x+27.25,y+14.25}));key(ui::kKeyDownMessage,ui::kKeyLShift,ui::kKeyShiftModifier);key(ui::kKeyUpMessage,ui::kKeyLShift,ui::kKeyNoneModifier);pointer(ui::kMouseUpMessage,canvasDocumentToDisplay({x+29.25,y+16.25}));require(!moveDragging_&&!hasCapture()&&doc.historySize()==history+1,"Real move did not commit one history edit");const auto after=doc.canvasPixels();if(reference)expected=after;else require(after==expected,"Real queued move differs from original pointer path");doc.undo();require(doc.canvasPixels()==baseline,"Real move undo mismatch");doc.redo();require(doc.canvasPixels()==after,"Real move redo mismatch");doc.undo();
+            pointer(ui::kMouseDownMessage,startPoint);pointer(ui::kMouseMoveMessage,canvasDocumentToDisplay({x+17.25,y+9.25}));key(ui::kKeyDownMessage,ui::kKeyEsc,ui::kKeyNoneModifier);NativePointerFrame::flush(*this);require(!moveDragging_&&!hasCapture()&&doc.canvasPixels()==baseline,"Real pending move cancellation changed pixels");
+          }
+        }
+        _putenv_s("MOONSPRITE_MOVE_INPUT_REFERENCE","");report<<"cache eligible="<<layerMoveCacheEligible<<" builds="<<layerMoveCacheBuilds<<" hits="<<layerMoveCacheHits<<" first="<<layerMoveCacheFirst<<std::endl;report<<"real_layer_move_oracles=pass"<<std::endl;return;
+      }
+      if(std::getenv("MOONSPRITE_LAYER_MOVE_CHECK")){
+        refresh();fitCanvas();setCanvasZoom(canvasViewport().center(),1.);onion_.enabled=false;refresh();present();require(previewPanel_&&previewPanel_->isVisible(),"Move check needs visible preview panel");
+        const auto baseline=doc.canvasPixels();const auto history=doc.historySize();
+        auto stamp=[] {return std::chrono::steady_clock::now();};auto ms=[&](auto at){return std::chrono::duration<double,std::milli>(stamp()-at).count();};
+        auto paintMain=[&]{ensureContentCache();auto frame=os::instance()->makeRgbaSurface(bounds().w,bounds().h);frame->clear();ui::Graphics g(frame);paintCanvas(g);return frame;};
+        auto paintPreview=[&]{auto frame=os::instance()->makeRgbaSurface(bounds().w,bounds().h);frame->clear();const auto box=previewPanel_->bounds();ui::Graphics g(nullptr,frame,box.x,box.y);g.saveClip();g.clipRect(previewPanel_->clientBounds());ui::PaintEvent event(previewPanel_,&g);previewPanel_->onPaint(event);g.restoreClip();return frame;};
+        auto compare=[&](const auto& a,const auto& b,gfx::Rect area,const char* message){for(int y=area.y;y<area.y2();++y)for(int x=area.x;x<area.x2();++x)require(a->getPixel(x,y)==b->getPixel(x,y),message);};
+        // Include initial full composition cost: preparation must not merely
+        // move the same pause from pointer-down into opening the document.
+        for(bool reference:{true,false}){_putenv_s("MOONSPRITE_FIRST_DRAG_REFERENCE",reference?"1":"");auto& rows=LayerMoveCompositeCache::rowStore();rows.values.clear();rows.bytes=0;const auto at=stamp();CanvasRenderer initial;initial.sync(doc);report<<"initial_composite="<<(reference?"reference":"optimized")<<" ms="<<ms(at)<<std::endl;}
+        for(double previewZoom:{.05,1.})for(double angle:{0.,33.}){
+          currentView().rotation.degrees=angle;previewPanel_->zoomPreviewTo(previewZoom);
+          for(bool reference:{true,false}){
+            _putenv_s("MOONSPRITE_LAYER_MOVE_REFERENCE","");_putenv_s("MOONSPRITE_FIRST_DRAG_REFERENCE",reference?"1":"");
+            require(doc.beginLayerMove({doc.cel().id}),"Move check begin failed");double moveMs=0,canvasMs=0,previewMs=0,cold=0;const auto hits=layerMoveCacheHits,builds=layerMoveCacheBuilds,scopes=layerMoveCacheScopes,eligible=layerMoveCacheEligible,scanned=LayerMoveCompositeCache::rowScans;
+            for(int step=1;step<=9;++step){auto at=stamp();require(doc.previewLayerMove(step*3,step*2),"Move check preview failed");renderer_.noteChange(doc);previewPanel_->noteContentChange();const double core=ms(at);at=stamp();paintMain();const double canvas=ms(at);at=stamp();paintPreview();const double preview=ms(at);if(step==1)cold=core+canvas+preview;else{moveMs+=core;canvasMs+=canvas;previewMs+=preview;}}
+            report<<"layer_drag="<<(reference?"reference":"optimized")<<" preview_zoom="<<previewZoom<<" angle="<<angle<<" move_ms="<<moveMs/8<<" canvas_ms="<<canvasMs/8<<" preview_ms="<<previewMs/8<<" total_ms="<<(moveMs+canvasMs+previewMs)/8<<" cold_ms="<<cold<<" cache_builds="<<layerMoveCacheBuilds-builds<<" cache_hits="<<layerMoveCacheHits-hits<<" scopes="<<layerMoveCacheScopes-scopes<<" eligible="<<layerMoveCacheEligible-eligible<<" first="<<layerMoveCacheFirst<<" reference_read="<<(std::getenv("MOONSPRITE_FIRST_DRAG_REFERENCE")?1:0)<<" scanned_rows="<<LayerMoveCompositeCache::rowScans-scanned<<std::endl;
+            if(!reference){auto main=paintMain(),preview=paintPreview();_putenv_s("MOONSPRITE_LAYER_MOVE_REFERENCE","1");doc.previewLayerMove(28,18);doc.previewLayerMove(27,18);renderer_.noteChange(doc);previewPanel_->noteContentChange();_putenv_s("MOONSPRITE_FULL_COMPOSITE_REFERENCE","1");auto full=paintMain(),fullPreview=paintPreview();_putenv_s("MOONSPRITE_FULL_COMPOSITE_REFERENCE","");compare(main,full,canvasViewport(),"Layer move main cache differs from full rendering");compare(preview,fullPreview,previewPanel_->bounds(),"Layer move preview cache differs from full rendering");}
+            doc.cancelLayerMove();require(doc.canvasPixels()==baseline&&doc.historySize()==history,"Move check cancel changed pixels/history");
+          }
+        }
+        _putenv_s("MOONSPRITE_LAYER_MOVE_REFERENCE","");_putenv_s("MOONSPRITE_FIRST_DRAG_REFERENCE","");
+        require(doc.beginLayerMove({doc.cel().id})&&doc.previewLayerMove(11,7)&&doc.commitLayerMove(),"Move check commit failed");const auto after=doc.canvasPixels();doc.undo();require(doc.canvasPixels()==baseline,"Move check undo mismatch");doc.redo();require(doc.canvasPixels()==after,"Move check redo mismatch");doc.undo();
+        report<<"large_layer_drag_oracles=pass"<<std::endl;return;
+      }
+      if(std::getenv("MOONSPRITE_TOOL_PERFORMANCE_CHECK")){
+        auto now=[] {return std::chrono::steady_clock::now();};auto elapsed=[&](auto begin){return std::chrono::duration<double,std::milli>(now()-begin).count();};
+        const auto baseline=doc.canvasPixels();const int width=doc.width(),height=doc.height();refresh();fitCanvas();setCanvasZoom(canvasViewport().center(),1.);onion_.enabled=false;refresh();present();
+        auto paintTool=[&]{ensureContentCache();auto frame=os::instance()->makeRgbaSurface(bounds().w,bounds().h);frame->clear();ui::Graphics g(frame);paintCanvas(g);return frame;};
+        for(const bool old:{true,false}){
+          _putenv_s("MOONSPRITE_TOOL_REFERENCE",old?"1":"");
+          auto start=now();WandOptions options;options.contiguous=false;options.tolerance=12;
+          const auto wand=fastRegionSelection(baseline,width,height,width/2,height/2,options);
+          report<<"tool="<<(old?"reference":"optimized")<<" wand_ms="<<elapsed(start)<<std::endl;
+          const auto oracle=magicWandSelection(baseline,width,height,width/2,height/2,options);require(selectionEqual(wand,oracle),"Actual wand differs from legacy");
+          // Full-canvas irregular selection exposes mask-copy costs on moves.
+          SelectionMask mask{0,0,width,height,{}};mask.mask.assign(std::size_t(width)*height,1);for(std::size_t i=0;i<mask.mask.size();i+=31)mask.mask[i]=0;doc.previewSelection(mask);
+          require(doc.beginLayerMove({doc.cel().id}),"Tool layer begin failed");start=now();for(int i=1;i<=12;++i)require(doc.previewLayerMove(i,i/2),"Tool layer preview failed");report<<"tool="<<(old?"reference":"optimized")<<" layer_mask_move_ms="<<elapsed(start)/12<<std::endl;doc.cancelLayerMove();require(doc.canvasPixels()==baseline&&selectionEqual(doc.selection(),mask),"Layer mask cancel changed document");doc.previewSelection({});
+          options={};options.contiguous=false;start=now();require(doc.fillPixels({width/2,height/2},0xff9a4275,options),"Actual fill did not change pixels");report<<"tool="<<(old?"reference":"optimized")<<" fill_ms="<<elapsed(start)<<std::endl;const auto filled=doc.canvasPixels();doc.undo();require(doc.canvasPixels()==baseline,"Actual fill undo mismatch");doc.redo();require(doc.canvasPixels()==filled,"Actual fill redo mismatch");doc.undo();
+          options={};options.contiguous=false;start=now();require(doc.beginGradient({width/2,height/2},options),"Actual gradient begin failed");report<<"tool="<<(old?"reference":"optimized")<<" gradient_begin_ms="<<elapsed(start)<<std::endl;
+          start=now();for(int i=0;i<6;++i){GradientSpec spec;spec.start={10.,10.};spec.end={double(width/2+i*13),double(height/2+i*9)};spec.first=0x80445566;spec.last=0xffbbccdd;require(doc.updateGradient(spec,options),"Actual gradient update failed");}report<<"tool="<<(old?"reference":"optimized")<<" gradient_update_ms="<<elapsed(start)/6<<std::endl;
+          for(double angle:{0.,33.}){currentView().rotation.degrees=angle;const auto paintStart=now();auto visible=paintTool();report<<"tool="<<(old?"reference":"optimized")<<" gradient_paint_angle="<<angle<<" ms="<<elapsed(paintStart)<<std::endl;_putenv_s("MOONSPRITE_FULL_COMPOSITE_REFERENCE","1");auto full=paintTool();_putenv_s("MOONSPRITE_FULL_COMPOSITE_REFERENCE","");const auto view=canvasViewport();require(visible->getPixel(view.center().x,view.center().y)!=0,"Gradient frame not painted");for(int y=view.y;y<view.y2();++y)for(int x=view.x;x<view.x2();++x)require(visible->getPixel(x,y)==full->getPixel(x,y),"Gradient visible/full mismatch");}
+          const auto preview=*doc.gradientPreviewPixels();require(doc.commitGradient(),"Actual gradient commit failed");require(doc.canvasPixels()==preview,"Actual gradient differs from preview");const auto after=doc.canvasPixels();doc.undo();require(doc.canvasPixels()==baseline,"Actual gradient undo mismatch");doc.redo();require(doc.canvasPixels()==after,"Actual gradient redo mismatch");doc.undo();
+          static std::vector<Pixel> expectedFill,expectedGradient;if(old){expectedFill=filled;expectedGradient=after;}else require(expectedFill==filled&&expectedGradient==after,"Actual tool reference pixels differ");
+        }
+        _putenv_s("MOONSPRITE_TOOL_REFERENCE","");report<<"actual_tool_oracles=pass"<<std::endl;return;
+      }
+      if(std::getenv("MOONSPRITE_LARGE_TRANSFORM_CHECK")){
+        auto* retired=new ui::Widget;addChild(retired);homeVisibility_.push_back({retired,true});delete retired;homeOpen_=false;refresh();require(homeVisibility_.empty(),"Retired home widget snapshot not cleared");
+        report<<"retired_home_widget_refresh=pass"<<std::endl;
+        const int width=doc.width(),height=doc.height();const auto initial=doc.canvasPixels();
+        for(bool trim:{false,true}){require(doc.resizeCanvas(width-7,height-5,CanvasAnchor::Center,{}, {},trim),"Large canvas resize failed");require(doc.canUndo(),"Large canvas resize lost undo");requestHistoryAction(workspace::HistoryAction::Undo);require(doc.width()==width&&doc.height()==height&&doc.canvasPixels()==initial,"Large canvas resize undo pixels/dimensions mismatch");require(std::abs(currentView().canvas.w-width*canvasScale())<.01&&std::abs(currentView().canvas.h-height*canvasScale())<.01,"Large canvas undo left stale view bounds");requestHistoryAction(workspace::HistoryAction::Redo);require(doc.width()==width-7,"Large canvas resize redo failed");requestHistoryAction(workspace::HistoryAction::Undo);}
+        report<<"large_canvas_resize_undo_redo=pass"<<std::endl;
+        setCanvasZoom(canvasViewport().center(),1.);refresh();present();
+        auto paint=[&]{ensureContentCache();auto frame=os::instance()->makeRgbaSurface(bounds().w,bounds().h);frame->clear();ui::Graphics g(frame);paintCanvas(g);return frame;};
+        auto compare=[&]{_putenv_s("MOONSPRITE_FULL_COMPOSITE_REFERENCE","");auto local=paint();_putenv_s("MOONSPRITE_FULL_COMPOSITE_REFERENCE","1");auto full=paint();_putenv_s("MOONSPRITE_FULL_COMPOSITE_REFERENCE","");const auto view=canvasViewport();require(local->getPixel(view.center().x,view.center().y)!=0,"Large transform oracle canvas was not painted");for(int y=view.y;y<view.y2();++y)for(int x=view.x;x<view.x2();++x)if(local->getPixel(x,y)!=full->getPixel(x,y)){writeSmokeFrame(local.get(),"build/test-tmp/large-transform-local.bmp");writeSmokeFrame(full.get(),"build/test-tmp/large-transform-full.bmp");throw std::runtime_error("Large transform visible pixels differ from full compositor at "+std::to_string(x)+","+std::to_string(y)+" local="+std::to_string(local->getPixel(x,y))+" full="+std::to_string(full->getPixel(x,y)));}};
+        for(double angle:{0.,33.}){currentView().rotation.degrees=angle;
+          for(const std::string mode:{"layer","move","scale","rotate","shear"}){
+            auto run=[&](bool full){_putenv_s("MOONSPRITE_FULL_COMPOSITE_REFERENCE",full?"1":"");const auto baseline=doc.canvasPixels();
+              if(mode=="layer")require(doc.beginLayerMove({doc.cel().id}),"Large layer move failed");
+              else{doc.previewSelection(SelectionMask{width/2-512,height/2-384,1024,768,{}});require(doc.beginSelectionContentMove(false),"Large selection move failed");}
+              const auto original=doc.floatingTransform();const auto uploadedBefore=renderer_.uploadedPixels();double ms=0;
+              for(int i=1;i<=8;++i){const auto begin=std::chrono::steady_clock::now();if(mode=="layer")doc.previewLayerMove(i*2,i);else{auto t=*original;if(mode=="move"){t.x+=i*2;t.y+=i;}if(mode=="scale"){t.width+=i*8;t.height+=i*4;}if(mode=="rotate")t.angle=i*4.;if(mode=="shear")t.shearX=i*8.;doc.transformFloatingPaste(t,false);}paint();ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();}
+              require(renderer_.uploadedPixels()>uploadedBefore,"Large transform benchmark skipped content uploads");if(!full)compare();if(full){if(mode=="layer")doc.cancelLayerMove();else doc.cancelFloatingPaste();require(doc.canvasPixels()==baseline,"Large transform cancel changed pixels");}
+              else{const auto commitStart=std::chrono::steady_clock::now();require(mode=="layer"?doc.commitLayerMove():doc.commitFloatingPaste(),"Large transform commit failed");const auto commitEnd=std::chrono::steady_clock::now();const auto after=doc.canvasPixels();const auto undoStart=std::chrono::steady_clock::now();doc.undo();const auto undoEnd=std::chrono::steady_clock::now();require(doc.canvasPixels()==baseline,"Large transform undo changed source pixels");const auto redoStart=std::chrono::steady_clock::now();doc.redo();const auto redoEnd=std::chrono::steady_clock::now();require(doc.canvasPixels()==after,"Large transform redo changed result pixels");doc.undo();report<<"commit="<<mode<<" commit_ms="<<std::chrono::duration<double,std::milli>(commitEnd-commitStart).count()<<" undo_ms="<<std::chrono::duration<double,std::milli>(undoEnd-undoStart).count()<<" redo_ms="<<std::chrono::duration<double,std::milli>(redoEnd-redoStart).count()<<" total_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-commitStart).count()<<" undo_redo=pass"<<std::endl;}
+              doc.previewSelection({});return ms/8.;};
+            const auto full=run(true),local=run(false);report<<"transform="<<mode<<" view_angle="<<angle<<" full_ms="<<full<<" visible_ms="<<local<<std::endl;
+          }
+        }
+        _putenv_s("MOONSPRITE_FULL_COMPOSITE_REFERENCE","");report<<"large_transform_oracles=pass"<<std::endl;
+        doc.markSaved();showHome(true);openPath(path);require(pending_==Pending::None&&!homeOpen_&&currentDocument().width()==width,"Home reopen did not restore the editor");report<<"actual_home_reopen=pass"<<std::endl;return;
+      }
+      // Exercise growth on the smallest editable owner, not only the imported
+      // active layer (which may already cover the complete canvas).
+      const auto originalLayer=doc.layer().id;
+      std::string sparseLayer;std::size_t smallest=std::numeric_limits<std::size_t>::max();
+      for(const auto& cel:doc.timeline().state().cels)if(cel.surface&&cel.surface->pixels.size()<smallest){
+        const auto layer=std::find_if(doc.timeline().state().layers.begin(),doc.timeline().state().layers.end(),[&](const auto& l){return l.id==cel.layerId;});
+        if(layer!=doc.timeline().state().layers.end()&&!layer->locked&&layer->visible&&layer->kind.empty()){smallest=cel.surface->pixels.size();sparseLayer=cel.layerId;}
+      }
+      require(!sparseLayer.empty(),"Large fixture needs an editable sparse owner");
+      doc.selectLayer(sparseLayer);
+      const auto sparseOriginal=doc.canvasPixels();const auto sparseHistory=doc.historyPosition();
+      Point growthPoint{};bool foundGrowth=false;
+      for(const Point p:{Point{0,0},Point{doc.width()-1,0},Point{0,doc.height()-1},Point{doc.width()-1,doc.height()-1}}){
+        const auto& s=doc.activeSurface();
+        if(p.x<s.offsetX||p.y<s.offsetY||p.x>=s.offsetX+s.width||p.y>=s.offsetY+s.height){growthPoint=p;foundGrowth=true;break;}
+      }
+      require(foundGrowth,"Large fixture sparse owner must require growth");
+      doc.beginStroke(growthPoint,0xff12ab34);doc.updateStroke({std::max(0,growthPoint.x-3),std::max(0,growthPoint.y-3)});
+      doc.cancelStroke();require(doc.canvasPixels()==sparseOriginal&&doc.historyPosition()==sparseHistory,"Large sparse growth cancel failed");
+      doc.beginStroke(growthPoint,0xff12ab34);doc.updateStroke({std::max(0,growthPoint.x-3),std::max(0,growthPoint.y-3)});
+      require(doc.commitStroke(),"Large sparse growth stroke failed");const auto sparsePainted=doc.canvasPixels();
+      doc.undo();require(doc.canvasPixels()==sparseOriginal,"Large sparse growth undo failed");
+      doc.redo();require(doc.canvasPixels()==sparsePainted,"Large sparse growth redo failed");doc.undo();
+      report<<"sparse_growth_cancel_undo_redo=pass"<<std::endl;
+      // Rejected input must stay within the editor instead of unwinding the
+      // native event loop; use explicit constrained memory, not a real OOM.
+      fitCanvas();refresh();present();
+      const auto savedGradientTool=currentTools().gradientTool;
+      const auto savedHandTool=currentTools().handTool;
+      const auto savedFillTool=currentTools().fillTool;
+      const auto historyBeforeFailure=doc.historyPosition();
+      currentTools().gradientTool=true;currentTools().handTool=false;currentTools().fillTool=false;
+      const int diagnosticMode=diagnostics_->mode();diagnostics_->mode(2);
+      {const auto at=canvasViewport().center();updatePaletteMouse(at);
+       ui::MouseMessage rejected(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,at);rejected.setDisplay(display());
+       raster_memory::Scope constrained(1);onProcessMessage(&rejected);}
+      require(status_.find(U"操作未完成")!=std::u32string::npos&&!doc.active()&&!hasCapture()&&doc.historyPosition()==historyBeforeFailure,"Failed input escaped editor or retained capture");
+      require(diagnostics_->snapshotJson().find("editor.input-recovered")!=std::string::npos,"Failed input missing diagnostic context");
+      diagnostics_->mode(diagnosticMode);
+      currentTools().gradientTool=savedGradientTool;currentTools().handTool=savedHandTool;currentTools().fillTool=savedFillTool;
+      report<<"constrained_input_recovered_with_diagnostic=pass"<<std::endl;
+      const auto editBaseline=doc.canvasPixels();
+      require(doc.fillPixels(growthPoint,0xff12ab34),"Large fixture fill rejected");
+      const auto filled=doc.canvasPixels();require(filled!=editBaseline,"Large fixture fill must change pixels");
+      doc.undo();require(doc.canvasPixels()==editBaseline,"Large fixture fill undo failed");
+      doc.redo();require(doc.canvasPixels()==filled,"Large fixture fill redo failed");doc.undo();
+      report<<"large_sparse_fill_undo_redo=pass"<<std::endl;
+      const auto oldSelection=doc.selection();
+      doc.previewSelection(SelectionMask{growthPoint.x,growthPoint.y,1,1,{}});
+      require(doc.beginGradient(growthPoint,{}),"Large fixture gradient rejected");
+      GradientSpec gradient;gradient.start={double(growthPoint.x),double(growthPoint.y)};
+      gradient.end={double(growthPoint.x+1),double(growthPoint.y)};gradient.first=gradient.last=0xffab3412;
+      require(doc.updateGradient(gradient,{}),"Large fixture gradient update failed");
+      doc.cancelGradient();doc.previewSelection(oldSelection);
+      require(doc.canvasPixels()==editBaseline,"Large fixture gradient cancel changed pixels");
+      report<<"large_sparse_gradient_cancel=pass"<<std::endl;
+      doc.selectLayer(originalLayer);
+      report<<"fixture="<<doc.width()<<'x'<<doc.height()<<" layers="<<doc.timeline().state().layers.size()<<" frames="<<doc.timeline().state().frames.size()<<" editor="<<bounds().w<<'x'<<bounds().h<<" surface="<<display()->nativeWindow()->surface()->width()<<'x'<<display()->nativeWindow()->surface()->height()<<std::endl;
+      currentTools().eraser=false;currentTools().brushProfiles[0]={32,50,BrushShape::Round};
+      if(std::getenv("MOONSPRITE_LARGE_DRAWING_OUTLINE"))runtimePreferences_.set("cursor.brushPreviewMode.Select","1");
+      const auto original=doc.pixels();const auto history=doc.historyPosition();
+      for(double angle:{0.,33.})for(double zoom:{.25,1.}){
+        currentView().rotation.degrees=angle;fitCanvas();setCanvasZoom(canvasViewport().center(),zoom);refresh();present();invalidate();present();
+        // Seed the native canvas explicitly: the synthetic host's sibling
+        // layout is not a canvas oracle, and may retain unpainted background.
+        {ui::Graphics initial(base::AddRef(display()->nativeWindow()->surface()));paintCanvas(initial);}
+        const auto at=canvasViewport().center();const auto uploads=renderer_.uploadedPixels();double inputMs=0,paintMs=0;gfx::Rect touched;
+        auto timed=[&](ui::MessageType type,gfx::Point p){const auto a=std::chrono::steady_clock::now();send(type,ui::kButtonLeft,p);if(type!=ui::kMouseUpMessage)touched|=changedCanvasPixels();const auto b=std::chrono::steady_clock::now();present();const auto c=std::chrono::steady_clock::now();inputMs+=std::chrono::duration<double,std::milli>(b-a).count();paintMs+=std::chrono::duration<double,std::milli>(c-b).count();};
+        timed(ui::kMouseDownMessage,at);
+        for(int i=0;i<24;++i)timed(ui::kMouseMoveMessage,at+gfx::Point(i*3-36,i%7*3-9));
+        timed(ui::kMouseUpMessage,at+gfx::Point(36,0));
+        const auto incremental=pixels();auto reference=os::instance()->makeRgbaSurface(bounds().w,bounds().h);reference->clear();{ui::Graphics full(reference);paintCanvas(full);}
+        const auto checked=touched.createIntersection(canvasViewport());const int stride=display()->nativeWindow()->surface()->width();
+        require(!checked.isEmpty(),"Large fixture must expose changed canvas pixels");
+        for(int y=checked.y;y<checked.y2();++y)for(int x=checked.x;x<checked.x2();++x){const auto at=std::size_t(y)*stride+x;if(incremental[at]!=reference->getPixel(x,y))throw std::runtime_error("Large fixture incremental stroke pixels mismatch at "+std::to_string(x)+","+std::to_string(y));}
+        writeSmokeFrame(display()->nativeWindow()->surface(),std::filesystem::path("build/test-tmp")/("large-stroke-"+std::to_string(int(angle))+"-"+std::to_string(int(zoom*100))+".bmp"));
+        require(doc.historyPosition()==history+1,"Large fixture stroke must create one undo entry");
+        const auto painted=doc.pixels();require(painted!=original,"Large fixture stroke must change active layer pixels");
+        doc.undo();require(doc.pixels()==original,"Large fixture stroke Undo changed original pixels");doc.redo();require(doc.pixels()==painted,"Large fixture stroke Redo mismatch");doc.undo();
+        report<<"angle="<<angle<<" zoom="<<zoom<<" input_mean_ms="<<inputMs/26<<" paint_mean_ms="<<paintMs/26<<" uploaded_pixels="<<renderer_.uploadedPixels()-uploads<<" undo_redo=pass"<<std::endl;
+      }
+      report<<"fixture_original_pixels_restored=pass"<<std::endl;return;
+    }
 
     for(bool erase:{false,true}){
 
       replaceDocumentForSmoke(erase?Document::fromImage(512,512,std::vector<Pixel>(512*512,0xffaabbcc),U"erase fixture"):Document(512,512));
 
-      const auto paintedLayer=currentDocument().layer().id;currentDocument().addLayer();currentDocument().selectLayer(paintedLayer);currentTools().eraser=erase;currentTools().brushProfiles[erase?1:0]={32,50,BrushShape::Round};fitCanvas();if(std::getenv("MOONSPRITE_ROTATED_DRAWING_CHECK"))currentView().rotation.degrees=33;refresh();drain();invalidate();drain();
+      const auto paintedLayer=currentDocument().layer().id;currentDocument().addLayer();currentDocument().selectLayer(paintedLayer);currentTools().eraser=erase;currentTools().brushProfiles[erase?1:0]={std::getenv("MOONSPRITE_BRUSH64_INPUT_CHECK")?64:32,50,BrushShape::Round};fitCanvas();if(std::getenv("MOONSPRITE_ROTATED_DRAWING_CHECK"))currentView().rotation.degrees=33;refresh();drain();invalidate();drain();
 
       const auto point=canvasViewport().center();const auto before=currentDocument().pixels();const auto history=currentDocument().historySize();const auto chrome=chromePaints_;const auto start=std::chrono::steady_clock::now();
 
@@ -11204,6 +12134,7 @@ void Editor::smokeDrawingPanPerformance(){
         const auto uploaded=previewPanel_->uploadedPixels();require(uploaded-previewUploaded<512*512,"Batched stroke forced full preview upload");
 
         if(i==3)require(uploaded>previewUploaded,"Preview did not upload changed stroke pixels");previewUploaded=uploaded;
+        if(std::getenv("MOONSPRITE_STROKE_FRAMEBUFFER_CHECK")){const auto incremental=pixels();invalidateRect(canvasViewport());drain();require(incremental==pixels(),"Active stroke local framebuffer differs from full redraw");}
 
       }}
 
@@ -11230,6 +12161,17 @@ void Editor::smokeDrawingPanPerformance(){
     }
 
     if(std::getenv("MOONSPRITE_ROTATED_DRAWING_CHECK")){
+      currentView().rotation.degrees=33;setCanvasZoom(canvasViewport().center(),1.5);paletteMousePosition_.reset();invalidate();drain();
+      const auto unchangedPixels=currentDocument().canvasPixels();const auto unchangedUploads=renderer_.uploads();
+      const auto origin=canvasViewport().center();send(ui::kMouseDownMessage,ui::kButtonMiddle,origin);drain();
+      double panMs=0;
+      for(int i=0;i<24;++i){const auto panStarted=std::chrono::steady_clock::now();send(ui::kMouseMoveMessage,ui::kButtonMiddle,origin+gfx::Point(i*2-20,i-12));send(ui::kSetCursorMessage,ui::kButtonMiddle,origin);drain();panMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-panStarted).count();const auto incremental=pixels();invalidateRect(canvasViewport());drain();require(incremental==pixels(),"Rotated pan differs from full redraw");}
+      send(ui::kMouseUpMessage,ui::kButtonMiddle,origin);drain();
+      report<<"rotated_pan_mean_ms="<<panMs/24<<std::endl;
+      require(renderer_.uploads()==unchangedUploads&&currentDocument().canvasPixels()==unchangedPixels,"Rotated pan changed artwork/uploaded content");
+      double zoomMs=0;
+      for(int i=0;i<12;++i){const auto zoomStarted=std::chrono::steady_clock::now();setCanvasZoom(origin,i%2?1.5:2.);invalidateRect(canvasViewport());drain();zoomMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-zoomStarted).count();const auto incremental=pixels();invalidateRect(canvasViewport());drain();require(incremental==pixels(),"Rotated zoom differs from full redraw");}
+      report<<"rotated_zoom_mean_ms="<<zoomMs/12<<std::endl;
       // Compare repaired zoomed/rotated scenes with newly built renderers,
       // retaining source lifetimes so a reused allocator address is no oracle.
       std::vector<std::unique_ptr<CanvasRenderer>> references;
@@ -11260,6 +12202,12 @@ void Editor::smokeDrawingPanPerformance(){
     require(currentView().canvas.origin()==burstOrigin+gfx::Point(19,-13),"Pan waited for a timer after the OS mouse batch");
     drain();require(currentView().canvas.origin()==burstOrigin+gfx::Point(19,-13),"Pan batch lost latest position");
     report<<"pan_burst_samples=200 coalesced="<<!bool(std::getenv("MOONSPRITE_POINTER_FRAME_REFERENCE"))<<" total_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-burstStart).count()<<std::endl;
+    const auto stableArea=navigation_.canvasPanRepaintPixels_;const auto stableOrigin=currentView().canvas;
+    for(int sample=0;sample<200;++sample)send(ui::kMouseMoveMessage,ui::kButtonMiddle,origin+gfx::Point(19,-13));
+    send(ui::kSetCursorMessage,ui::kButtonMiddle,origin+gfx::Point(19,-13));drain();
+    require(currentView().canvas==stableOrigin&&navigation_.canvasPanRepaintPixels_==stableArea,"Repeated pan samples must not repaint the canvas");
+    report<<"pan_duplicate_samples=200 repaint_pixels=0\n";
+
 
     for(bool reuse:{false,true}){navigation_.panBlit_=reuse;invalidate();drain();
 
@@ -11282,6 +12230,63 @@ void Editor::smokeDrawingPanPerformance(){
     for(double z:{.25,1.5,4.0}){setCanvasZoom(origin,z);invalidate();drain();for(auto delta:{gfx::Point(1,1),gfx::Point(-7,5),gfx::Point(2000,-2000),gfx::Point(-5,-3)}){send(ui::kMouseMoveMessage,ui::kButtonMiddle,origin+delta);drain();const auto partial=pixels();invalidate();drain();require(partial==pixels(),"Pan fractional/jump framebuffer mismatch");}}
 
     send(ui::kMouseUpMessage,ui::kButtonMiddle,origin+gfx::Point(15,11));drain();require(currentDocument().pixels()==before && currentDocument().historySize()==history && currentDocument().contentRevision()==revision && renderer_.uploads()==uploads && !currentDocument().dirty(),"Pan modified artwork/cache/history");report<<"pan_pixels=pass\nstroke_undo_redo=pass\n";
+
+    // Cover the shared floating frame and Preview's specialized surface.
+    // Compare while capture is held: the release repaint can hide a trail.
+    palettePanelOpen_=true;
+    const auto rc=uiLogical(clientBounds());
+    const auto floatArea=floatingArea(rc);
+    for(const auto& entry:{std::pair{0,panels::Rect{180,120,170,125}},
+                           std::pair{3,panels::Rect{335,200,160,120}}}){
+      const auto [id,frame]=entry;
+      docking_.place(id,panels::Dock::Floating,-1,true,false,frame);
+      docking_.groups[docking_.groupOf(id)].floatingArea=floatArea;
+    }
+    refresh();invalidate();drain();
+    const auto viewport=canvasViewport();
+    const auto floating=columnGeometry(rc);
+    for(int id:{0,3}){
+      const auto frame=floating.panel[id];
+      require(floating.shown[id]&&columnFloating(id)&&viewport.intersects(toDisplay({frame.x,frame.y,frame.w,frame.h})),
+              "Floating column pan fixture does not overlap the canvas");
+    }
+    const gfx::Point press{viewport.x+36,viewport.y+36};
+    send(ui::kMouseDownMessage,ui::kButtonMiddle,press);drain();
+    require(navigation_.pan_.active,"Floating column pan did not capture the canvas");
+    const auto capturedOrigin=currentView().canvas.origin();
+    const bool software=!display()->nativeWindow()->gpuAcceleration();
+    const std::array deltas{gfx::Point{41,23},gfx::Point{-31,18},gfx::Point{37,-29}};
+    auto move=[&](gfx::Point delta){
+      send(ui::kMouseMoveMessage,ui::kButtonMiddle,press+delta);
+      send(ui::kSetCursorMessage,ui::kButtonMiddle,press+delta);drain();
+    };
+    std::uint64_t referenceRepaint=0;
+    for(bool reuse:{false,true}){
+      navigation_.panBlit_=reuse;move({});invalidate();drain();
+      const auto blits=navigation_.canvasBlitMoves_;
+      const auto damage=navigation_.canvasPanRepaintPixels_;
+      double milliseconds=0;
+      for(auto delta:deltas){
+        const auto start=std::chrono::steady_clock::now();
+        move(delta);
+        milliseconds+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        require(currentView().canvas.origin()!=capturedOrigin,"Floating column fixture did not pan");
+        const auto intermediate=pixels();
+        invalidate();drain();
+        require(intermediate==pixels(),"Floating columns left artifacts during middle pan");
+      }
+      const auto repaint=navigation_.canvasPanRepaintPixels_-damage;
+      if(!reuse)referenceRepaint=repaint;
+      report<<"floating_column_pan_reuse="<<reuse<<" mean_ms="<<milliseconds/deltas.size()
+            <<" blits="<<navigation_.canvasBlitMoves_-blits<<" repaint_pixels="<<repaint<<std::endl;
+      if(reuse&&software){
+        require(navigation_.canvasBlitMoves_==blits+deltas.size(),"Floating columns disabled the safe canvas copies");
+        require(repaint<referenceRepaint/2,"Floating columns caused excessive canvas repaint");
+      }
+    }
+    send(ui::kMouseUpMessage,ui::kButtonMiddle,press+deltas.back());drain();
+    report<<"floating_column_pan_pixels=pass\n";
+
 
   }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "raster_memory.h"
 #include "basic_brush_stamp.h"
 #include "image_brush.h"
 #include "raster_geometry.h"
@@ -20,7 +21,7 @@ template<class Emit> void visitGeometricBrushPreview(const std::vector<Selection
   auto visit=[&](int y,int left,int right){for(int x=left;x<=right;++x)if(!selection||selectionContains(selection,x,y))emit(x,y,255,std::optional<std::uint32_t>{},false);};
   for(auto& [y,row]:rows){std::sort(row.begin(),row.end());int left=row.front().first,right=row.front().second;for(std::size_t i=1;i<row.size();++i)if(row[i].first<=right+1)right=std::max(right,row[i].second);else{visit(y,left,right);left=row[i].first;right=row[i].second;}visit(y,left,right);}return;
  }
- const std::uint64_t count=std::uint64_t(width)*height;if(count>256*1024*1024)throw std::length_error("Brush preview coverage exceeds pixel budget");std::vector<unsigned char> seen(std::size_t(count),0);
+ const std::uint64_t count=std::uint64_t(width)*height;if(count>raster_memory::byteLimit())throw std::length_error("Brush preview coverage exceeds pixel budget");std::vector<unsigned char> seen(std::size_t(count),0);
  std::optional<ImageBrushPatternSampler> pattern;if(image&&brush.imagePaintMode!=PatternPaintMode::Paint)pattern.emplace(*image,brush.imagePaintMode,points.front().x,points.front().y,brush.size);
  const bool overwrite=image&&image->intrinsicSize&&!pattern;if(overwrite)std::reverse(centers.begin(),centers.end());
  auto sample=[&](int x,int y,int coverage,std::optional<std::uint32_t> color){for(auto p:symmetryPoints({x,y},width,height,axes,center)){if(selection&&!selectionContains(selection,p.x,p.y))continue;const auto i=std::size_t(p.y)*width+p.x;if(seen[i])continue;seen[i]=1;emit(p.x,p.y,coverage,color,overwrite);}};

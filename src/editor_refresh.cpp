@@ -40,7 +40,6 @@ void Editor::applyDocumentPreferences(Document& target,bool initializeSymmetry){
   auto recording=timelapse::ensureRecordingSession(target,smoke_?assets_.parent_path()/("timelapse-smoke-owned-"+std::to_string(GetCurrentProcessId())):timelapse::executableLibraryRoot(),smoke_?std::filesystem::path{}:timelapse::legacyLibraryRoot(),std::move(oldRecordingLibrary));recording->playback=&target==&currentDocument()&&currentPlayback().playing;
 }
 void Editor::applyWorkspacePreferences(){
-  setUiBodyFontScale(1);
   syncDiagnostics();
   applyDocumentPreferences(currentDocument());
   for(auto& project:projects_)if(project->value&&project->value!=activeDocument_)applyDocumentPreferences(*project->value);
@@ -115,6 +114,13 @@ void Editor::updateControlVisibility(){
 }
 void Editor::refresh(RefreshScope scope){
     RefreshStages stages;
+    if(!homeOpen_ && !homeVisibility_.empty()){
+      // Home snapshots contain direct children; panel synchronization can
+      // destroy/recreate them before this restoration boundary.
+      const auto live=children();for(auto state:homeVisibility_)
+        if(std::find(live.begin(),live.end(),state.first)!=live.end())state.first->setVisible(state.second);
+      homeVisibility_.clear();
+    }
     initializeRuntimeTheme(*this);stages.mark("theme");
   InteractionScope interactionScope(2,"refresh");
   syncLayerPropertiesSelection();stages.mark("layer-selection");
@@ -135,7 +141,9 @@ void Editor::refresh(RefreshScope scope){
   if(structure){++refreshWorkCounts_[0];syncFreeTileInstancePanel();}stages.mark("instance-panel");
   if(needs(RefreshScope::Reference)||needs(RefreshScope::Tools)||needs(RefreshScope::Palette)||needs(RefreshScope::Layout)){++refreshWorkCounts_[1];syncReferencePanels();}stages.mark("references");
   if((structure||needs(RefreshScope::Commands))&&columnShown(8)&&documentOpen_&&!homeOpen_){++refreshWorkCounts_[2];syncHistoryPanel();}stages.mark("history");
-  if(controls){++refreshWorkCounts_[3];syncTabletPanel();}stages.mark("tablet");
+  // Hidden tablet controls are synchronized when their column opens (full layout).
+  // Timeline selection must not rebuild an unrelated, invisible control tree.
+  if(controls&&(needs(RefreshScope::Layout)||columnShown(10))){++refreshWorkCounts_[3];syncTabletPanel();}stages.mark("tablet");
   if((structure||needs(RefreshScope::Commands))&&(columnShown(11)||!currentDocument().timeline().state().tilesets.empty())){
     ++refreshWorkCounts_[4];syncTilesetPanel();
   }
@@ -143,8 +151,13 @@ void Editor::refresh(RefreshScope scope){
   if(scope!=RefreshScope::None&&scope!=RefreshScope::Canvas)syncDocumentViewState();stages.mark("view-state");
   if(needs(RefreshScope::Layout)){
     ++panelFullRefreshes_;
-    if(!homeOpen_ && !homeVisibility_.empty()){for(auto state:homeVisibility_)state.first->setVisible(state.second);homeVisibility_.clear();}
-    if(documentOpen_ && !closedControlStates_.empty()){for(auto state:closedControlStates_)state.first->setEnabled(state.second);closedControlStates_.clear();}
+    if(documentOpen_ && !closedControlStates_.empty()){
+      // Panel synchronization above can retire controls saved by close-all.
+      // Restore only children that still belong to this editor.
+      const auto live=children();
+      for(auto state:closedControlStates_)if(std::find(live.begin(),live.end(),state.first)!=live.end())state.first->setEnabled(state.second);
+      closedControlStates_.clear();
+    }
     layoutDocumentTab();layoutModal();stages.mark("modal-layout");
   }
   if(needs(RefreshScope::Palette))syncPaletteButtons();stages.mark("palette-sync");

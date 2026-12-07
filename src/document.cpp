@@ -1,3 +1,6 @@
+#include <cstdlib>
+#include "floating_transform_cells.h"
+#include "raster_memory.h"
 #include "basic_brush_stamp.h"
 #include "geometric_brush_preview.h"
 #include "document_history_storage.h"
@@ -101,7 +104,8 @@ Document::Document(int w,int h,std::size_t maxBytes,std::size_t maxEntries)
   : width_(w),height_(h),history_(maxBytes,maxEntries) {
   static std::atomic<std::uint64_t> nextIdentity{0};identity_=++nextIdentity;
   if (!editableImageDimensions(w,h))
-    throw std::invalid_argument("Canvas exceeds native coordinate or 256 MiB pixel budget");
+    throw std::invalid_argument("Canvas exceeds native addressable pixel range");
+  if(std::uint64_t(w)*h>raster_memory::pixelLimit())throw std::length_error("Canvas exceeds available memory");
   timeline::State initial;
   initial.layers.push_back({"layer-"+std::to_string(identity_),U"图层 1"});
   initial.frames.push_back({"frame-1",100});
@@ -242,12 +246,12 @@ bool Document::copySelectedCels(){if((hasTilemapContent()||hasFreeTileContent())
   for(auto& item:items){if(!item.cel.surface)throw std::runtime_error("Missing copied Cel surface");const auto& source=*item.cel.surface;
    const auto x=std::max<std::int64_t>(selection_->x,source.offsetX),y=std::max<std::int64_t>(selection_->y,source.offsetY),r=std::min(std::int64_t(selection_->x)+selection_->width,std::int64_t(source.offsetX)+source.width),b=std::min(std::int64_t(selection_->y)+selection_->height,std::int64_t(source.offsetY)+source.height);
    timeline::Surface clipped;clipped.format=source.format;clipped.offsetX=raster::coordinate(x);clipped.offsetY=raster::coordinate(y);clipped.width=raster::coordinate(std::max<std::int64_t>(1,r-x));clipped.height=raster::coordinate(std::max<std::int64_t>(1,b-y));raster::coordinate(x+clipped.width);raster::coordinate(y+clipped.height);
-   const auto area=std::uint64_t(clipped.width)*clipped.height;storedBytes+=area*sizeof(Pixel);if(area>16*1024*1024||storedBytes>256*1024*1024)throw std::runtime_error("Cel selection copy exceeds pixel budget");clipped.pixels.resize(std::size_t(area));
+   const auto area=std::uint64_t(clipped.width)*clipped.height;storedBytes+=area*sizeof(Pixel);if(area>raster_memory::pixelLimit()||storedBytes>raster_memory::byteLimit())throw std::runtime_error("Cel selection copy exceeds pixel budget");clipped.pixels.resize(std::size_t(area));
    for(auto wy=y;wy<b;++wy)for(auto wx=x;wx<r;++wx)if(selectionContains(selection_,int(wx),int(wy)))clipped.pixels[std::size_t(wy-y)*clipped.width+std::size_t(wx-x)]=raster::readWorld(source,wx,wy);
    left=std::min(left,x);top=std::min(top,y);right=std::max(right,x+clipped.width);bottom=std::max(bottom,y+clipped.height);item.cel.surface=std::move(clipped);item.cel.text.reset();item.cel.tilemap.reset();item.cel.freeTiles.reset();
   }
   // pasteCelSelection uses the union of all clipped surfaces as its common frame.
-  const int w=raster::coordinate(right-left),h=raster::coordinate(bottom-top);const auto area=std::uint64_t(w)*h;if(area>16*1024*1024||storedBytes+area*5*items.size()>256*1024*1024)throw std::runtime_error("Cel selection copy exceeds pixel budget");
+  const int w=raster::coordinate(right-left),h=raster::coordinate(bottom-top);const auto area=std::uint64_t(w)*h;if(area>raster_memory::pixelLimit()||storedBytes+area*5*items.size()>raster_memory::byteLimit())throw std::runtime_error("Cel selection copy exceeds pixel budget");
   for(auto& item:items){SelectionClipboard pixels;pixels.width=w;pixels.height=h;pixels.originX=int(left);pixels.originY=int(top);pixels.pixels.resize(std::size_t(area));pixels.mask.resize(std::size_t(area));const auto& source=*item.cel.surface;
    for(int y=0;y<source.height;++y)for(int x=0;x<source.width;++x){const auto index=std::size_t(std::int64_t(source.offsetY)+y-top)*w+std::size_t(std::int64_t(source.offsetX)+x-left);const auto value=source.pixels[std::size_t(y)*source.width+x];pixels.pixels[index]=value;pixels.mask[index]=(value>>24)!=0;}item.selectionPixels=std::move(pixels);
   }
@@ -307,7 +311,7 @@ bool Document::beginCelSelectionPaste(const std::vector<CelClipboardItem>& items
  if(items.empty()||!items.front().selectionPixels)return false;commitFloatingPaste();cancelStroke();cancelLayerOpacity();
  const auto* target=timelineSelection_.cels.empty()?timeline_.findCel(activeLayerId_,activeFrameId_):timeline_.findCelById(timelineSelection_.cels.back());if(!target)return false;
  const auto& state=timeline_.state();auto index=[](const auto& entries,const std::string& id){for(int i=0;i<int(entries.size());++i)if(entries[i].id==id)return i;return -1;};const int row=index(state.layers,target->layerId),column=index(state.frames,target->frameId);
- const auto& bounds=*items.front().selectionPixels;if(bounds.width<1||bounds.height<1||std::uint64_t(bounds.width)*bounds.height>16*1024*1024)throw std::runtime_error("Invalid Cel selection clipboard geometry");std::set<std::pair<int,int>> sourceSlots;int last=int(state.frames.size())-1;
+ const auto& bounds=*items.front().selectionPixels;if(bounds.width<1||bounds.height<1||std::uint64_t(bounds.width)*bounds.height>raster_memory::pixelLimit())throw std::runtime_error("Invalid Cel selection clipboard geometry");std::set<std::pair<int,int>> sourceSlots;int last=int(state.frames.size())-1;
  for(const auto& item:items){if(!sourceSlots.emplace(item.row,item.column).second)throw std::runtime_error("Duplicate Cel selection slot");const auto r=std::int64_t(row)+item.row,c=std::int64_t(column)+item.column;if(r<0||r>=int(state.layers.size())||c<0||!state.layers[r].kind.empty()||layerEffectivelyLocked(state.layers[r]))return false;if(!item.selectionPixels||item.selectionPixels->width!=bounds.width||item.selectionPixels->height!=bounds.height||item.selectionPixels->originX!=bounds.originX||item.selectionPixels->originY!=bounds.originY||item.selectionPixels->pixels.size()!=std::size_t(bounds.width)*bounds.height||item.selectionPixels->mask.size()!=item.selectionPixels->pixels.size())throw std::runtime_error("Invalid Cel selection clipboard");if(c>=10000)throw std::runtime_error("Cel selection paste exceeds frame limit");last=std::max(last,int(c));}
  // Sparse frame slots consume their stored pixels, not a full canvas per frame.
  std::unordered_map<std::string,DocumentCel> blankSlots;
@@ -315,11 +319,11 @@ bool Document::beginCelSelectionPaste(const std::vector<CelClipboardItem>& items
  if(last>=int(state.frames.size()))for(const auto& l:state.layers){DocumentCel blank;timeline::Surface surface;surface.format=animationTargetFormat(colorMode_,l.kind);surface.width=surface.height=1;
   if(l.kind=="tilemap"){const auto source=std::find_if(state.cels.begin(),state.cels.end(),[&](const auto& c){return c.layerId==l.id&&c.tilemap.has_value();});if(source==state.cels.end())throw std::runtime_error("Missing Cel selection tilemap template");blank.tilemap=source->tilemap;std::fill(blank.tilemap->cells.begin(),blank.tilemap->cells.end(),std::nullopt);surface.width=blank.tilemap->columns*blank.tilemap->tileWidth;surface.height=blank.tilemap->rows*blank.tilemap->tileHeight;
   }else if(l.kind=="free-tile"){blank.freeTiles=free_tiles::CelData{};if(l.freeTiles&&(!l.freeTiles->sources.empty()||!l.freeTiles->legacyTilesetId.empty())){surface.width=width_;surface.height=height_;}}
-  const auto area=std::uint64_t(surface.width)*surface.height;blankBytes+=area*sizeof(Pixel);if(blankBytes>256*1024*1024)throw std::runtime_error("Cel selection paste exceeds pixel budget");surface.pixels.resize(std::size_t(area));blank.surface=std::move(surface);blankSlots.emplace(l.id,std::move(blank));
+  const auto area=std::uint64_t(surface.width)*surface.height;blankBytes+=area*sizeof(Pixel);if(blankBytes>raster_memory::byteLimit())throw std::runtime_error("Cel selection paste exceeds pixel budget");surface.pixels.resize(std::size_t(area));blank.surface=std::move(surface);blankSlots.emplace(l.id,std::move(blank));
  }
  std::uint64_t storedBytes=std::uint64_t(last+1-state.frames.size())*blankBytes;
- for(const auto& stored:state.cels)if(stored.surface){raster::validate(*stored.surface);storedBytes+=std::uint64_t(stored.surface->pixels.size())*sizeof(Pixel);if(storedBytes>256*1024*1024)throw std::runtime_error("Cel selection paste exceeds pixel budget");}
- if(last>=10000||storedBytes>256*1024*1024)throw std::runtime_error("Cel selection paste exceeds pixel budget");
+ for(const auto& stored:state.cels)if(stored.surface){raster::validate(*stored.surface);storedBytes+=std::uint64_t(stored.surface->pixels.size())*sizeof(Pixel);if(storedBytes>raster_memory::byteLimit())throw std::runtime_error("Cel selection paste exceeds pixel budget");}
+ if(last>=10000||storedBytes>raster_memory::byteLimit())throw std::runtime_error("Cel selection paste exceeds pixel budget");
  auto nextFrameId=nextFrameId_;auto candidate=state;while(int(candidate.frames.size())<=last){DocumentFrame f;f.id="frame-native-"+std::to_string(identity_)+"-"+std::to_string(++nextFrameId);candidate.frames.push_back(f);for(const auto& l:candidate.layers){auto c=blankSlots.at(l.id);c.id="cel-"+l.id+"-"+f.id;c.layerId=l.id;c.frameId=f.id;c.opacity=l.opacity;candidate.cels.push_back(std::move(c));}}
  timeline::Timeline staged(candidate);std::vector<std::string> destinations;for(const auto& item:items){const auto* destination=staged.findCel(candidate.layers[row+item.row].id,candidate.frames[column+item.column].id);destinations.push_back(destination?destination->id:std::string{});}
  const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);
@@ -367,7 +371,7 @@ bool Document::pasteCopiedCels(bool crossDocument){auto selectionHistory=trackAn
 
  int last=int(state.frames.size())-1;for(const auto& item:placements){const auto r=std::int64_t(row)+item.row,c=std::int64_t(column)+item.column;if(r<0 || r>=int(state.layers.size()) || c<0)return false;if(layerEffectivelyLocked(state.layers[r]))throw std::runtime_error("Cel paste target layer is locked");if(!crossDocument){const auto sourceKind=item.cel.tilemap?"tilemap":item.cel.freeTiles?"free-tile":item.cel.text?"text":"raster";const auto& targetKind=state.layers[r].kind;if(sourceKind!=(targetKind.empty()?std::string("raster"):targetKind))return false;}if(c>=10000)throw std::runtime_error("Cel paste exceeds frame limit");if(c<std::int64_t(state.frames.size())&&!timeline_.findCel(state.layers[r].id,state.frames[c].id))return false;last=std::max(last,int(c));}
  if(last>=10000)throw std::runtime_error("Cel paste exceeds frame limit");
- constexpr std::uint64_t celWorkingLimit=256ull*1024*1024;std::uint64_t beforeBytes=0,clipboardBytes=0;
+ const std::uint64_t celWorkingLimit=raster_memory::byteLimit();std::uint64_t beforeBytes=0,clipboardBytes=0;
  auto countBytes=[&](std::uint64_t& total,const timeline::Surface& storage){raster::validate(storage);const auto bytes=std::uint64_t(storage.pixels.size())*sizeof(Pixel);if(bytes>celWorkingLimit-total)throw std::length_error("Cel paste exceeds sparse pixel budget");total+=bytes;};
  for(const auto& c:state.cels)if(c.surface)countBytes(beforeBytes,*c.surface);for(const auto& m:state.masks)countBytes(beforeBytes,m.mask.surface);for(const auto& item:placements){if(item.cel.surface)countBytes(clipboardBytes,*item.cel.surface);if(crossDocument&&item.mask)countBytes(clipboardBytes,item.mask->mask.surface);}
  const auto appendedBytes=std::uint64_t(last+1-state.frames.size())*state.layers.size()*sizeof(Pixel);
@@ -417,8 +421,8 @@ Document::FrameClipboardSnapshot Document::exportFrameClipboard()const{
  std::unordered_set<std::string> referenced;
  for(const auto& l:out.layers){if(l.kind=="tilemap")referenced.insert(l.tilemapTilesetId);if(l.freeTiles){if(!l.freeTiles->legacyTilesetId.empty())referenced.insert(l.freeTiles->legacyTilesetId);for(const auto& src:l.freeTiles->sources)referenced.insert(src.tilesetId);}}
  for(const auto& item:out.items)for(const auto& c:item.cels)if(c.tilemap)for(const auto& cell:c.tilemap->cells)if(cell)referenced.insert(cell->tilesetId);
- std::size_t pixels=0;for(const auto& item:out.items)for(const auto& c:item.cels)if(c.surface){if(c.surface->pixels.size()>64*1024*1024-pixels)throw std::length_error("Frame clipboard memory limit");pixels+=c.surface->pixels.size();}
- for(const auto& set:timeline_.state().tilesets)if(referenced.erase(set.id)){if(set.pixels.size()>64*1024*1024-pixels)throw std::length_error("Frame clipboard memory limit");pixels+=set.pixels.size();out.tilesets.push_back(set);}
+ std::size_t pixels=0;for(const auto& item:out.items)for(const auto& c:item.cels)if(c.surface){if(c.surface->pixels.size()>raster_memory::pixelLimit()-pixels)throw std::length_error("Frame clipboard memory limit");pixels+=c.surface->pixels.size();}
+ for(const auto& set:timeline_.state().tilesets)if(referenced.erase(set.id)){if(set.pixels.size()>raster_memory::pixelLimit()-pixels)throw std::length_error("Frame clipboard memory limit");pixels+=set.pixels.size();out.tilesets.push_back(set);}
  if(!referenced.empty())throw std::invalid_argument("Missing frame clipboard tileset");
  return out;
 }
@@ -432,7 +436,7 @@ bool Document::pasteFrameClipboard(const FrameClipboardSnapshot& snapshot){if(ha
  std::unordered_map<std::string,std::size_t> sourceLayers;for(std::size_t n=0;n<snapshot.layers.size();++n)if(!sourceLayers.emplace(snapshot.layers[n].id,n).second)throw std::runtime_error("Duplicate clipboard layer");
  // Same sparse-storage working budget as Cel paste; source geometry is
  // independent of either canvas, and blank destination slots use our canvas.
- constexpr std::uint64_t frameWorkingLimit=256ull*1024*1024;std::uint64_t beforeBytes=0,clipboardBytes=0;
+ const std::uint64_t frameWorkingLimit=raster_memory::byteLimit();std::uint64_t beforeBytes=0,clipboardBytes=0;
  auto countBytes=[&](std::uint64_t& total,const timeline::Surface& storage){raster::validate(storage);const auto bytes=std::uint64_t(storage.pixels.size())*sizeof(Pixel);if(bytes>frameWorkingLimit-total)throw std::length_error("Frame paste exceeds sparse pixel budget");total+=bytes;};
  for(const auto& c:before.cels)if(c.surface)countBytes(beforeBytes,*c.surface);for(const auto& m:before.masks)countBytes(beforeBytes,m.mask.surface);
  std::uint64_t blankSlots=(layerCount-before.layers.size())*before.frames.size();
@@ -468,15 +472,21 @@ bool Document::pasteFrameClipboard(const FrameClipboardSnapshot& snapshot){if(ha
  activeMaskId_.clear();maskIsolated_=false;timeline_=std::move(validated);nextFrameId_=next;activeFrameId_=inserted.front();projectActiveCelOpacities();selectedFrames_=inserted;timelineSelection_=*edit.afterTimelineSelection;frameAnchor_=inserted.back();change_={0,0,width_,height_};publishChange();pushEdit(std::move(edit),U"粘贴动画帧");return true;
 }
 // legacy workspace-commands-animation-frame.ts::importGifAnimationLayer.
-bool Document::importGifAnimationLayer(const Document& source,int startFrameIndex,const std::vector<MaskSlotKey>* maskSelection,const std::optional<MaskSlotKey>* maskAnchor){
+void placeImportedGifLayer(timeline::State&,const std::string&,const LayerPanelDropTarget&);
+bool Document::importGifAnimationLayer(const Document& source,int startFrameIndex,const std::vector<MaskSlotKey>* maskSelection,const std::optional<MaskSlotKey>* maskAnchor,const LayerPanelDropTarget* placement){
  const auto& incoming=source.timeline().state();if(incoming.layers.empty() || incoming.frames.empty())return false;
  if(active() && !floating())throw std::runtime_error("Finish the active edit before importing GIF");
- const int start=std::clamp(startFrameIndex,0,int(timeline_.state().frames.size()));const auto total=std::max(timeline_.state().frames.size(),std::size_t(start)+incoming.frames.size());
- if(timeline_.state().layers.size()>=256 || total>10000)throw std::runtime_error("GIF timeline import exceeds pixel memory limit");
+ const bool intoLayer=placement&&placement->kind==LayerPanelDropTarget::Kind::Inside&&placement->rowKind==LayerPanelKind::Layer;
+ const auto target=intoLayer?std::find_if(timeline_.state().layers.begin(),timeline_.state().layers.end(),[&](const auto& layer){return layer.id==placement->id;}):timeline_.state().layers.end();
+ if(intoLayer&&(target==timeline_.state().layers.end()||!target->kind.empty()||layerEffectivelyLocked(*target)))throw std::runtime_error("GIF can only be inserted into an unlocked raster layer");
+ const auto destinationLayer=intoLayer?std::optional<DocumentLayer>(*target):std::nullopt;
+ const int start=std::clamp(startFrameIndex,0,9999);const auto total=std::max(timeline_.state().frames.size(),std::size_t(start)+incoming.frames.size());
+ if((!intoLayer&&timeline_.state().layers.size()>=256) || total>10000)throw std::runtime_error("GIF timeline import exceeds pixel memory limit");
+ if(intoLayer){for(std::size_t i=start;i<std::min(total,timeline_.state().frames.size())&&i<std::size_t(start)+incoming.frames.size();++i){const auto* cel=timeline_.findCel(target->id,timeline_.state().frames[i].id);if(cel&&timeline_.hasVisiblePixels(cel->id))throw std::runtime_error("GIF destination cells are not empty");}}
  std::vector<DocumentCel> sourceCels;for(const auto& frame:incoming.frames){const auto* cel=source.timeline().findCel(incoming.layers.front().id,frame.id);if(!cel)throw std::runtime_error("GIF frame has no layer slot");const auto resolved=source.timeline().resolveSurface(cel->id);if(resolved.issue!=timeline::LinkIssue::None || !resolved.surface)throw std::runtime_error("Invalid GIF frame surface");const auto& surface=*resolved.surface;raster::validate(surface);if(frame.duration<1 || frame.duration>60000)throw std::runtime_error("Invalid GIF frame duration");auto copy=*cel;copy.surface=surface;copy.linkedCelId.reset();copy.runtimeSharedCelId.reset();sourceCels.push_back(std::move(copy));}
  // Imported surfaces keep their own geometry, independent of canvas size.
  // Reuse the sparse working budget from Cel/frame paste before settling edits.
- constexpr std::uint64_t gifWorkingLimit=256ull*1024*1024;std::uint64_t beforeBytes=0,sourceBytes=0;
+ const std::uint64_t gifWorkingLimit=raster_memory::byteLimit();std::uint64_t beforeBytes=0,sourceBytes=0;
  auto countBytes=[&](std::uint64_t& sum,const timeline::Surface& surface){raster::validate(surface);const auto bytes=std::uint64_t(surface.pixels.size())*sizeof(Pixel);if(bytes>gifWorkingLimit-sum)throw std::length_error("GIF import exceeds sparse pixel budget");sum+=bytes;};
  // Legacy ensureAnimationDocument builds one first-grid template per owner.
  // Keep special empty slots editable, and account for their real raster/grid
@@ -490,8 +500,8 @@ bool Document::importGifAnimationLayer(const Document& source,int startFrameInde
  // layer's unimported active slot uses the source layer's displayed geometry.
  const auto& sourceGeometry=*sourceCels[source.activeFrameIndex()].surface;
  const bool activeBlank=activeFrameIndex()<std::size_t(start)||activeFrameIndex()>=std::size_t(start)+sourceCels.size();
- std::uint64_t blankPixels=(total-timeline_.state().frames.size())*timeline_.state().layers.size()+total-sourceCels.size();
- if(activeBlank)blankPixels+=std::uint64_t(sourceGeometry.width)*sourceGeometry.height-1;
+ std::uint64_t blankPixels=(total-timeline_.state().frames.size())*timeline_.state().layers.size()+(intoLayer?0:total-sourceCels.size());
+ if(!intoLayer&&activeBlank)blankPixels+=std::uint64_t(sourceGeometry.width)*sourceGeometry.height-1;
  std::uint64_t blankBytes=blankPixels*sizeof(Pixel);
  const auto appended=total-timeline_.state().frames.size();
  for(const auto& owner:timeline_.state().layers){
@@ -502,9 +512,29 @@ bool Document::importGifAnimationLayer(const Document& source,int startFrameInde
  // Validation precedes pending-paste commit; imported structure is one further edit.
  commitFloatingPaste();const auto before=timeline_.state();gridTemplates.clear();for(const auto& c:before.cels)if(c.tilemap)gridTemplates.emplace(c.layerId,&*c.tilemap);auto candidate=before;std::uint64_t next=nextFrameId_;auto fresh=[&](const char* prefix){return std::string(prefix)+std::to_string(identity_)+"-"+std::to_string(++next);};
  auto blank=[&](const DocumentLayer& layer,const std::string& frame,const timeline::Surface* geometry=nullptr){DocumentCel cel;cel.id=fresh("cel-gif-");cel.layerId=layer.id;cel.frameId=frame;cel.opacity=layer.opacity;timeline::Surface surface;surface.width=surface.height=1;if(geometry){surface.width=geometry->width;surface.height=geometry->height;surface.offsetX=geometry->offsetX;surface.offsetY=geometry->offsetY;}if(layer.kind=="tilemap"){cel.tilemap=*gridTemplates.at(layer.id);std::fill(cel.tilemap->cells.begin(),cel.tilemap->cells.end(),std::nullopt);surface.width=cel.tilemap->columns*cel.tilemap->tileWidth;surface.height=cel.tilemap->rows*cel.tilemap->tileHeight;}else if(layer.kind=="free-tile"){cel.freeTiles=free_tiles::CelData{};if(layer.freeTiles&&(!layer.freeTiles->sources.empty()||!layer.freeTiles->legacyTilesetId.empty())){surface.width=width_;surface.height=height_;}}surface.pixels.resize(std::size_t(surface.width)*surface.height);cel.surface=std::move(surface);return cel;};
- while(candidate.frames.size()<total){auto frame=incoming.frames[candidate.frames.size()-start];frame.id=fresh("frame-gif-");candidate.frames.push_back(frame);for(const auto& layer:before.layers)candidate.cels.push_back(blank(layer,frame.id));}
- DocumentLayer layer;layer.id=fresh("layer-gif-");layer.name=source.name().empty()?U"GIF":source.name();candidate.layers.push_back(layer);std::vector<std::string> imported;
- for(std::size_t i=0;i<candidate.frames.size();++i){const bool importedSlot=i>=std::size_t(start)&&i<std::size_t(start)+sourceCels.size();auto cel=blank(layer,candidate.frames[i].id,!importedSlot&&candidate.frames[i].id==activeFrameId_?&sourceGeometry:nullptr);if(importedSlot){cel.surface=sourceCels[i-start].surface;cel.opacity=sourceCels[i-start].opacity;cel.zIndex=sourceCels[i-start].zIndex;imported.push_back(cel.id);}candidate.cels.push_back(std::move(cel));}
+ while(candidate.frames.size()<total){auto frame=candidate.frames.size()<std::size_t(start)?DocumentFrame{"",candidate.frames.back().duration,false}:incoming.frames[candidate.frames.size()-start];frame.id=fresh("frame-gif-");candidate.frames.push_back(frame);for(const auto& layer:before.layers)candidate.cels.push_back(blank(layer,frame.id));}
+ DocumentLayer layer;
+ if(intoLayer)layer=*destinationLayer;
+ else{layer.id=fresh("layer-gif-");layer.name=source.name().empty()?U"GIF":source.name();candidate.layers.push_back(layer);}
+ std::vector<std::string> imported;
+ if(intoLayer){
+  std::unordered_set<std::string> replaced;
+  for(std::size_t i=start;i<std::size_t(start)+sourceCels.size();++i)for(const auto& cel:candidate.cels)if(cel.layerId==layer.id&&cel.frameId==candidate.frames[i].id)replaced.insert(cel.id);
+  // Preserve linked cels outside the drop range before replacing their source.
+  for(auto& cel:candidate.cels)if(!replaced.count(cel.id)&&cel.linkedCelId){
+   const auto resolved=timeline_.resolveSurface(cel.id);
+   if(resolved.source&&replaced.count(resolved.source->id)){const auto id=cel.id,owner=cel.layerId,frame=cel.frameId;cel=*resolved.source;cel.id=id;cel.layerId=owner;cel.frameId=frame;cel.linkedCelId.reset();cel.runtimeSharedCelId.reset();}
+  }
+  for(std::size_t i=start;i<std::size_t(start)+sourceCels.size();++i){
+   auto slot=std::find_if(candidate.cels.begin(),candidate.cels.end(),[&](const auto& cel){return cel.layerId==layer.id&&cel.frameId==candidate.frames[i].id;});
+   if(slot==candidate.cels.end())throw std::runtime_error("Missing GIF destination cell");
+   slot->surface=sourceCels[i-start].surface;slot->opacity=sourceCels[i-start].opacity;slot->zIndex=sourceCels[i-start].zIndex;
+   slot->linkedCelId.reset();slot->runtimeSharedCelId.reset();imported.push_back(slot->id);
+  }
+ }else{
+  for(std::size_t i=0;i<candidate.frames.size();++i){const bool importedSlot=i>=std::size_t(start)&&i<std::size_t(start)+sourceCels.size();auto cel=blank(layer,candidate.frames[i].id,!importedSlot&&candidate.frames[i].id==activeFrameId_?&sourceGeometry:nullptr);if(importedSlot){cel.surface=sourceCels[i-start].surface;cel.opacity=sourceCels[i-start].opacity;cel.zIndex=sourceCels[i-start].zIndex;imported.push_back(cel.id);}candidate.cels.push_back(std::move(cel));}
+  if(placement)placeImportedGifLayer(candidate,layer.id,*placement);
+ }
  timeline::Timeline validated(std::move(candidate));if(!validated.diagnoseLinks().empty())throw std::runtime_error("GIF import creates invalid links");Edit edit{{},state_,nextState_};edit.snapshotHistory.beforeTimeline=before;edit.snapshotHistory.afterTimeline=validated.state();edit.beforeActive=activeLayerId_;edit.afterActive=layer.id;edit.beforeFrame=activeFrameId_;edit.afterFrame=validated.state().frames[start].id;edit.beforeSelection=selectedFrames_;edit.afterSelection={};edit.beforeFrameAnchor=frameAnchor_;edit.afterFrameAnchor="";edit.beforeTimelineSelection=timelineSelection_;auto selected=decltype(timelineSelection_){};selected.layers={layer.id};selected.layerAnchor=layer.id;selected.cels=imported;selected.celAnchor=imported.back();edit.afterTimelineSelection=selected;
  // Legacy GIF import captures/restores animation selection history, exits mask
  // editing and selects only the newly imported ordinary layer.
@@ -521,7 +551,7 @@ bool Document::pasteCopiedFrames(bool duplicateSelection){
  // Legacy ensureAnimationDocument filters deleted owners and fills missing
  // slots for current layers before applying preceding-frame auto-links.
  FrameClipboardSnapshot snapshot{frameClipboard_,timeline_.state().layers,identity_,width_,height_};snapshot.groups=timeline_.state().groups;
- std::uint64_t temporaryPixels=0;constexpr std::uint64_t limit=64ull*1024*1024;
+ std::uint64_t temporaryPixels=0;const std::uint64_t limit=raster_memory::pixelLimit();
  for(auto& item:snapshot.items){
   item.cels.erase(std::remove_if(item.cels.begin(),item.cels.end(),[&](const auto& c){return !timeline_.hasLayer(c.layerId);}),item.cels.end());
   for(auto& c:item.cels){c.linkedCelId.reset();c.runtimeSharedCelId.reset();if(c.surface){if(c.surface->pixels.size()>limit-temporaryPixels)throw std::length_error("Frame clipboard normalization exceeds pixel budget");temporaryPixels+=c.surface->pixels.size();}}
@@ -575,7 +605,7 @@ void Document::normalizeFrameDeletionSelection(){
 void Document::addFrame(bool duplicate) {auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_);
  commitFloatingPaste();
  cancelStroke();cancelLayerOpacity();if(timeline_.state().frames.size()>=10000)throw std::runtime_error("Frame limit reached");
- constexpr std::uint64_t frameByteLimit=256ull*1024*1024;
+ const std::uint64_t frameByteLimit=raster_memory::byteLimit();
  if(hasTilemapContent()||hasFreeTileContent()){if(std::uint64_t(width_)*height_*timeline_.state().layers.size()*(timeline_.state().frames.size()+1)*4>frameByteLimit)throw std::runtime_error("Frame pixel memory limit reached");}
  else{
   std::uint64_t used=adjustmentStorageBudget(timeline_,1);auto reserve=[&](std::uint64_t bytes){if(bytes>frameByteLimit-used)throw std::length_error("Frame storage exceeds pixel budget");used+=bytes;};
@@ -856,24 +886,24 @@ const timeline::MaskSlot* adjustmentMask(const timeline::Timeline& t,const std::
 bool adjustmentMaskLocked(const timeline::Timeline& t,const timeline::MaskSlot& m){if(m.mask.locked)return true;if(m.group){for(const auto& g:t.state().groups)if(g.id==m.ownerId)return timeline::isGroupEffectivelyLocked(t.state(),g);return true;}if(!t.hasLayer(m.ownerId))return true;return timeline::isLayerEffectivelyLocked(t.state(),t.state().layers[t.layerIndex(m.ownerId)]);}
 bool adjustmentSameGeometry(const timeline::Surface& a,const timeline::Surface& b){return a.format==b.format&&a.width==b.width&&a.height==b.height&&a.offsetX==b.offsetX&&a.offsetY==b.offsetY&&a.storageOriginX==b.storageOriginX&&a.storageOriginY==b.storageOriginY;}
 std::size_t adjustmentPaletteBudget(const AdjustmentPalettes& palettes,std::size_t used){
- if(used>adjustmentByteLimit)throw std::length_error("Adjustment snapshots exceed budget");
- for(const auto* p:{&palettes.baseline,&palettes.preview}){const auto bytes=indexed_adjustment::paletteBytes(*p);if(bytes>(adjustmentByteLimit-used)/3)throw std::length_error("Adjustment palette snapshots exceed budget");used+=bytes*3;}return used;
+ if(used>adjustmentByteLimit())throw std::length_error("Adjustment snapshots exceed budget");
+ for(const auto* p:{&palettes.baseline,&palettes.preview}){const auto bytes=indexed_adjustment::paletteBytes(*p);if(bytes>(adjustmentByteLimit()-used)/3)throw std::length_error("Adjustment palette snapshots exceed budget");used+=bytes*3;}return used;
 }
 void gradientMapTaskStorage(const Document::GradientMapTask& task){
- if(task.documentBytes>adjustmentByteLimit/4)throw std::length_error("Gradient map snapshots exceed pixel budget");
- auto remaining=adjustmentByteLimit-4*task.documentBytes;
+ if(task.documentBytes>adjustmentByteLimit()/4)throw std::length_error("Gradient map snapshots exceed pixel budget");
+ auto remaining=adjustmentByteLimit()-4*task.documentBytes;
  for(const auto& target:task.targets){const auto& s=target.surface;raster::validate(s);raster::coordinate(std::int64_t(s.offsetX)+s.width);raster::coordinate(std::int64_t(s.offsetY)+s.height);
-  if(s.pixels.size()>64*1024*1024 || s.pixels.size()>remaining/sizeof(Pixel))throw std::length_error("Gradient map worker exceeds pixel budget");remaining-=s.pixels.size()*sizeof(Pixel);
+  if(s.pixels.size()>raster_memory::pixelLimit() || s.pixels.size()>remaining/sizeof(Pixel))throw std::length_error("Gradient map worker exceeds pixel budget");remaining-=s.pixels.size()*sizeof(Pixel);
  }
- if(task.palettes)adjustmentPaletteBudget(*task.palettes,adjustmentByteLimit-remaining);
+ if(task.palettes)adjustmentPaletteBudget(*task.palettes,adjustmentByteLimit()-remaining);
 }
 
-std::size_t convolutionSnapshotBytes(const timeline::Timeline& live,const timeline::Timeline& baseline,const timeline::Timeline& preview){std::size_t used=0;for(const auto* t:{&live,&baseline,&preview,&baseline}){const auto bytes=adjustmentStorageBudget(*t,1);if(bytes>adjustmentByteLimit-used)throw std::length_error("Convolution snapshots exceed pixel budget");used+=bytes;}return used;}
+std::size_t convolutionSnapshotBytes(const timeline::Timeline& live,const timeline::Timeline& baseline,const timeline::Timeline& preview){std::size_t used=0;for(const auto* t:{&live,&baseline,&preview,&baseline}){const auto bytes=adjustmentStorageBudget(*t,1);if(bytes>adjustmentByteLimit()-used)throw std::length_error("Convolution snapshots exceed pixel budget");used+=bytes;}return used;}
 void convolutionTaskStorage(const Document::ConvolutionSurfaceTask& task){
- if(task.plans.size()!=task.source.targets.size()||task.baseBytes>adjustmentByteLimit)throw std::logic_error("Invalid convolution capture");std::size_t planned=0;
- for(std::size_t i=0;i<task.plans.size();++i){raster::validate(task.source.targets[i].surface);const auto bytes=convolutionSurfaceBytes(task.plans[i].geometry);if(bytes>adjustmentByteLimit-planned)throw std::length_error("Convolution result exceeds pixel budget");planned+=bytes;const auto& p=task.plans[i];if(p.render&&(p.region.left<0||p.region.top<0||p.region.right>task.source.width||p.region.bottom>task.source.height||p.region.right<=p.region.left||p.region.bottom<=p.region.top))throw std::logic_error("Invalid convolution region");}
- if(planned!=task.plannedBytes||planned>(adjustmentByteLimit-task.baseBytes)/2)throw std::length_error("Convolution worker exceeds pixel budget");
- if(task.source.palettes){const auto used=adjustmentPaletteBudget(*task.source.palettes,task.baseBytes+planned*2);if(task.source.palettes->baseline.entries.size()>(adjustmentByteLimit-used)/128)throw std::length_error("Convolution palette lookup exceeds budget");}
+ if(task.plans.size()!=task.source.targets.size()||task.baseBytes>adjustmentByteLimit())throw std::logic_error("Invalid convolution capture");std::size_t planned=0;
+ for(std::size_t i=0;i<task.plans.size();++i){raster::validate(task.source.targets[i].surface);const auto bytes=convolutionSurfaceBytes(task.plans[i].geometry);if(bytes>adjustmentByteLimit()-planned)throw std::length_error("Convolution result exceeds pixel budget");planned+=bytes;const auto& p=task.plans[i];if(p.render&&(p.region.left<0||p.region.top<0||p.region.right>task.source.width||p.region.bottom>task.source.height||p.region.right<=p.region.left||p.region.bottom<=p.region.top))throw std::logic_error("Invalid convolution region");}
+ if(planned!=task.plannedBytes||planned>(adjustmentByteLimit()-task.baseBytes)/2)throw std::length_error("Convolution worker exceeds pixel budget");
+ if(task.source.palettes){const auto used=adjustmentPaletteBudget(*task.source.palettes,task.baseBytes+planned*2);if(task.source.palettes->baseline.entries.size()>(adjustmentByteLimit()-used)/128)throw std::length_error("Convolution palette lookup exceeds budget");}
 }
 
 // Legacy AA ensures the complete canvas is covered before painting intersections.
@@ -891,7 +921,7 @@ ConvolutionSurfacePlan antiAliasSurfacePlan(const timeline::Surface& source,int 
  (void)convolutionSurfaceBytes(g);return p;
 }
 std::size_t antiAliasCanvasCount(int width,int height){
- if(width<1||height<1||std::uint64_t(width)*height>64*1024*1024)throw std::length_error("Anti-alias exceeds canvas budget");return std::size_t(width)*height;
+ if(width<1||height<1||std::uint64_t(width)*height>raster_memory::pixelLimit())throw std::length_error("Anti-alias exceeds canvas budget");return std::size_t(width)*height;
 }
 // Bound canvas buffers and STL contour/component/maps by the actual candidate domain.
 std::size_t antiAliasScratch(const timeline::Surface& source,int width,int height,const std::optional<SelectionMask>& selection,const AntiAliasOptions& options,const std::function<bool()>& stop,const RasterColorContext* colors){
@@ -901,15 +931,15 @@ std::size_t antiAliasScratch(const timeline::Surface& source,int width,int heigh
  else for(int y=0;y<source.height;++y){if(stop())return 0;const auto wy=std::int64_t(source.offsetY)+y;if(wy<0||wy>=height)continue;for(int x=0;x<source.width;++x){const auto wx=std::int64_t(source.offsetX)+x;if(wx<0||wx>=width||!(colors?colors->contentVisible(source.format,source.pixels[std::size_t(y)*source.width+x]):bool(source.pixels[std::size_t(y)*source.width+x]>>24)))continue;l=std::min(l,wx);t=std::min(t,wy);r=std::max(r,wx+1);b=std::max(b,wy+1);}}
  std::uint64_t area=0;if(r>l&&b>t){l=std::max<std::int64_t>(0,l-1);t=std::max<std::int64_t>(0,t-1);r=std::min<std::int64_t>(width,r+1);b=std::min<std::int64_t>(height,b+1);if(r>l&&b>t)area=std::uint64_t(r-l)*(b-t);}
  const std::uint64_t bytes=std::uint64_t(antiAliasCanvasCount(width,height))*(options.colorSource==1?80:24)+area*512;
- if(bytes>adjustmentByteLimit)throw std::length_error("Anti-alias workspace exceeds pixel budget");return std::size_t(bytes);
+ if(bytes>adjustmentByteLimit())throw std::length_error("Anti-alias workspace exceeds pixel budget");return std::size_t(bytes);
 }
 void antiAliasTaskStorage(const Document::AntiAliasSurfaceTask& task){
  const auto& s=task.surfaces;convolutionTaskStorage(s);
- if(task.frames.size()!=s.source.targets.size()||task.simulationBytes>adjustmentByteLimit||s.baseBytes>adjustmentByteLimit-task.simulationBytes)throw std::length_error("Anti-alias snapshots exceed pixel budget");
- const auto remaining=adjustmentByteLimit-s.baseBytes-task.simulationBytes;
+ if(task.frames.size()!=s.source.targets.size()||task.simulationBytes>adjustmentByteLimit()||s.baseBytes>adjustmentByteLimit()-task.simulationBytes)throw std::length_error("Anti-alias snapshots exceed pixel budget");
+ const auto remaining=adjustmentByteLimit()-s.baseBytes-task.simulationBytes;
  if(task.scratchBytes>remaining||s.plannedBytes>(remaining-task.scratchBytes)/2)throw std::length_error("Anti-alias worker exceeds pixel budget");
- if(s.source.palettes){const auto used=adjustmentPaletteBudget(*s.source.palettes,s.baseBytes+task.simulationBytes+task.scratchBytes+s.plannedBytes*2);if(s.source.palettes->baseline.entries.size()>(adjustmentByteLimit-used)/128)throw std::length_error("Anti-alias palette lookup exceeds budget");}
- if(task.referencePalettes&&task.referencePalettes!=s.source.palettes){const auto used=adjustmentPaletteBudget(*task.referencePalettes,s.baseBytes+task.simulationBytes+task.scratchBytes+s.plannedBytes*2);if(task.referencePalettes->baseline.entries.size()>(adjustmentByteLimit-used)/128)throw std::length_error("Anti-alias reference palette exceeds budget");}
+ if(s.source.palettes){const auto used=adjustmentPaletteBudget(*s.source.palettes,s.baseBytes+task.simulationBytes+task.scratchBytes+s.plannedBytes*2);if(s.source.palettes->baseline.entries.size()>(adjustmentByteLimit()-used)/128)throw std::length_error("Anti-alias palette lookup exceeds budget");}
+ if(task.referencePalettes&&task.referencePalettes!=s.source.palettes){const auto used=adjustmentPaletteBudget(*task.referencePalettes,s.baseBytes+task.simulationBytes+task.scratchBytes+s.plannedBytes*2);if(task.referencePalettes->baseline.entries.size()>(adjustmentByteLimit()-used)/128)throw std::length_error("Anti-alias reference palette exceeds budget");}
 }
 bool antiAliasCompositeContextEqual(const timeline::Timeline& a,const timeline::Timeline& b){
  const auto& x=a.state();const auto& y=b.state();if(x.layers.size()!=y.layers.size()||x.cels.size()!=y.cels.size()||x.groups.size()!=y.groups.size())return false;
@@ -919,8 +949,8 @@ bool antiAliasCompositeContextEqual(const timeline::Timeline& a,const timeline::
  return true;
 }
 
-void floatingAddBytes(std::size_t& used,std::uint64_t bytes){if(bytes>adjustmentByteLimit-used)throw std::length_error("Floating selection exceeds pixel budget");used+=std::size_t(bytes);}
-std::size_t floatingArea(int width,int height){if(width<1||height<1||std::uint64_t(width)*height>64*1024*1024)throw std::length_error("Floating selection exceeds surface budget");return std::size_t(width)*height;}
+void floatingAddBytes(std::size_t& used,std::uint64_t bytes){if(bytes>adjustmentByteLimit()-used)throw std::length_error("Floating selection exceeds pixel budget");used+=std::size_t(bytes);}
+std::size_t floatingArea(int width,int height){if(width<1||height<1||std::uint64_t(width)*height>raster_memory::pixelLimit())throw std::length_error("Floating selection exceeds surface budget");return std::size_t(width)*height;}
 // captureSelectionTransform / selectionTransformCells keep raw indexed IDs.
 void indexedSelectionSource(const SelectionClipboard& source,timeline::RasterFormat format,const PaletteState& palette,bool captureTranslation){
  if(format!=timeline::RasterFormat::Indexed){source.opaqueIds.reset();source.rotationOpaqueIds.reset();source.capturedOpaqueIds.reset();return;}
@@ -994,18 +1024,18 @@ timeline::Surface immediateTransformCandidate(const timeline::Surface& before,co
  auto write=[&](int x,int y,std::uint32_t value){if(auto index=raster::worldIndex(out,x,y))out.pixels[*index]=normalize(value);};
  for(int y=0;y<box.height;++y)for(int x=0;x<box.width;++x){if(source.mask[std::size_t(y)*box.width+x]!=1)continue;const int wx=raster::coordinate(std::int64_t(box.x)+x),wy=raster::coordinate(std::int64_t(box.y)+y);if(!packedFlip||(wx>=0&&wy>=0&&wx<width&&wy<height))write(wx,wy,0);}
  if(packedFlip){for(int y=0;y<box.height;++y)for(int x=0;x<box.width;++x){const auto index=std::size_t(y)*box.width+x;if(source.mask[index]!=1)continue;const int wx=raster::coordinate(std::int64_t(box.x)+(horizontal?box.width-1-x:x)),wy=raster::coordinate(std::int64_t(box.y)+(horizontal?y:box.height-1-y));if(wx>=0&&wy>=0&&wx<width&&wy<height)write(wx,wy,source.pixels[index]);}}
- else for(const auto& cell:fastSelectionTransformCells(source,transform,width,height)){if(!source.opaque(cell.value))continue;const auto value=selectionContains(capture,cell.x,cell.y)?cell.value:raster::selectionOver(before.format,raster::readWorld(out,cell.x,cell.y),cell.value,colors);write(cell.x,cell.y,value);}
+ else for(const auto& cell:denseFloatingTransformCells(source,transform,width,height)){if(!source.opaque(cell.value))continue;const auto value=selectionContains(capture,cell.x,cell.y)?cell.value:raster::selectionOver(before.format,raster::readWorld(out,cell.x,cell.y),cell.value,colors);write(cell.x,cell.y,value);}
  return out;
 }
 
 }
 // applySurfaceEdit: definition in its history domain unit.
 namespace {
-constexpr std::uint64_t filterWorkingLimit=256ull*1024*1024;
-std::uint64_t filterStoredBytes(const timeline::State& s){std::uint64_t bytes=0;for(const auto& c:s.cels)if(c.surface){raster::validate(*c.surface);const auto n=std::uint64_t(c.surface->pixels.size())*sizeof(Pixel);if(n>filterWorkingLimit-bytes)throw std::length_error("Filter document exceeds pixel budget");bytes+=n;}return bytes;}
+inline std::size_t filterWorkingLimit() noexcept{return raster_memory::byteLimit();}
+std::uint64_t filterStoredBytes(const timeline::State& s){std::uint64_t bytes=0;for(const auto& c:s.cels)if(c.surface){raster::validate(*c.surface);const auto n=std::uint64_t(c.surface->pixels.size())*sizeof(Pixel);if(n>filterWorkingLimit()-bytes)throw std::length_error("Filter document exceeds pixel budget");bytes+=n;}return bytes;}
 bool filterHasAlpha(FilterPreset p,int width,int height){switch(p){case FilterPreset::CrtSubtle:case FilterPreset::CrtStrong:return height>1;case FilterPreset::Vignette:return width>1||height>1;default:return true;}}
-std::uint64_t filterPaletteBytes(const PaletteState* palette){if(!palette)return 0;const auto bytes=indexed_adjustment::paletteBytes(*palette)+palette->entries.size()*128ull;if(bytes>filterWorkingLimit/4)throw std::length_error("Filter palette exceeds working budget");return bytes;}
-void checkFilterMemory(std::uint64_t stored,std::uint64_t one,std::uint64_t count,std::uint64_t extra){if(!one||count>filterWorkingLimit/one)throw std::length_error("Filter overlays exceed pixel budget");const auto added=one*count;if(extra>filterWorkingLimit/4||stored>(filterWorkingLimit-4*extra)/4||added>(filterWorkingLimit-4*extra-4*stored)/4)throw std::length_error("Filter preview/history exceeds working pixel budget");}
+std::uint64_t filterPaletteBytes(const PaletteState* palette){if(!palette)return 0;const auto bytes=indexed_adjustment::paletteBytes(*palette)+palette->entries.size()*128ull;if(bytes>filterWorkingLimit()/4)throw std::length_error("Filter palette exceeds working budget");return bytes;}
+void checkFilterMemory(std::uint64_t stored,std::uint64_t one,std::uint64_t count,std::uint64_t extra){if(!one||count>filterWorkingLimit()/one)throw std::length_error("Filter overlays exceed pixel budget");const auto added=one*count;if(extra>filterWorkingLimit()/4||stored>(filterWorkingLimit()-4*extra)/4||added>(filterWorkingLimit()-4*extra-4*stored)/4)throw std::length_error("Filter preview/history exceeds working pixel budget");}
 void checkFilterBudget(const timeline::State& state,int width,int height,FilterPreset preset,const PaletteState* palette=nullptr,std::optional<bool> linked={}){(void)filterPresetDefinition(preset);validateImportedImageDimensions(width,height);if(state.frames.empty()||state.layers.size()>=256)throw std::length_error("Filter exceeds native layer limits");const auto count=linked.value_or(palette?true:filterHasAlpha(preset,width,height))?1ull:std::uint64_t(state.frames.size());checkFilterMemory(filterStoredBytes(state),std::uint64_t(width)*height*sizeof(Pixel),count,filterPaletteBytes(palette));}
 bool appendFilterPreset(timeline::State& state,int width,int height,FilterPreset preset,double opacity,const std::string& layerId,const std::function<bool()>& cancelled,const PaletteState* palette,const std::optional<std::string>& parentGroup){
  checkFilterBudget(state,width,height,preset,palette);auto stop=[&]{return cancelled&&cancelled();};std::vector<Pixel> pixels;if(!renderFilterPreset(preset,width,height,pixels,cancelled,std::size_t(width)*height))return false;const auto format=palette?timeline::RasterFormat::Indexed:timeline::RasterFormat::Rgba;std::optional<RasterColorContext> colors;if(palette){colors.emplace(palette->entries,palette->order(),color_mode::Mode::Indexed);for(std::size_t i=0;i<pixels.size();++i){if(i%std::size_t(width)==0&&stop())return false;pixels[i]=colors->colorId(pixels[i]);}}const bool linked=std::any_of(pixels.begin(),pixels.end(),[&](Pixel p){return colors?colors->visible(format,p):bool(p>>24);});checkFilterBudget(state,width,height,preset,palette,linked);const auto& def=filterPresetDefinition(preset);
@@ -1018,12 +1048,12 @@ bool appendFilterPreset(timeline::State& state,int width,int height,FilterPreset
 }
 const timeline::Surface& lcdSourceSurface(const timeline::Timeline& timeline,const std::string& layer,const std::string& frame){const auto* cel=timeline.findCel(layer,frame);if(!cel)throw std::invalid_argument("Missing LCD source cel");const auto r=timeline.resolveSurface(cel->id);if(r.issue!=timeline::LinkIssue::None||!r.surface)throw std::invalid_argument("Invalid LCD source surface");raster::validate(*r.surface);return *r.surface;}
 void checkLcdBudget(const timeline::State& state,const timeline::Surface& surface,LcdScreenFilterOptions options,const PaletteState* palette=nullptr,std::optional<std::uint64_t> owners={}){
- raster::validate(surface);if(state.frames.empty()||state.layers.size()>252)throw std::length_error("LCD exceeds native layer limits");const auto stored=filterStoredBytes(state),one=std::uint64_t(surface.pixels.size())*sizeof(Pixel);if(!one||one>filterWorkingLimit/4)throw std::length_error("LCD source exceeds pixel budget");
+ raster::validate(surface);if(state.frames.empty()||state.layers.size()>252)throw std::length_error("LCD exceeds native layer limits");const auto stored=filterStoredBytes(state),one=std::uint64_t(surface.pixels.size())*sizeof(Pixel);if(!one||one>filterWorkingLimit()/4)throw std::length_error("LCD source exceeds pixel budget");
  std::uint64_t channels=1;if(palette)channels=4;else for(unsigned channel=0;channel<3;++channel){const auto offset=lcdChannelOffset(channel,options);bool linked=false;for(int y=0;y<surface.height&&!linked;++y)for(int x=0;x<surface.width;++x)if((surface.pixels[std::size_t(y)*surface.width+x]>>24)!=0&&std::int64_t(x)+offset.first>=0&&std::int64_t(x)+offset.first<surface.width&&std::int64_t(y)+offset.second>=0&&std::int64_t(y)+offset.second<surface.height){linked=true;break;}channels+=linked?1:state.frames.size();}
- checkFilterMemory(stored,one,owners.value_or(channels),filterPaletteBytes(palette));const auto slots=4ull*state.frames.size();if(slots>filterWorkingLimit/sizeof(DocumentCel))throw std::length_error("LCD cel metadata exceeds memory budget");
+ checkFilterMemory(stored,one,owners.value_or(channels),filterPaletteBytes(palette));const auto slots=4ull*state.frames.size();if(slots>filterWorkingLimit()/sizeof(DocumentCel))throw std::length_error("LCD cel metadata exceeds memory budget");
 }
 bool appendLcdScreen(timeline::State& state,const timeline::Surface& surface,const Document::FilterPreviewTask& task,const std::function<bool()>& cancelled){
- checkLcdBudget(state,surface,task.lcdOptions,task.palette.get());auto stop=[&]{return cancelled&&cancelled();};std::optional<RasterColorContext> paletteColors;if(task.palette)paletteColors.emplace(task.palette->entries,task.palette->order(),task.colorMode);const auto format=task.colorMode==color_mode::Mode::Indexed?timeline::RasterFormat::Indexed:timeline::RasterFormat::Rgba;std::array<timeline::Surface,4> surfaces;if(!renderLcdScreen(surface,task.lcdOptions,surfaces,cancelled,64*1024*1024,paletteColors?&*paletteColors:nullptr,format))return false;
+ checkLcdBudget(state,surface,task.lcdOptions,task.palette.get());auto stop=[&]{return cancelled&&cancelled();};std::optional<RasterColorContext> paletteColors;if(task.palette)paletteColors.emplace(task.palette->entries,task.palette->order(),task.colorMode);const auto format=task.colorMode==color_mode::Mode::Indexed?timeline::RasterFormat::Indexed:timeline::RasterFormat::Rgba;std::array<timeline::Surface,4> surfaces;if(!renderLcdScreen(surface,task.lcdOptions,surfaces,cancelled,raster_memory::pixelLimit(),paletteColors?&*paletteColors:nullptr,format))return false;
  auto hasContent=[&](const auto& s){return std::any_of(s.pixels.begin(),s.pixels.end(),[&](Pixel p){return paletteColors?paletteColors->visible(s.format,p):bool(p>>24);});};std::uint64_t owners=0;for(const auto& s:surfaces)owners+=hasContent(s)?1:state.frames.size();checkLcdBudget(state,surface,task.lcdOptions,task.palette.get(),owners);
  const auto found=std::find_if(state.layers.begin(),state.layers.end(),[&](const auto& l){return l.id==task.sourceLayerId;});if(found==state.layers.end())throw std::invalid_argument("Missing LCD source layer");const auto index=std::size_t(found-state.layers.begin());timeline::Group group;group.id=task.groupId;group.name=U"LCD屏幕滤镜";group.parentGroupId=found->groupId;group.panelOrder=double(state.layers.size()-1-index)+.5;group.displayColor=(nextAvailableLayerDisplayColor(state,task.layerDisplayColors)&0xffffffu)|0x40000000u;
  std::unordered_set<std::string> used;for(const auto& l:state.layers)used.insert(l.id);for(const auto& g:state.groups)used.insert(g.id);for(const auto& c:state.cels)used.insert(c.id);for(const auto& f:state.frames)used.insert(f.id);for(const auto& section:state.loopSections)used.insert(section.id);if(!used.insert(group.id).second)throw std::invalid_argument("Duplicate LCD group id");
@@ -1093,7 +1123,7 @@ bool Document::updateColorReplacement(Pixel source,Pixel replacement,bool enable
  if(!adjustment_)return false;auto& p=*adjustment_;
  if(p.maskContext!=activeMaskId_){cancelColorAdjustment();return false;}
  if(p.contentRevision!=contentRevision_ || p.frameId!=frame().id || p.layerId!=layer().id || !selectionEqual(p.selection,selection_)){cancelColorAdjustment();return false;}
- const auto bytes=adjustmentStorageBudget(p.baseline,4);if(p.palettes){if(!indexed_adjustment::samePaletteData(palette_,p.palettes->baseline)){cancelColorAdjustment();return false;}const auto used=adjustmentPaletteBudget(*p.palettes,bytes*4);if(p.palettes->baseline.entries.size()>(adjustmentByteLimit-used)/128)throw std::length_error("Replacement lookup exceeds palette budget");}
+ const auto bytes=adjustmentStorageBudget(p.baseline,4);if(p.palettes){if(!indexed_adjustment::samePaletteData(palette_,p.palettes->baseline)){cancelColorAdjustment();return false;}const auto used=adjustmentPaletteBudget(*p.palettes,bytes*4);if(p.palettes->baseline.entries.size()>(adjustmentByteLimit()-used)/128)throw std::length_error("Replacement lookup exceeds palette budget");}
  auto preview=p.baseline;std::unordered_set<Pixel> sourceIds;std::optional<RasterColorContext> colors;std::optional<Pixel> replacementId;
  if(p.palettes){const auto& palette=p.palettes->baseline;colors.emplace(palette.entries,palette.order(),colorMode_,pixelFormat_);for(const auto& e:palette.entries)if(e.color==source)sourceIds.insert(Pixel(e.id));}
  if(enabled&&source!=replacement&&!preview.state_.tilesets.empty()){
@@ -1120,7 +1150,7 @@ bool Document::updateColorAdjustment(const ColorAdjustment& a,bool enabled){
  if(p.palettes){if(!indexed_adjustment::samePaletteData(palette_,p.palettes->baseline)){cancelColorAdjustment();return false;}palettes=std::make_shared<AdjustmentPalettes>(AdjustmentPalettes{p.palettes->baseline,p.palettes->baseline});adjustmentPaletteBudget(*palettes,bytes*4);}
  if(enabled)for(const auto& id:p.targets){
   std::unordered_map<Pixel,Pixel> repeated;bool cache=true;auto* s=preview.mutableOwnedSurface(id);if(!s)throw std::logic_error("Missing adjustment owner");
-  if(s->format==timeline::RasterFormat::Indexed){if(!palettes)throw std::logic_error("Missing adjustment palette");indexed_adjustment::apply(palettes->preview,*s,p.selection,a,colorMode_,pixelFormat_,{},adjustmentByteLimit-adjustmentPaletteBudget(*palettes,bytes*4));continue;}
+  if(s->format==timeline::RasterFormat::Indexed){if(!palettes)throw std::logic_error("Missing adjustment palette");indexed_adjustment::apply(palettes->preview,*s,p.selection,a,colorMode_,pixelFormat_,{},adjustmentByteLimit()-adjustmentPaletteBudget(*palettes,bytes*4));continue;}
   // Legacy visits owned pixels, including outside the canvas; selection uses world coordinates.
   for(int y=0;y<s->height;++y)for(int x=0;x<s->width;++x){
    const int wx=s->offsetX+x,wy=s->offsetY+y;
@@ -1164,10 +1194,10 @@ std::optional<Document::AntiAliasSurfaceTask> Document::captureAntiAliasSurfaceT
  if(p.contentRevision!=contentRevision_||p.frameId!=frame().id||p.layerId!=layer().id||!selectionEqual(p.selection,selection_))return {};
  AntiAliasSurfaceTask task;task.maskContext=p.maskContext;if(task.maskContext!=activeMaskId_)return {};task.options=options;task.surfaces.baseBytes=convolutionSnapshotBytes(timeline_,p.baseline,p.preview);task.simulationBytes=adjustmentStorageBudget(p.baseline,1);
  const auto minimum=std::uint64_t(antiAliasCanvasCount(width_,height_))*(options.colorSource==1?80:24);std::size_t used=task.surfaces.baseBytes;
- if(task.simulationBytes>adjustmentByteLimit-used)throw std::length_error("Anti-alias capture exceeds pixel budget");used+=task.simulationBytes;
- if(minimum>adjustmentByteLimit-used)throw std::length_error("Anti-alias capture exceeds pixel budget");used+=std::size_t(minimum);
+ if(task.simulationBytes>adjustmentByteLimit()-used)throw std::length_error("Anti-alias capture exceeds pixel budget");used+=task.simulationBytes;
+ if(minimum>adjustmentByteLimit()-used)throw std::length_error("Anti-alias capture exceeds pixel budget");used+=std::size_t(minimum);
  const bool masks=!p.targets.empty()&&adjustmentMask(p.baseline,p.targets.front());
- for(const auto& id:p.targets){const auto r=p.baseline.resolveSurface(id);const auto* m=masks?adjustmentMask(p.baseline,id):nullptr;const auto* surface=m?&m->mask.surface:r.surface;if(!surface||(!m&&(!r.source||r.source->id!=id)))throw std::logic_error("Invalid anti-alias owner");const auto bytes=convolutionSurfaceBytes(*surface);if(bytes>adjustmentByteLimit-used)throw std::length_error("Anti-alias capture exceeds pixel budget");used+=bytes;}
+ for(const auto& id:p.targets){const auto r=p.baseline.resolveSurface(id);const auto* m=masks?adjustmentMask(p.baseline,id):nullptr;const auto* surface=m?&m->mask.surface:r.surface;if(!surface||(!m&&(!r.source||r.source->id!=id)))throw std::logic_error("Invalid anti-alias owner");const auto bytes=convolutionSurfaceBytes(*surface);if(bytes>adjustmentByteLimit()-used)throw std::length_error("Anti-alias capture exceeds pixel budget");used+=bytes;}
  if(masks){auto& source=task.surfaces.source;source.width=width_;source.height=height_;source.identity=identity_;source.revision=contentRevision_;source.previewRevision=gradientRevision_;source.layerId=p.layerId;source.frameId=p.frameId;source.selection=p.selection;source.documentBytes=adjustmentStorageBudget(p.baseline,4);source.colorMode=colorMode_;source.pixelFormat=pixelFormat_;source.palettes=p.palettes;for(const auto& id:p.targets)source.targets.push_back({id,adjustmentMask(p.baseline,id)->mask.surface});}
  else{auto source=captureGradientMapTask();if(!source)return {};task.surfaces.source=std::move(*source);}
  task.simulation=p.baseline;task.frames=p.targetFrames;
@@ -1182,11 +1212,11 @@ bool Document::runAntiAliasSurfaceTask(AntiAliasSurfaceTask& task,const std::fun
  if(!task.referencePalettes)throw std::logic_error("Missing anti-alias reference palette");
  const auto& referencePalette=task.referencePalettes->baseline;
  std::optional<RasterColorContext> referenceColors;
- std::optional<RasterColorContext> colors;if(captured.palettes){const auto used=adjustmentPaletteBudget(*captured.palettes,s.baseBytes+task.simulationBytes);if(captured.palettes->baseline.entries.size()>(adjustmentByteLimit-used)/128)throw std::length_error("Anti-alias palette lookup exceeds budget");const auto& p=captured.palettes->baseline;colors.emplace(p.entries,p.order(),captured.colorMode,captured.pixelFormat);}
+ std::optional<RasterColorContext> colors;if(captured.palettes){const auto used=adjustmentPaletteBudget(*captured.palettes,s.baseBytes+task.simulationBytes);if(captured.palettes->baseline.entries.size()>(adjustmentByteLimit()-used)/128)throw std::length_error("Anti-alias palette lookup exceeds budget");const auto& p=captured.palettes->baseline;colors.emplace(p.entries,p.order(),captured.colorMode,captured.pixelFormat);}
  if(!colors)referenceColors.emplace(referencePalette.entries,referencePalette.order(),captured.colorMode,captured.pixelFormat);
  if(task.frames.size()!=captured.targets.size()||task.simulationBytes!=adjustmentStorageBudget(task.simulation,1))throw std::logic_error("Invalid anti-alias simulation");
  for(std::size_t i=0;i<captured.targets.size();++i){if(stop())return false;if(!task.simulation.hasFrame(task.frames[i]))throw std::logic_error("Missing anti-alias target frame");const auto& target=captured.targets[i];
-  auto plan=antiAliasSurfacePlan(target.surface,width,height);const auto bytes=convolutionSurfaceBytes(plan.geometry);if(bytes>adjustmentByteLimit-s.plannedBytes)throw std::length_error("Anti-alias result exceeds pixel budget");s.plannedBytes+=bytes;s.plans.push_back(std::move(plan));
+  auto plan=antiAliasSurfacePlan(target.surface,width,height);const auto bytes=convolutionSurfaceBytes(plan.geometry);if(bytes>adjustmentByteLimit()-s.plannedBytes)throw std::length_error("Anti-alias result exceeds pixel budget");s.plannedBytes+=bytes;s.plans.push_back(std::move(plan));
   const auto scratch=antiAliasScratch(target.surface,width,height,captured.selection,task.options,stop,colors?&*colors:nullptr);if(stop())return false;task.scratchBytes=std::max(task.scratchBytes,scratch);
  }
  antiAliasTaskStorage(task);s.results.resize(captured.targets.size());s.produced.assign(captured.targets.size(),0);
@@ -1258,7 +1288,7 @@ bool Document::commitAntiAliasAdjustment(){
   Edit edit{{},state_,nextState_};edit.beforeActive=edit.afterActive=layer().id;edit.beforeFrame=edit.afterFrame=frame().id;edit.beforeSelection=edit.afterSelection=selectedFrames_;
   std::vector<timeline::Surface*> owners,previews;
   for(const auto& id:p.convolutionTargets){const auto before=p.baseline.resolveSurface(id),live=timeline_.resolveSurface(id),after=p.preview.resolveSurface(id);if(!before.surface||!live.surface||!after.surface||!adjustmentSameGeometry(*live.surface,*before.surface)||live.surface->pixels!=before.surface->pixels)throw std::logic_error("Anti-alias source changed");
-   const auto bytes=convolutionSurfaceBytes(*after.surface);if(bytes>(adjustmentByteLimit-used)/6)throw std::length_error("Anti-alias history exceeds pixel budget");used+=bytes*6;
+   const auto bytes=convolutionSurfaceBytes(*after.surface);if(bytes>(adjustmentByteLimit()-used)/6)throw std::length_error("Anti-alias history exceeds pixel budget");used+=bytes*6;
    Edit child{{},state_,nextState_};if(after.surface->format==timeline::RasterFormat::Indexed)indexedSelectionHistory(child,id,*before.surface,*after.surface);else child.contentHistory.surfaceChanges.push_back({id,*before.surface,*after.surface});edit.children.push_back(std::move(child));
    owners.push_back(timeline_.mutableOwnedSurface(id));previews.push_back(p.preview.mutableOwnedSurface(id));if(!owners.back()||!previews.back())throw std::logic_error("Missing anti-alias commit owner");
   }
@@ -1269,7 +1299,7 @@ bool Document::commitAntiAliasAdjustment(){
 std::optional<Document::GradientMapTask> Document::captureGradientMapTask()const{
  if(!adjustment_)return {};const auto& p=*adjustment_;
  if(p.contentRevision!=contentRevision_ || p.frameId!=frame().id || p.layerId!=layer().id || !selectionEqual(p.selection,selection_))return {};
- const auto bytes=adjustmentStorageBudget(p.baseline,4);auto remaining=adjustmentByteLimit-4*bytes;
+ const auto bytes=adjustmentStorageBudget(p.baseline,4);auto remaining=adjustmentByteLimit()-4*bytes;
  // Budget every owner before copying the first target surface.
  for(const auto& id:p.targets){const auto r=p.baseline.resolveSurface(id);if(r.issue!=timeline::LinkIssue::None||!r.source||!r.surface||r.source->id!=id)throw std::logic_error("Invalid gradient map owner");if(r.surface->pixels.size()>remaining/sizeof(Pixel))throw std::length_error("Gradient map worker exceeds pixel budget");remaining-=r.surface->pixels.size()*sizeof(Pixel);}
  GradientMapTask task{width_,height_,identity_,contentRevision_,gradientRevision_,p.layerId,p.frameId,p.selection,bytes,{}};task.pixelFormat=pixelFormat_;task.colorMode=colorMode_;task.targets.reserve(p.targets.size());
@@ -1279,12 +1309,32 @@ bool Document::runGradientMapTask(GradientMapTask& task,const GradientMapSetting
  task.completed=false;gradientMapTaskStorage(task);auto stop=[&]{return cancelled&&cancelled();};if(stop())return false;
  GradientMapSampler sampler(settings);std::shared_ptr<AdjustmentPalettes> palettes;if(task.palettes)palettes=std::make_shared<AdjustmentPalettes>(AdjustmentPalettes{task.palettes->baseline,task.palettes->baseline});
  for(auto& target:task.targets){auto& s=target.surface;
-  if(s.format==timeline::RasterFormat::Indexed){if(!palettes)throw std::logic_error("Missing gradient map palette");ColorAdjustment a;a.kind=ColorAdjustmentKind::GradientMap;a.gradientMap=settings;std::size_t used=task.documentBytes*4;for(const auto& t:task.targets)used+=t.surface.pixels.size()*sizeof(Pixel);if(!indexed_adjustment::apply(palettes->preview,s,task.selection,a,task.colorMode,task.pixelFormat,cancelled,adjustmentByteLimit-adjustmentPaletteBudget(*palettes,used)))return false;continue;}
+  if(s.format==timeline::RasterFormat::Indexed){if(!palettes)throw std::logic_error("Missing gradient map palette");ColorAdjustment a;a.kind=ColorAdjustmentKind::GradientMap;a.gradientMap=settings;std::size_t used=task.documentBytes*4;for(const auto& t:task.targets)used+=t.surface.pixels.size()*sizeof(Pixel);if(!indexed_adjustment::apply(palettes->preview,s,task.selection,a,task.colorMode,task.pixelFormat,cancelled,adjustmentByteLimit()-adjustmentPaletteBudget(*palettes,used)))return false;continue;}
   for(int y=0;y<s.height;++y){const int wy=s.offsetY+y;const auto row=std::size_t(y)*s.width;
    for(int x=0;x<s.width;++x){const auto i=row+x;if((i&1023)==0&&stop())return false;const int wx=s.offsetX+x;
     if(!task.selection||selectionContains(task.selection,wx,wy))s.pixels[i]=color_mode::normalizePackedValue(task.colorMode,task.pixelFormat,sampler(s.pixels[i],wx,wy));
    }
   }
+ }
+ if(stop())return false;task.palettes=std::move(palettes);gradientMapTaskStorage(task);task.completed=true;return true;
+}
+bool Document::runColorAdjustmentTask(GradientMapTask& task,const ColorAdjustment& adjustment,const std::function<bool()>& cancelled){
+ task.completed=false;gradientMapTaskStorage(task);auto stop=[&]{return cancelled&&cancelled();};if(stop())return false;
+ ColorAdjustmentSampler sample(adjustment);std::shared_ptr<AdjustmentPalettes> palettes;
+ if(task.palettes)palettes=std::make_shared<AdjustmentPalettes>(AdjustmentPalettes{task.palettes->baseline,task.palettes->baseline});
+ for(auto& target:task.targets){auto& surface=target.surface;
+  if(surface.format==timeline::RasterFormat::Indexed){if(!palettes)throw std::logic_error("Missing adjustment palette");std::size_t used=task.documentBytes*4;for(const auto& t:task.targets)used+=t.surface.pixels.size()*sizeof(Pixel);if(!indexed_adjustment::apply(palettes->preview,surface,task.selection,adjustment,task.colorMode,task.pixelFormat,cancelled,adjustmentByteLimit()-adjustmentPaletteBudget(*palettes,used)))return false;continue;}
+  std::unordered_map<Pixel,Pixel> repeated;bool cache=true;
+  for(int y=0;y<surface.height;++y){if(stop())return false;for(int x=0;x<surface.width;++x){
+   const int wx=surface.offsetX+x,wy=surface.offsetY+y;if(task.selection&&!selectionContains(task.selection,wx,wy))continue;
+   auto& value=surface.pixels[std::size_t(y)*surface.width+x];
+   if(adjustment.kind==ColorAdjustmentKind::HueSaturation&&(value>>24)){
+    const auto rgb=value&0xffffff;const auto found=repeated.find(rgb);
+    if(cache&&found!=repeated.end())value=(value&0xff000000)|found->second;
+    else{const auto next=sample(value,wx,wy);if(cache){if(repeated.size()<8192)repeated.emplace(rgb,next&0xffffff);else{cache=false;repeated.clear();}}value=next;}
+   }else value=sample(value,wx,wy);
+   value=color_mode::normalizePackedValue(task.colorMode,task.pixelFormat,value);
+  }}
  }
  if(stop())return false;task.palettes=std::move(palettes);gradientMapTaskStorage(task);task.completed=true;return true;
 }
@@ -1298,11 +1348,14 @@ bool Document::publishGradientMapTask(GradientMapTask&& task){
  for(const auto& c:p.baseline.state().cels){const auto* live=timeline_.findCelById(c.id);if(!live||live->layerId!=c.layerId||live->frameId!=c.frameId)return false;const auto old=p.baseline.resolveSurface(c.id),now=timeline_.resolveSurface(c.id);if(old.issue!=now.issue||bool(old.source)!=bool(now.source)||(old.source&&old.source->id!=now.source->id))return false;}
  const auto bytes=adjustmentStorageBudget(p.baseline,4);if(task.documentBytes!=bytes)return false;gradientMapTaskStorage(task);
  for(std::size_t i=0;i<task.targets.size();++i){const auto& t=task.targets[i];if(p.targets[i]!=t.ownerId)return false;const auto b=p.baseline.resolveSurface(t.ownerId),live=timeline_.resolveSurface(t.ownerId);if(b.issue!=timeline::LinkIssue::None||live.issue!=timeline::LinkIssue::None||!b.source||!live.source||!b.surface||!live.surface||b.source->id!=t.ownerId||live.source->id!=t.ownerId||!adjustmentSameGeometry(*b.surface,t.surface)||!adjustmentSameGeometry(*b.surface,*live.surface))return false;}
- auto preview=p.baseline;std::vector<timeline::Surface*> owners;owners.reserve(task.targets.size());
- for(const auto& t:task.targets){auto* s=preview.mutableOwnedSurface(t.ownerId);if(!s)throw std::logic_error("Missing gradient map preview owner");owners.push_back(s);}
+ // Every worker starts from the baseline. Keep the existing preview shell so
+ // publishing one adjusted layer does not clone every other layer's pixels
+ // or invalidate stationary composite cache identities.
+ std::vector<timeline::Surface*> owners;owners.reserve(task.targets.size());
+ for(const auto& t:task.targets){auto* s=p.preview.mutableOwnedSurface(t.ownerId);if(!s)throw std::logic_error("Missing gradient map preview owner");owners.push_back(s);}
  // All allocations and validation precede noexcept publication.
- for(std::size_t i=0;i<owners.size();++i)owners[i]->pixels.swap(task.targets[i].surface.pixels);
- p.preview=std::move(preview);p.palettes=std::move(task.palettes);task.completed=false;++gradientRevision_;return true;
+ for(std::size_t i=0;i<owners.size();++i)owners[i]->pixels.swap(static_cast<std::vector<Pixel>&>(task.targets[i].surface.pixels));
+ p.palettes=std::move(task.palettes);task.completed=false;++gradientRevision_;return true;
 }
 std::optional<Document::ConvolutionSurfaceTask> Document::captureConvolutionSurfaceTask(const ConvolutionOptions& options)const{
  if(!adjustment_)return {};const auto& p=*adjustment_;if(p.contentRevision!=contentRevision_||p.frameId!=frame().id||p.layerId!=layer().id||!selectionEqual(p.selection,selection_))return {};
@@ -1312,9 +1365,9 @@ std::optional<Document::ConvolutionSurfaceTask> Document::captureConvolutionSurf
 bool Document::runConvolutionSurfaceTask(ConvolutionSurfaceTask& task,const std::function<bool()>& cancelled){
  task.completed=false;auto stop=[&]{return cancelled&&cancelled();};task.results.clear();task.produced.clear();task.plans.clear();task.plannedBytes=0;if(stop())return false;
  task.plans.reserve(task.source.targets.size());
- std::optional<RasterColorContext> colors;if(task.source.palettes){const auto used=adjustmentPaletteBudget(*task.source.palettes,task.baseBytes);if(task.source.palettes->baseline.entries.size()>(adjustmentByteLimit-used)/128)throw std::length_error("Convolution palette lookup exceeds budget");const auto& p=task.source.palettes->baseline;colors.emplace(p.entries,p.order(),task.source.colorMode,task.source.pixelFormat);}
+ std::optional<RasterColorContext> colors;if(task.source.palettes){const auto used=adjustmentPaletteBudget(*task.source.palettes,task.baseBytes);if(task.source.palettes->baseline.entries.size()>(adjustmentByteLimit()-used)/128)throw std::length_error("Convolution palette lookup exceeds budget");const auto& p=task.source.palettes->baseline;colors.emplace(p.entries,p.order(),task.source.colorMode,task.source.pixelFormat);}
  // Plan all detached geometry and allocations on the cancellable worker before result allocation.
- for(const auto& target:task.source.targets){if(stop())return false;auto plan=planConvolutionSurface(target.surface,task.source.width,task.source.height,task.options,task.source.selection,stop,colors?&*colors:nullptr);if(stop())return false;const auto bytes=convolutionSurfaceBytes(plan.geometry);if(bytes>adjustmentByteLimit-task.plannedBytes)throw std::length_error("Convolution result exceeds pixel budget");task.plannedBytes+=bytes;task.plans.push_back(std::move(plan));}
+ for(const auto& target:task.source.targets){if(stop())return false;auto plan=planConvolutionSurface(target.surface,task.source.width,task.source.height,task.options,task.source.selection,stop,colors?&*colors:nullptr);if(stop())return false;const auto bytes=convolutionSurfaceBytes(plan.geometry);if(bytes>adjustmentByteLimit()-task.plannedBytes)throw std::length_error("Convolution result exceeds pixel budget");task.plannedBytes+=bytes;task.plans.push_back(std::move(plan));}
  convolutionTaskStorage(task);task.results.resize(task.source.targets.size());task.produced.assign(task.source.targets.size(),0);
  for(std::size_t i=0;i<task.source.targets.size();++i){if(stop())return false;auto out=convolveSurface(task.source.targets[i].surface,task.source.width,task.source.height,task.options,task.source.selection,task.plans[i],stop,[&](Pixel value){return task.source.targets[i].surface.format==timeline::RasterFormat::Indexed?colors->colorId(value):color_mode::normalizeDocumentColor(task.source.colorMode,task.source.pixelFormat,value);},colors?&*colors:nullptr);if(stop())return false;if(out){if(!adjustmentSameGeometry(*out,task.plans[i].geometry))throw std::logic_error("Convolution result geometry mismatch");task.results[i]=std::move(*out);task.produced[i]=1;}}
  if(stop())return false;task.completed=true;return true;
@@ -1342,14 +1395,14 @@ bool Document::commitSurfaceAdjustment(const std::u32string& label){
  if(p.contentRevision!=contentRevision_||p.frameId!=frame().id||p.layerId!=layer().id||!selectionEqual(p.selection,selection_)){cancelColorAdjustment();return false;}
  if(p.convolutionTargets.empty()){cancelColorAdjustment();return false;}
  if(p.palettes&&!indexed_adjustment::samePaletteData(palette_,p.palettes->baseline)){cancelColorAdjustment();return false;}
- std::size_t used=0;for(const auto* t:{&timeline_,&p.baseline,&p.preview}){const auto bytes=adjustmentStorageBudget(*t,1);if(bytes>adjustmentByteLimit-used)throw std::length_error("Convolution history exceeds pixel budget");used+=bytes;}
+ std::size_t used=0;for(const auto* t:{&timeline_,&p.baseline,&p.preview}){const auto bytes=adjustmentStorageBudget(*t,1);if(bytes>adjustmentByteLimit()-used)throw std::length_error("Convolution history exceeds pixel budget");used+=bytes;}
  if(p.palettes)used=adjustmentPaletteBudget(*p.palettes,used);
  std::vector<std::string> targets;targets.reserve(p.convolutionTargets.size());
  for(const auto& id:p.convolutionTargets){const auto live=timeline_.resolveSurface(id),b=p.baseline.resolveSurface(id),a=p.preview.resolveSurface(id);
   if(live.issue!=timeline::LinkIssue::None||b.issue!=timeline::LinkIssue::None||a.issue!=timeline::LinkIssue::None||!live.source||!b.source||!a.source||!live.surface||!b.surface||!a.surface||live.source->id!=id||b.source->id!=id||a.source->id!=id)throw std::logic_error("Invalid convolution commit owner");
   raster::validate(*live.surface);raster::validate(*b.surface);raster::validate(*a.surface);if(!adjustmentSameGeometry(*live.surface,*b.surface)||live.surface->pixels!=b.surface->pixels)throw std::logic_error("Convolution source changed");
   auto l=std::find_if(timeline_.state().layers.begin(),timeline_.state().layers.end(),[&](const auto& l){return l.id==live.source->layerId;});if(l==timeline_.state().layers.end())throw std::logic_error("Missing convolution layer");if(layerEffectivelyLocked(*l))continue;
-  for(const auto* s:{b.surface,a.surface}){const auto bytes=convolutionSurfaceBytes(*s);if(bytes>adjustmentByteLimit-used)throw std::length_error("Convolution history exceeds pixel budget");used+=bytes;}targets.push_back(id);
+  for(const auto* s:{b.surface,a.surface}){const auto bytes=convolutionSurfaceBytes(*s);if(bytes>adjustmentByteLimit()-used)throw std::length_error("Convolution history exceeds pixel budget");used+=bytes;}targets.push_back(id);
  }
  if(targets.empty()){cancelColorAdjustment();return false;}
  Edit e{{},state_,nextState_};e.beforeActive=e.afterActive=layer().id;e.beforeFrame=e.afterFrame=frame().id;e.beforeSelection=e.afterSelection=selectedFrames_;e.contentHistory.surfaceChanges.reserve(targets.size());
@@ -1402,8 +1455,8 @@ bool Document::commitColorAdjustment(){
   edit.snapshotHistory.beforeTimeline=before;edit.snapshotHistory.afterTimeline=after;reserveHistoryEntries();applyEdit(edit,true);cancelColorAdjustment();change_={0,0,width_,height_};publishChange();pushEdit(std::move(edit),U"替换颜色");return true;
  }
  const auto storageBytes=adjustmentStorageBudget(p.baseline,3);
- std::size_t available=adjustmentByteLimit-3*storageBytes;
- if(p.palettes)available=adjustmentByteLimit-adjustmentPaletteBudget(*p.palettes,3*storageBytes);
+ std::size_t available=adjustmentByteLimit()-3*storageBytes;
+ if(p.palettes)available=adjustmentByteLimit()-adjustmentPaletteBudget(*p.palettes,3*storageBytes);
  Edit e{{},state_,nextState_};e.beforeActive=e.afterActive=layer().id;e.beforeFrame=e.afterFrame=frame().id;e.beforeSelection=e.afterSelection=selectedFrames_;
  if(!p.maskContext.empty())e.maskHistory.maskContext=std::make_shared<MaskHistory::MaskContextHistory>(MaskHistory::MaskContextHistory{activeMaskId_,activeMaskId_,maskIsolated_,maskIsolated_});
  e.children.reserve(p.targets.size());
@@ -1472,7 +1525,9 @@ void Document::beginStroke(Point p,Pixel color,BrushOptions brush,const PatternB
  const bool localAbsent=!slot&&localRaster;
  std::size_t available=0;
  if(!slot){
-  available=adjustmentByteLimit-adjustmentStorageBudget(timeline_,1);
+  // Existing admitted document storage is not a brush allocation. Bound the
+  // additional working storage, independently of unrelated layers/frames.
+  available=adjustmentByteLimit();
   const auto count=localAbsent?std::uint64_t(1):std::uint64_t(width_)*height_;
   if(count>available/sizeof(Pixel))throw std::length_error("Brush preview exceeds document pixel budget");
   absent.emplace();
@@ -1491,7 +1546,7 @@ void Document::beginStroke(Point p,Pixel color,BrushOptions brush,const PatternB
    std::none_of(timeline_.state().cels.begin(),timeline_.state().cels.end(),[&](const auto& c){
     return &c!=resolved.source&&c.surface&&c.surface->pixels.identity()==source.pixels.identity();
    });
- if(!localAbsent&&!localExisting&&!covers){constexpr std::size_t limit=256*1024*1024;std::size_t used=0;for(const auto& c:timeline_.state().cels)if(c.surface){const auto count=c.surface->pixels.size();if(count>(limit-used)/sizeof(Pixel))throw std::length_error("Brush expansion exceeds document pixel budget");used+=count*sizeof(Pixel);}expansion=raster::expanded(source,{0,0,width_,height_},limit-used);}
+ if(!localAbsent&&!localExisting&&!covers)expansion=raster::expanded(source,{0,0,width_,height_},adjustmentByteLimit());
  const auto& prepared=expansion?*expansion:source;
  auto colors=prepared.format==timeline::RasterFormat::Indexed?std::make_shared<const RasterColorContext>(palette_.entries,palette_.order(),colorMode_,pixelFormat_):nullptr;
  const PixelAddressSpace address{width_,height_,raster::coordinate(std::int64_t(prepared.storageOriginX.value_or(0))-prepared.offsetX),raster::coordinate(std::int64_t(prepared.storageOriginY.value_or(0))-prepared.offsetY)};
@@ -1535,10 +1590,12 @@ void Document::ensureStrokePixel(std::size_t index){
   area.bottom=std::max(area.bottom,std::int64_t(surface.offsetY)+surface.height);
  }
  if(!strokeGrowthBudget_)
-  strokeGrowthBudget_=adjustmentByteLimit-adjustmentStorageBudget(timeline_,1);
+  // The original owner is already admitted. Subsequent candidates must
+  // coexist with the current replacement within this additional-work budget.
+  strokeGrowthBudget_=adjustmentByteLimit();
  const auto currentBytes=surface.pixels.size()*sizeof(Pixel);
- // For an existing owner the first budget check already included the old
- // allocation. Later replacements also have to coexist with the live raster.
+ // Retained original storage is already owned by the document. A newly
+ // allocated replacement must coexist with the next growth candidate.
  const auto reserved=absentStrokeSurface_||strokeGrowthOriginal_?currentBytes:0;
  const auto budget=reserved<=*strokeGrowthBudget_?*strokeGrowthBudget_-reserved:0;
  std::optional<timeline::Surface> expanded;
@@ -1665,6 +1722,8 @@ void Document::stamp(int x,int y) {
    if(!strokeColors_)value=normalizeCanvasPacked(value,bool(maskStroke_));if(current==value)continue;if(strokeGrowthSurface_)ensureStrokePixel(index);if(found<0){pending_.push_back({index,current,value});pendingLookup_.set(index,int(pending_.size()-1));}else pending_[found].after=value;strokePixel(index)=value;change_.include(p.x,p.y);
   }return;}
   const auto anchor=brush_.size/2;
+  const bool directStamp=!symmetryHas(symmetryAxes)&&strokeRepeat_==repeat::Mode::Off&&!std::getenv("MOONSPRITE_BRUSH_ORBIT_REFERENCE");
+  auto plotSample=[&](int px,int py){if(directStamp)plot(px,py);else for(auto q:strokeSymmetryPoints({px,py}))plot(q.x,q.y);};
   const bool symmetric=symmetryMatrices(symmetryAxes).size()>1;
   for(const auto& span:stampSpans_) {
     if(span.right<span.left)continue;
@@ -1683,8 +1742,8 @@ void Document::stamp(int x,int y) {
       if(index>=0&&index<std::int64_t(stampSpans_.size())&&stampSpans_[std::size_t(index)].y==row&&stampSpans_[std::size_t(index)].right>=stampSpans_[std::size_t(index)].left)previous=&stampSpans_[std::size_t(index)];
       if(previous) {previousLeft=std::int64_t(previousStamp_.x)-anchor+previous->left;previousRight=std::int64_t(previousStamp_.x)-anchor+previous->right;}
     }
-    for(auto px=left;px<=std::min(right,previousLeft-1);++px){if(!brushDitherContains(brush_,int(px),int(py)))continue;for(auto q:strokeSymmetryPoints({int(px),int(py)}))plot(q.x,q.y);}
-    for(auto px=std::max(left,previousRight+1);px<=right;++px){if(!brushDitherContains(brush_,int(px),int(py)))continue;for(auto q:strokeSymmetryPoints({int(px),int(py)}))plot(q.x,q.y);}
+    for(auto px=left;px<=std::min(right,previousLeft-1);++px){if(!brushDitherContains(brush_,int(px),int(py)))continue;plotSample(int(px),int(py));}
+    for(auto px=std::max(left,previousRight+1);px<=right;++px){if(!brushDitherContains(brush_,int(px),int(py)))continue;plotSample(int(px),int(py));}
   }
   previousStamp_={x,y};hasPreviousStamp_=true;
 }
@@ -1719,7 +1778,16 @@ std::unordered_map<std::size_t,Pixel> Document::brushPreview(Point from,Point to
     else {const auto stamped=resolveInkStampColor(InkMode::Simple,source,coverage,brush.opacity);result[i]=overwrite||!(stamped>>24)?stamped:brushComposite(base,stamped,100);}
     if(result.count(i))result[i]=normalizeCanvasPacked(result.at(i),bool(mask));
   };
-  auto stamp=[&](int x,int y){const auto local=repeat::wrap({double(x),double(y)},width_,height_,repeatMode);x=int(local.x);y=int(local.y);
+  const bool directPreview=!symmetryHas(symmetryAxes)&&repeatMode==repeat::Mode::Off&&!std::getenv("MOONSPRITE_BRUSH_ORBIT_REFERENCE");
+  auto stamp=[&](int x,int y){
+    if(directPreview&&!imageStamp){
+      const int left=x-brush.size/2,top=y-brush.size/2;
+      for(const auto& row:spans){const int sy=top+row.y;if(sy<0||sy>=height_)continue;
+        for(int sx=std::max(0,left+row.left),end=std::min(width_-1,left+row.right);sx<=end;++sx)
+          if(brushDitherContains(brush,sx,sy))plot(sx,sy,255,{});
+      }return;
+    }
+    const auto local=repeat::wrap({double(x),double(y)},width_,height_,repeatMode);x=int(local.x);y=int(local.y);
     if(imageStamp){const auto& active=imagePattern?imagePattern->at(x,y,brush.size,angle):*imageStamp;for(const auto& sample:active.samples)for(auto p:symmetryPoints({x-active.width/2+sample.x,y-active.height/2+sample.y},width_,height_,symmetryAxes,symmetryCenter(),repeatMode==repeat::Mode::Off))plot(p.x,p.y,sample.coverage,sample.color);}
     else for(auto row:spans){const int sy=y-brush.size/2+row.y;if(symmetryMatrices(symmetryAxes).size()==1&&!repeat::includesY(repeatMode)&&(sy<0||sy>=height_))continue;for(int sx=x-brush.size/2+row.left;sx<=x-brush.size/2+row.right;++sx){if((symmetryMatrices(symmetryAxes).size()==1&&!repeat::includesX(repeatMode)&&(sx<0||sx>=width_))||!brushDitherContains(brush,int(repeat::wrap({double(sx),double(sy)},width_,height_,repeatMode).x),int(repeat::wrap({double(sx),double(sy)},width_,height_,repeatMode).y)))continue;for(auto q:symmetryPoints({sx,sy},width_,height_,symmetryAxes,symmetryCenter(),repeatMode==repeat::Mode::Off))plot(q.x,q.y,255,{});}}
   };
@@ -1741,7 +1809,7 @@ bool Document::updateGeometricBrushPreview(const std::vector<SelectionPoint>& po
  if(initial.mask||(!initial.tilemap&&layer().kind.empty()))return updateIndexedBrushPath(points,color,brush,image,angle,curve,repeatMode);
  if(!std::isfinite(angle))throw std::invalid_argument("Invalid geometric brush angle");
  std::size_t bytes=0;for(const auto& cel:timeline_.state().cels)if(cel.surface)bytes+=cel.surface->pixels.size()*sizeof(Pixel);for(const auto& mask:timeline_.state().masks)bytes+=mask.mask.surface.pixels.size()*sizeof(Pixel);for(const auto& set:timeline_.state().tilesets)bytes+=set.pixels.size()*sizeof(Pixel);
- if(bytes>64*1024*1024||std::uint64_t(width_)*height_*24>256*1024*1024-bytes*2)throw std::length_error("Curve preview exceeds document pixel budget");
+ if(bytes>raster_memory::pixelLimit()||std::uint64_t(width_)*height_*24>raster_memory::byteLimit()-bytes*2)throw std::length_error("Curve preview exceeds document pixel budget");
  // Prepare the exact existing authoritative transaction separately. Its pixels
  // retain fixed commit strength and source-local edits, never preview opacity.
  auto draft=std::make_unique<Document>(width_,height_);draft->palette_=palette_;draft->pixelFormat_=pixelFormat_;draft->colorMode_=colorMode_;draft->timeline_=timeline_;draft->activeLayerId_=activeLayerId_;draft->activeFrameId_=activeFrameId_;draft->setSelectionValue(selection_);draft->symmetryAxes=symmetryAxes;draft->symmetryCenter_=symmetryCenter_;draft->symmetryPreviewCenter_=symmetryPreviewCenter_;draft->tileSelection_=tileSelection_;draft->freeInstanceSelected_=freeInstanceSelected_;draft->freeInstancePrimary_=freeInstancePrimary_;draft->freeInstanceSelectionFrame_=freeInstanceSelectionFrame_;
@@ -1922,7 +1990,7 @@ Document Document::fromClipboardRaster(const SelectionClipboard& source) {
   result.name_=U"粘贴的图像";result.modified_=true;
   return result;
 }
-Document Document::fromImage(int width,int height,std::vector<Pixel> pixels,std::u32string name){if(!editableImageDimensions(width,height)||pixels.size()!=std::size_t(width)*height)throw std::invalid_argument("Image exceeds native coordinate or 256 MiB pixel budget");Document d(width,height);d.timeline_.mutableOwnedSurface(d.cel().id)->pixels=std::move(pixels);// legacy imported-palette.ts: sparse rare colors must survive large low-color images.
+Document Document::fromImage(int width,int height,std::vector<Pixel> pixels,std::u32string name){if(!editableImageDimensions(width,height)||pixels.size()!=std::size_t(width)*height)throw std::invalid_argument("Image exceeds native addressable pixel range");Document d(width,height);d.timeline_.mutableOwnedSurface(d.cel().id)->pixels=std::move(pixels);// legacy imported-palette.ts: sparse rare colors must survive large low-color images.
 std::unordered_set<Pixel> exact;for(const auto color:d.pixels())if(color>>24){exact.insert(color);if(exact.size()>4096)break;}
 auto colors=extractImportedPalette({d.pixels()},256,exact.size()<=4096?d.pixels().size():262144);d.palette_.entries.clear();d.palette_.slots.clear();int id=1;for(auto c:colors){{auto text=std::to_string(id);d.palette_.entries.push_back({id,std::u32string(text.begin(),text.end()),c});}d.palette_.slots.push_back(id++);}d.palette_.slots.resize((d.palette_.slots.size()+7)/8*8,EmptyPaletteSlot);d.palette_.nextId=id;d.name_=std::move(name);d.markSaved();return d;}
 bool Document::importSpriteSheet(const SheetImportOptions& options,std::optional<TransformPoint> pivot){
@@ -1935,7 +2003,7 @@ bool Document::resizeImage(int width,int height,ImageInterpolation method){
  if(width==width_&&height==height_)return false;
  cancelStroke();cancelLayerOpacity();if(active())throw std::runtime_error("Finish the active edit before resizing the image");
  if(hasTilemapContent()||hasFreeTileContent())return resizeResourceImage(width,height,method);
- std::size_t remaining=adjustmentByteLimit;auto reserve=[&](std::uint64_t bytes){if(bytes>remaining)throw std::length_error("Image resize exceeds working pixel budget");remaining-=std::size_t(bytes);};
+ std::size_t remaining=adjustmentByteLimit();auto reserve=[&](std::uint64_t bytes){if(bytes>remaining)throw std::length_error("Image resize exceeds working pixel budget");remaining-=std::size_t(bytes);};
  for(const auto& c:timeline_.state().cels)if(c.surface){const auto p=planImageResizeSurface(*c.surface,width_,height_,width,height);reserve(3ull*c.surface->pixels.size()*sizeof(Pixel)+2ull*p.bytes);}
  if(selection_)reserve(3ull*(selection_->mask.size()+std::uint64_t(width)*height));
  auto masks=resizedImageMasks(timeline_.state(),width_,height_,width,height,method,remaining);
@@ -1980,12 +2048,12 @@ bool Document::resizeCanvas(int width,int height,CanvasAnchor anchor,std::option
  cancelStroke();cancelLayerOpacity();if(active(false))throw std::runtime_error("Finish the active edit before resizing the canvas");
  if(hasTilemapContent()||hasFreeTileContent()||std::any_of(timeline_.state().layers.begin(),timeline_.state().layers.end(),[](const auto& l){return l.background.has_value();}))return resizeBackgroundCanvas(width,height,shift.x,shift.y,trimOutside,pivot);
  struct Plan{std::string owner;const timeline::Surface* source;CanvasResizeSurfacePlan geometry;};std::vector<Plan> plans;plans.reserve(timeline_.state().cels.size());
- std::size_t used=adjustmentStorageBudget(timeline_,1);auto reserveBytes=[&](std::uint64_t bytes){if(bytes>adjustmentByteLimit-used)throw std::length_error("Canvas resize exceeds working pixel budget");used+=std::size_t(bytes);};
- if(selection_){if(selection_->mask.size()>adjustmentByteLimit/3)throw std::length_error("Canvas selection exceeds working budget");reserveBytes(3ull*(selection_->mask.size()+std::uint64_t(width)*height)+128);}
+ std::size_t used=adjustmentStorageBudget(timeline_,1);auto reserveBytes=[&](std::uint64_t bytes){if(bytes>adjustmentByteLimit()-used)throw std::length_error("Canvas resize exceeds working pixel budget");used+=std::size_t(bytes);};
+ if(selection_){if(selection_->mask.size()>adjustmentByteLimit()/3)throw std::length_error("Canvas selection exceeds working budget");reserveBytes(3ull*(selection_->mask.size()+std::uint64_t(width)*height)+128);}
  std::size_t clipped=0;
  for(const auto& c:timeline_.state().cels){const auto r=timeline_.resolveSurface(c.id);if(r.issue!=timeline::LinkIssue::None||!r.source||!r.surface)throw std::invalid_argument("Invalid canvas resize owner");if(r.source->id!=c.id)continue;const auto p=planCanvasResizeSurface(*r.surface,width,height,shift.x,shift.y,trimOutside);if(p.clipped){reserveBytes(std::uint64_t(r.surface->pixels.size())*sizeof(Pixel)+2ull*p.bytes);++clipped;}plans.push_back({c.id,r.surface,p});}
  const bool linked=timeline_.hasLinkedLayers();if(linked)for(const auto& c:timeline_.state().cels)if(c.surface)reserveBytes(3ull*c.surface->pixels.size()*sizeof(Pixel));
- auto maskBudget=adjustmentByteLimit-used;auto masks=resizedCanvasMasks(timeline_.state(),width,height,shift.x,shift.y,trimOutside,maskBudget);
+ auto maskBudget=adjustmentByteLimit()-used;auto masks=resizedCanvasMasks(timeline_.state(),width,height,shift.x,shift.y,trimOutside,maskBudget);
  Edit edit{{},state_,nextState_};edit.snapshotHistory.beforeDimensions={{width_,height_}};edit.snapshotHistory.afterDimensions={{width,height}};edit.pixelSelectionHistory.pixelSelectionEdit=true;edit.pixelSelectionHistory.beforePixelsSelection=selection_;edit.contentHistory.surfaceChanges.reserve(clipped);edit.contentHistory.ownerOffsets.reserve(plans.size());
  if(!masks.empty()){edit.maskHistory.beforeMasks=timeline_.state().masks;edit.maskHistory.afterMasks=std::move(masks);}
  std::vector<timeline::Surface> install;install.reserve(clipped);std::vector<timeline::Surface*> installOwners,offsetOwners;installOwners.reserve(clipped);offsetOwners.reserve(plans.size());
@@ -2433,7 +2501,7 @@ void Document::deselectPixels(){auto selectionOperation=animationChangeBinding_.
  setSelectionValue(std::nullopt);clearFrameSelection();pushEdit(std::move(e),U"取消选择");animationChangeBinding_.publish(*this,{AnimationChange::Kind::SelectionPreviewChanged});
 }
 void Document::invertPixels(){if(!selection_)return;commitFloatingPaste();commitSelection(selection_,invertSelection(selection_,width_,height_));}
-std::optional<SelectionClipboard> Document::copyPixels() {if(!selection_)return {};if(floating_)refreshIndexedFloating(*floating_,palette_);SelectionClipboard out;const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);if(floating_){const auto bounds=transformBounds(floating_->transform);out.width=bounds.width;out.height=bounds.height;out.originX=bounds.x;out.originY=bounds.y;out.pixels.resize(std::size_t(out.width)*out.height);out.mask.resize(out.pixels.size());auto transform=floating_->transform;transform.x-=bounds.x;transform.y-=bounds.y;if(transform.flipOriginX)*transform.flipOriginX-=bounds.x;if(transform.flipOriginY)*transform.flipOriginY-=bounds.y;if(transform.quad)for(auto& point:*transform.quad){point.x-=bounds.x;point.y-=bounds.y;}const auto& source=floating_->source;const auto angle=std::fmod(std::fmod(transform.angle,360)+360,360);const bool preserving=!transform.quad&&transform.shearX==0&&transform.shearY==0&&angle!=0&&!transform.flipHorizontal&&!transform.flipVertical&&transform.width==source.width&&transform.height==source.height;const bool transparentCells=source.opaqueIds&&!transform.quad&&!preserving;SelectionRotSpriteSource sampler(source);auto cells=floating_->rotSprite?rotSpriteSelectionCells(floating_->source,transform,out.width,out.height,sampler):fastSelectionTransformCells(floating_->source,transform,out.width,out.height,transparentCells);for(auto cell:cells){auto i=std::size_t(cell.y)*out.width+cell.x;out.pixels[i]=floating_->source.opaqueIds?colors.toolColor(timeline::RasterFormat::Indexed,cell.value):cell.value;out.mask[i]=1;}if(cells.empty()&&!source.opaqueIds)return {};celClipboard_.clear();frameClipboard_.clear();frameClipboardMetadata_.reset();return out;}const auto clamped=rectangleSelection(selection_->x,selection_->y,selection_->width,selection_->height,width_,height_);if(!clamped)return {};const auto* present=activeSurfaceIfPresent();if(!present)return {};const auto& source=*present;raster::validate(source);const bool dense=raster::fullCanvas(source,width_,height_);out.width=clamped->width;out.height=clamped->height;out.originX=clamped->x;out.originY=clamped->y;out.pixels.resize(out.width*out.height);out.mask.resize(out.pixels.size());bool any=false;for(int y=0;y<out.height;++y)for(int x=0;x<out.width;++x){const int px=clamped->x+x,py=clamped->y+y;if(!selectionContains(selection_,px,py))continue;const auto index=raster::worldIndex(source,px,py);const auto value=index?colors.toolColor(source.format,dense?source.pixels[std::size_t(py)*width_+px]:source.pixels[*index]):0;if(value>>24){const auto index=y*out.width+x;out.pixels[index]=value;out.mask[index]=1;any=true;}}if(!any)return {};celClipboard_.clear();frameClipboard_.clear();frameClipboardMetadata_.reset();return out;}
+std::optional<SelectionClipboard> Document::copyPixels() {if(!selection_)return {};if(floating_)refreshIndexedFloating(*floating_,palette_);SelectionClipboard out;const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);if(floating_){const auto bounds=transformBounds(floating_->transform);out.width=bounds.width;out.height=bounds.height;out.originX=bounds.x;out.originY=bounds.y;out.pixels.resize(std::size_t(out.width)*out.height);out.mask.resize(out.pixels.size());auto transform=floating_->transform;transform.x-=bounds.x;transform.y-=bounds.y;if(transform.flipOriginX)*transform.flipOriginX-=bounds.x;if(transform.flipOriginY)*transform.flipOriginY-=bounds.y;if(transform.quad)for(auto& point:*transform.quad){point.x-=bounds.x;point.y-=bounds.y;}const auto& source=floating_->source;const auto angle=std::fmod(std::fmod(transform.angle,360)+360,360);const bool preserving=!transform.quad&&transform.shearX==0&&transform.shearY==0&&angle!=0&&!transform.flipHorizontal&&!transform.flipVertical&&transform.width==source.width&&transform.height==source.height;const bool transparentCells=source.opaqueIds&&!transform.quad&&!preserving;SelectionRotSpriteSource sampler(source);auto cells=floating_->rotSprite?rotSpriteSelectionCells(floating_->source,transform,out.width,out.height,sampler):denseFloatingTransformCells(floating_->source,transform,out.width,out.height,transparentCells);for(auto cell:cells){auto i=std::size_t(cell.y)*out.width+cell.x;out.pixels[i]=floating_->source.opaqueIds?colors.toolColor(timeline::RasterFormat::Indexed,cell.value):cell.value;out.mask[i]=1;}if(cells.empty()&&!source.opaqueIds)return {};celClipboard_.clear();frameClipboard_.clear();frameClipboardMetadata_.reset();return out;}const auto clamped=rectangleSelection(selection_->x,selection_->y,selection_->width,selection_->height,width_,height_);if(!clamped)return {};const auto* present=activeSurfaceIfPresent();if(!present)return {};const auto& source=*present;raster::validate(source);const bool dense=raster::fullCanvas(source,width_,height_);out.width=clamped->width;out.height=clamped->height;out.originX=clamped->x;out.originY=clamped->y;out.pixels.resize(out.width*out.height);out.mask.resize(out.pixels.size());bool any=false;for(int y=0;y<out.height;++y)for(int x=0;x<out.width;++x){const int px=clamped->x+x,py=clamped->y+y;if(!selectionContains(selection_,px,py))continue;const auto index=raster::worldIndex(source,px,py);const auto value=index?colors.toolColor(source.format,dense?source.pixels[std::size_t(py)*width_+px]:source.pixels[*index]):0;if(value>>24){const auto index=y*out.width+x;out.pixels[index]=value;out.mask[index]=1;any=true;}}if(!any)return {};celClipboard_.clear();frameClipboard_.clear();frameClipboardMetadata_.reset();return out;}
 std::optional<SelectionClipboard> Document::copyMergedPixels(){
  // legacy copySelection(true): resolve pending pixels before sampling all visible
  // layers, with selection alpha/mask payload or the entire canvas when absent.
@@ -2474,7 +2542,7 @@ bool Document::commitImmediateTransform(const std::vector<std::string>& ids,cons
 }
 bool Document::flipPaintCellSelection(bool horizontal){auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_);
  const auto expanded=expandedPaintCellSelection(true);if(!expanded)return false;const auto resolvedOwner=timeline_.resolveSurface(cel().id);const auto& grid=*resolvedOwner.source->tilemap;
- const auto bytes=std::uint64_t(grid.cells.size())*1024;if(bytes>256*1024*1024-adjustmentStorageBudget(timeline_,1))throw std::length_error("Paint cell flip exceeds document budget");
+ const auto bytes=std::uint64_t(grid.cells.size())*1024;if(bytes>raster_memory::byteLimit()-adjustmentStorageBudget(timeline_,1))throw std::length_error("Paint cell flip exceeds document budget");
  std::set<std::size_t> selected;int left=grid.columns,right=-1,top=grid.rows,bottom=-1;for(std::size_t i=0;i<grid.cells.size();++i){const int x=int(i%grid.columns),y=int(i/grid.columns);if(selectionContains(expanded,activeSurface().offsetX+x*grid.tileWidth,activeSurface().offsetY+y*grid.tileHeight)){selected.insert(i);left=std::min(left,x);right=std::max(right,x);top=std::min(top,y);bottom=std::max(bottom,y);}}
  auto mirrored=[&](const std::optional<tiles::Cell>& cell){return mirroredTimelineTilemapCell(cell,horizontal,grid.tileWidth,grid.tileHeight);};
  TilemapPixelHistory payload;payload.celId=resolvedOwner.source->id;payload.tilesetEdit=false;payload.independentCellOwner=true;payload.cellOffsetLayout=true;payload.linkedCellOwner=true;payload.beforeSet.id=layer().tilemapTilesetId;for(const auto i:selected){const int x=int(i%grid.columns),y=int(i/grid.columns);const auto target=std::size_t(horizontal?y:top+bottom-y)*grid.columns+std::size_t(horizontal?left+right-x:x);if(!selected.count(target))continue;const auto value=mirrored(grid.cells[i]);if(value!=grid.cells[target])payload.cells.push_back({target,grid.cells[target],value});}
@@ -2591,7 +2659,7 @@ bool Document::rotateContent(int angle){if(!activeMaskId_.empty())return transfo
    for(int y=0;y<source.height;++y)for(int x=0;x<source.width;++x){int sx=bounds->x+x,sy=bounds->y+y;auto i=std::size_t(y)*source.width+x;if(selectionContains(bounds,sx,sy)){source.mask[i]=1;if(sx>=0 && sy>=0 && sx<width_ && sy<height_)source.pixels[i]=before[std::size_t(sy)*width_+sx];}}
    // legacy packed transform clips destination pixels to canvas while the
    // selection geometry deliberately retains transformed bounds outside it.
-   for(auto cell:fastSelectionTransformCells(source,rotation,width_,height_)){if(!(cell.value>>24))continue;auto& destination=after[std::size_t(cell.y)*width_+cell.x];destination=normalizeCanvasPacked(raster::selectionRgbaOver(destination,cell.value));}
+   for(auto cell:denseFloatingTransformCells(source,rotation,width_,height_)){if(!(cell.value>>24))continue;auto& destination=after[std::size_t(cell.y)*width_+cell.x];destination=normalizeCanvasPacked(raster::selectionRgbaOver(destination,cell.value));}
   }
   Edit child{{},state_,nextState_};child.contentHistory.targetCelId=target->id;for(std::size_t i=0;i<before.size();++i)if(before[i]!=after[i])child.pixels.push_back({i,before[i],after[i]});if(!child.pixels.empty())edit.children.push_back(std::move(child));
  }
@@ -2710,7 +2778,7 @@ bool Document::fillSelectionOrCanvas(Pixel color){if(!activeMaskId_.empty()){com
    const auto& source=*resolved.surface;raster::validate(source);if(!sparseStaging)sparseStaging=adjustmentStorageBudget(timeline_,1);floatingAddBytes(*sparseStaging,convolutionSurfaceBytes(source));
    const bool covered=bounds->x>=source.offsetX&&bounds->y>=source.offsetY&&std::int64_t(bounds->x)+bounds->width<=std::int64_t(source.offsetX)+source.width&&std::int64_t(bounds->y)+bounds->height<=std::int64_t(source.offsetY)+source.height;
    const auto padding=selection_?64:0;const raster::Rect64 requested{std::max(0,bounds->x-padding),std::max(0,bounds->y-padding),std::min<std::int64_t>(width_,std::int64_t(bounds->x)+bounds->width+padding),std::min<std::int64_t>(height_,std::int64_t(bounds->y)+bounds->height+padding)};
-   auto expansion=covered?std::optional<timeline::Surface>{}:raster::expanded(source,requested,(adjustmentByteLimit-*sparseStaging)/2);auto after=expansion?std::move(*expansion):source;floatingAddBytes(*sparseStaging,convolutionSurfaceBytes(after)*2);bool changed=false;
+   auto expansion=covered?std::optional<timeline::Surface>{}:raster::expanded(source,requested,(adjustmentByteLimit()-*sparseStaging)/2);auto after=expansion?std::move(*expansion):source;floatingAddBytes(*sparseStaging,convolutionSurfaceBytes(after)*2);bool changed=false;
    // Legacy expands storage before recording pixels. Undo replays packed
    // points (or raw dense values), retaining the expanded surface geometry.
    if(indexed){
@@ -2857,7 +2925,7 @@ bool Document::supportsDeferredFloating(const FloatingPaste& f)const{
  if(f.clipboard)return std::uint64_t(f.source.width)*f.source.height>256*256;
  if(std::max(std::uint64_t(width_)*height_,std::uint64_t(f.source.width)*f.source.height)<=256*256)return false;
  bool contains=false;
- for(const auto& l:timeline_.state().layers){if(!layerEffectivelyVisible(l)||frameCelOpacity(timeline_,l,activeFrameId_)<=0)continue;const auto* c=timeline_.findCel(l.id,activeFrameId_);if(!c)continue;const auto r=timeline_.resolveSurface(c->id);if(!r.surface)return false;const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);const bool empty=std::none_of(r.surface->pixels.begin(),r.surface->pixels.end(),[&](Pixel p){return colors.visible(r.surface->format,p);});if(empty)continue;if(l.blendMode!="normal")return false;if(l.id==target->layerId)contains=true;}
+ for(const auto& l:timeline_.state().layers){if(!layerEffectivelyVisible(l)||frameCelOpacity(timeline_,l,activeFrameId_)<=0)continue;const auto* c=timeline_.findCel(l.id,activeFrameId_);if(!c)continue;const auto r=timeline_.resolveSurface(c->id);if(!r.surface)return false;const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);if(l.id!=target->layerId&&l.blendMode=="normal")continue;const bool empty=std::none_of(r.surface->pixels.begin(),r.surface->pixels.end(),[&](Pixel p){return colors.visible(r.surface->format,p);});if(empty)continue;if(l.blendMode!="normal")return false;if(l.id==target->layerId)contains=true;}
  return contains;
 }
 void Document::noteFloatingOverlayChange(const FloatingPaste& f,const SelectionTransform& before,const SelectionTransform& after){
@@ -2906,7 +2974,7 @@ std::vector<Pixel> Document::floatingOverlayRegion(PixelRegion region,bool rawHy
  else if(floatingSymmetryScale(f,f.transform)){const SelectionMask clip{region.x,region.y,region.w,region.h,{}};symmetryContentScale(source,*f.beforeSelection,f.transform,width_,height_,f.symmetryAxes,f.symmetryCenter,[&](int x,int y,Pixel pixel){if(x<region.x||y<region.y||x>=region.x+region.w||y>=region.y+region.h)return;auto& value=result[std::size_t(y-region.y)*region.w+x-region.x];value=normalize(!f.copy&&selectionContains(f.beforeSelection,x,y)?pixel:over(raster::readWorld(before,x,y),pixel));},false,&clip);}
  else if(floatingRepeat_!=repeat::Mode::Off&&floatingTranslation(f.transform,source)){repeatedFloatingTranslation(source,original,f.sourceX,f.sourceY,f.transform,width_,height_,floatingRepeat_,f.copy||f.clipboard,[&](int x,int y){return raster::readWorld(before,x,y);},[&](int x,int y,Pixel pixel){if(x>=region.x&&y>=region.y&&x<region.x+region.w&&y<region.y+region.h)result[std::size_t(y-region.y)*region.w+x-region.x]=normalize(pixel);},&region,&colors,f.deferred);}
  else if(floatingTranslation(f.transform,source)){const auto ox=std::int64_t(f.transform.x),oy=std::int64_t(f.transform.y);for(int y=0;y<region.h;++y)for(int x=0;x<region.w;++x){const auto sx=std::int64_t(region.x)+x-ox,sy=std::int64_t(region.y)+y-oy;if(sx<0||sy<0||sx>=source.width||sy>=source.height)continue;const auto i=std::size_t(sy)*source.width+std::size_t(sx);if(source.mask[i]!=1||!source.translationOpaque(source.pixels[i],false,f.deferred))continue;auto& value=result[std::size_t(y)*region.w+x];value=normalize(over(value,source.pixels[i]));}}
- else{auto transform=f.transform;transform.x-=region.x;transform.y-=region.y;if(transform.flipOriginX)*transform.flipOriginX-=region.x;if(transform.flipOriginY)*transform.flipOriginY-=region.y;if(transform.quad)for(auto& p:*transform.quad){p.x-=region.x;p.y-=region.y;}std::shared_ptr<SelectionRotSpriteSource> sampler=target.rotSprite;if(f.rotSprite&&(!sampler||!sampler->matchesOpacity(source)))sampler=std::make_shared<SelectionRotSpriteSource>(source);const auto cells=f.rotSprite?rotSpriteSelectionCells(source,transform,region.w,region.h,*sampler):fastSelectionTransformCells(source,transform,region.w,region.h);for(const auto& c:cells){if(!source.opaque(c.value))continue;auto& value=result[std::size_t(c.y)*region.w+c.x];value=normalize((format==timeline::RasterFormat::Indexed&&!f.copy&&!f.clipboard&&selectionContains(f.beforeSelection,c.x+region.x,c.y+region.y)?c.value:over(value,c.value)));}}
+ else{auto transform=f.transform;transform.x-=region.x;transform.y-=region.y;if(transform.flipOriginX)*transform.flipOriginX-=region.x;if(transform.flipOriginY)*transform.flipOriginY-=region.y;if(transform.quad)for(auto& p:*transform.quad){p.x-=region.x;p.y-=region.y;}std::shared_ptr<SelectionRotSpriteSource> sampler=target.rotSprite;if(f.rotSprite&&(!sampler||!sampler->matchesOpacity(source)))sampler=std::make_shared<SelectionRotSpriteSource>(source);auto write=[&](const TransformCell& c){if(!source.opaque(c.value))return;auto& value=result[std::size_t(c.y)*region.w+c.x];value=normalize((format==timeline::RasterFormat::Indexed&&!f.copy&&!f.clipboard&&selectionContains(f.beforeSelection,c.x+region.x,c.y+region.y)?c.value:over(value,c.value)));};if(f.rotSprite){for(const auto& c:rotSpriteSelectionCells(source,transform,region.w,region.h,*sampler))write(c);}else forEachFloatingTransformCell(source,transform,region.w,region.h,false,true,write,!std::getenv("MOONSPRITE_TOOL_REFERENCE"));}
  // Create conversion retains the fixed grid extent; preview uses the same clipping.
  if(f.tilemap&&(f.tilemapMode==tiles::Mode::Paint||f.tilemapMode==tiles::Mode::Create)&&r.surface){for(int y=0;y<region.h;++y)for(int x=0;x<region.w;++x){const auto wx=std::int64_t(region.x)+x,wy=std::int64_t(region.y)+y;if(wx<r.surface->offsetX||wy<r.surface->offsetY||wx>=std::int64_t(r.surface->offsetX)+r.surface->width||wy>=std::int64_t(r.surface->offsetY)+r.surface->height)result[std::size_t(y)*region.w+x]=0;}}
  return result;
@@ -2967,11 +3035,24 @@ std::optional<SelectionMask> Document::floatingSelectionMask(const FloatingPaste
  if(floatingSymmetryTranslation(f,transform))return translateSymmetrySelection(*f.beforeSelection,*f.symmetryStart,{int(transform.x)-f.sourceX,int(transform.y)-f.sourceY},width_,height_,f.symmetryAxes,f.symmetryCenter,false);
  const bool rectangular=f.clipboard||bool(f.beforeCelTimeline);
  if(floatingTranslation(transform,f.source)){SelectionMask result{int(transform.x),int(transform.y),f.source.width,f.source.height,{}};if(!rectangular&&!(f.beforeSelection&&f.beforeSelection->mask.empty()))result.mask=f.source.mask;return result;}
- if(!rectangular)return transformedSelectionMask(f.source,transform);
- auto geometry=f.source;geometry.mask.assign(geometry.pixels.size(),1);return transformedSelectionMask(geometry,transform);
+ const auto bounds=transformBounds(transform);SelectionMask result=bounds;result.mask.resize(std::size_t(bounds.width)*bounds.height);
+ SelectionClipboard geometry;const SelectionClipboard* source=&f.source;
+ if(rectangular){geometry.width=f.source.width;geometry.height=f.source.height;geometry.mask.assign(f.source.mask.size(),1);source=&geometry;}
+ int left=bounds.width,top=bounds.height,right=0,bottom=0;std::size_t count=0;
+ forEachFloatingTransformCell(*source,transform,0,0,true,false,[&](const TransformCell& cell){const int x=cell.x-bounds.x,y=cell.y-bounds.y;result.mask[std::size_t(y)*bounds.width+x]=1;left=std::min(left,x);top=std::min(top,y);right=std::max(right,x+1);bottom=std::max(bottom,y+1);++count;},!std::getenv("MOONSPRITE_TOOL_REFERENCE"));
+ if(std::getenv("MOONSPRITE_TOOL_REFERENCE"))return trimSelection(std::move(result));
+ if(!count)return {};
+ if(count==std::size_t(right-left)*(bottom-top))return SelectionMask{bounds.x+left,bounds.y+top,right-left,bottom-top,{}};
+ if(left==0&&top==0&&right==bounds.width&&bottom==bounds.height)return result;
+ SelectionMask trimmed{bounds.x+left,bounds.y+top,right-left,bottom-top,{}};trimmed.mask.resize(std::size_t(trimmed.width)*trimmed.height);
+ for(int y=top;y<bottom;++y)std::copy_n(result.mask.begin()+std::size_t(y)*bounds.width+left,trimmed.width,trimmed.mask.begin()+std::size_t(y-top)*trimmed.width);return trimmed;
 }
 void Document::transformSparseFloatingPaste(const SelectionTransform& transform,bool rotSprite){
  auto& f=*floating_;const auto bounds=checkedFloatingBounds(transform);const bool translation=floatingTranslation(transform,f.source);
+ // Deferred ordinary selections commit an entire Surface snapshot below. Their
+ // temporary per-pixel rollback map is redundant: cancellation uses baseline.
+ // Keep the complete map for live previews and multi-Cel history consumers.
+ const bool snapshotOnly=f.deferred&&!f.beforeCelTimeline&&!std::getenv("MOONSPRITE_FLOATING_DELTA_REFERENCE");
  struct Stage{std::size_t index;std::string owner;const timeline::Surface* before;timeline::Surface* live=nullptr;ConvolutionSurfacePlan plan;std::optional<timeline::Surface> baseline,textSource;timeline::Surface candidate;std::unordered_map<std::size_t,Delta> changes;std::shared_ptr<SelectionRotSpriteSource> sampler;};
  std::vector<Stage> stages;stages.reserve(f.targets.size());std::size_t extra=0,workspace=0;
  const auto destination=floatingSymmetryTranslation(f,transform)?std::size_t(std::min<std::uint64_t>(std::uint64_t(width_)*height_,std::uint64_t(f.source.pixels.size())*symmetryMatrices(f.symmetryAxes).size())):(floatingSymmetryScale(f,transform)||floatingSymmetryRotation(f,transform))?std::size_t(std::min<std::uint64_t>(std::uint64_t(width_)*height_,std::uint64_t(floatingArea(bounds.width,bounds.height))*symmetryMatrices(f.symmetryAxes).size())):floatingDestinationArea(bounds,width_,height_);
@@ -2990,11 +3071,12 @@ void Document::transformSparseFloatingPaste(const SelectionTransform& transform,
  }
  if(floatingSymmetryRotation(f,transform))floatingAddBytes(extra,std::uint64_t(std::min(floatingArea(bounds.width,bounds.height),floatingArea(width_,height_)))*(192+symmetryMatrices(f.symmetryAxes).size()*sizeof(SymmetryRotationWrite)*2));floatingAddBytes(extra,workspace);checkFloatingBudget(f,extra);auto selection=floatingSelectionMask(f,transform);
  for(auto& stage:stages){auto& target=f.targets[stage.index];if(!target.baseline){stage.baseline=*stage.before;const auto* owner=timeline_.findCelById(stage.owner);if(owner&&owner->text){checkFloatingBudget(f,convolutionSurfaceBytes(*stage.before));stage.textSource=*stage.before;}}auto expanded=raster::expanded(*stage.before,{0,0,width_,height_});stage.candidate=expanded?std::move(*expanded):*stage.before;auto& storage=stage.candidate;
+  std::size_t firstTouched=storage.pixels.size(),lastTouched=0;
   const auto applyTarget=[&](FloatingTarget& target,bool primary){const auto primarySampler=stage.sampler;
   const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);const auto format=storage.format;
   auto over=[&](Pixel destination,Pixel value){return raster::selectionOver(format,destination,value,colors);};
   auto normalize=[&](Pixel value){return colors.packedValue(format,value);};
-  auto write=[&](int x,int y,Pixel value){value=normalize(value);auto index=raster::worldIndex(storage,x,y);if(!index)return;const auto old=storage.pixels[*index];if(old==value)return;auto inserted=stage.changes.emplace(*index,Delta{*index,old,value});if(!inserted.second)inserted.first->second.after=value;storage.pixels[*index]=value;};
+  auto write=[&](int x,int y,Pixel value){value=normalize(value);auto index=raster::worldIndex(storage,x,y);if(!index)return;const auto old=storage.pixels[*index];if(old==value)return;if(snapshotOnly){firstTouched=std::min(firstTouched,*index);lastTouched=std::max(lastTouched,*index);}else{auto inserted=stage.changes.emplace(*index,Delta{*index,old,value});if(!inserted.second)inserted.first->second.after=value;}storage.pixels[*index]=value;};
   const auto& source=target.source;const auto& original=target.originalSource?*target.originalSource:source;
   if(!f.clipboard&&!f.copy)for(int y=0;y<original.height;++y)for(int x=0;x<original.width;++x){const auto i=std::size_t(y)*original.width+x;if(original.mask[i]!=1||(translation&&!floatingSymmetryTranslation(f,transform)&&!floatingSymmetryScale(f,transform)&&!original.translationOpaque(original.pixels[i],floatingRepeat_!=repeat::Mode::Off,f.deferred)))continue;const auto wx=std::int64_t(f.sourceX)+x,wy=std::int64_t(f.sourceY)+y;if(translation&&(wx<0||wy<0||wx>=width_||wy>=height_))continue;write(raster::coordinate(wx),raster::coordinate(wy),0);}
   if(floatingSymmetryTranslation(f,transform)){symmetryContentTranslation(source,*f.beforeSelection,*f.symmetryStart,{int(transform.x)-f.sourceX,int(transform.y)-f.sourceY},width_,height_,f.symmetryAxes,f.symmetryCenter,[&](int x,int y,Pixel pixel){write(x,y,!f.copy&&selectionContains(f.beforeSelection,x,y)?pixel:over(raster::readWorld(*stage.before,x,y),pixel));});}
@@ -3003,11 +3085,16 @@ void Document::transformSparseFloatingPaste(const SelectionTransform& transform,
   else if(translation&&floatingRepeat_!=repeat::Mode::Off){repeatedFloatingTranslation(source,original,f.sourceX,f.sourceY,transform,width_,height_,floatingRepeat_,f.copy||f.clipboard,[&](int x,int y){return raster::readWorld(*stage.before,x,y);},write,nullptr,&colors,f.deferred);}
   else if(translation){const int x=int(transform.x),y=int(transform.y);const auto left=std::max<std::int64_t>(0,-std::int64_t(x)),top=std::max<std::int64_t>(0,-std::int64_t(y)),right=std::min<std::int64_t>(source.width,std::int64_t(width_)-x),bottom=std::min<std::int64_t>(source.height,std::int64_t(height_)-y);
    for(auto row=top;row<bottom;++row)for(auto col=left;col<right;++col){const auto i=std::size_t(row)*source.width+std::size_t(col);if(source.mask[i]!=1||!source.translationOpaque(source.pixels[i],false,f.deferred))continue;const int wx=raster::coordinate(std::int64_t(x)+col),wy=raster::coordinate(std::int64_t(y)+row);write(wx,wy,over(raster::readWorld(storage,wx,wy),source.pixels[i]));}
-  }else{stage.sampler=target.rotSprite;if(rotSprite&&!stage.sampler)stage.sampler=std::make_shared<SelectionRotSpriteSource>(source);const auto cells=rotSprite?rotSpriteSelectionCells(source,transform,width_,height_,*stage.sampler):fastSelectionTransformCells(source,transform,width_,height_);for(auto cell:cells)if(source.opaque(cell.value))write(cell.x,cell.y,(format==timeline::RasterFormat::Indexed&&!f.copy&&!f.clipboard&&selectionContains(f.beforeSelection,cell.x,cell.y)?cell.value:over(raster::readWorld(storage,cell.x,cell.y),cell.value)));}
+  }else{stage.sampler=target.rotSprite;if(rotSprite&&!stage.sampler)stage.sampler=std::make_shared<SelectionRotSpriteSource>(source);auto emit=[&](const TransformCell& cell){if(source.opaque(cell.value))write(cell.x,cell.y,(format==timeline::RasterFormat::Indexed&&!f.copy&&!f.clipboard&&selectionContains(f.beforeSelection,cell.x,cell.y)?cell.value:over(raster::readWorld(storage,cell.x,cell.y),cell.value)));};if(rotSprite){for(const auto& cell:rotSpriteSelectionCells(source,transform,width_,height_,*stage.sampler))emit(cell);}else if(snapshotOnly)forEachFloatingTransformCell(source,transform,width_,height_,false,true,emit);else for(const auto& cell:denseFloatingTransformCells(source,transform,width_,height_))emit(cell);}
   if(!primary)stage.sampler=primarySampler;
   };
   if(f.beforeCelTimeline){for(auto& payload:f.targets){const auto resolved=timeline_.resolveSurface(payload.celId);if(resolved.source->id==stage.owner)applyTarget(payload,&payload==&target);}}
   else applyTarget(target,true);
+  if(snapshotOnly&&firstTouched<storage.pixels.size()){
+   // A single exact changed-pixel witness is enough for snapshot commit's
+   // change test, including clear/write overlaps that restore the source.
+   for(auto i=firstTouched;i<=lastTouched;++i){const auto before=raster::readWorld(*stage.before,storage.offsetX+int(i%storage.width),storage.offsetY+int(i/storage.width));if(before!=storage.pixels[i]){stage.changes.emplace(i,Delta{i,before,storage.pixels[i]});break;}}
+  }
   for(auto it=stage.changes.begin();it!=stage.changes.end();)if(it->second.before==it->second.after)it=stage.changes.erase(it);else ++it;
  }
  for(auto& stage:stages){stage.live=timeline_.mutableOwnedSurface(stage.owner);if(!stage.live)throw std::logic_error("Missing floating install owner");}
@@ -3052,11 +3139,11 @@ void Document::transformMaskFloating(const SelectionTransform& transform,bool ro
  const bool whole=floatingRepeat_==repeat::Mode::Off&&translation&&!f.clipboard&&!f.copy&&f.beforeSelection&&f.beforeSelection->mask.empty()&&f.sourceX<=baseline.offsetX&&f.sourceY<=baseline.offsetY&&std::int64_t(f.sourceX)+f.source.width>=std::int64_t(baseline.offsetX)+baseline.width&&std::int64_t(f.sourceY)+f.source.height>=std::int64_t(baseline.offsetY)+baseline.height;
  if(whole){next.offsetX=raster::coordinate(std::int64_t(baseline.offsetX)+int(transform.x)-f.sourceX);next.offsetY=raster::coordinate(std::int64_t(baseline.offsetY)+int(transform.y)-f.sourceY);}
  else{
-  PixelRegion needed{0,0,width_,height_};if(translation&&!f.clipboard&&floatingRepeat_==repeat::Mode::Off){needed={int(transform.x),int(transform.y),target.source.width,target.source.height};}if(auto expanded=raster::expanded(next,{needed.x,needed.y,std::int64_t(needed.x)+needed.w,std::int64_t(needed.y)+needed.h},256*1024*1024))next=std::move(*expanded);
+  PixelRegion needed{0,0,width_,height_};if(translation&&!f.clipboard&&floatingRepeat_==repeat::Mode::Off){needed={int(transform.x),int(transform.y),target.source.width,target.source.height};}if(auto expanded=raster::expanded(next,{needed.x,needed.y,std::int64_t(needed.x)+needed.w,std::int64_t(needed.y)+needed.h},raster_memory::byteLimit()))next=std::move(*expanded);
   auto write=[&](int x,int y,Pixel value){if(auto index=raster::worldIndex(next,x,y))next.pixels[*index]=timeline::normalizedMaskPixel(value);};
   if(!f.clipboard&&!f.copy)for(int y=0;y<original.height;++y)for(int x=0;x<original.width;++x){const auto i=std::size_t(y)*original.width+x;if(original.mask[i]==1)write(raster::coordinate(std::int64_t(f.sourceX)+x),raster::coordinate(std::int64_t(f.sourceY)+y),0);}
   if(translation){for(int y=0;y<target.source.height;++y)for(int x=0;x<target.source.width;++x){const auto i=std::size_t(y)*target.source.width+x;if(target.source.mask[i]!=1||!(target.source.pixels[i]>>24))continue;const auto local=repeat::wrap({transform.x+x,transform.y+y},width_,height_,floatingRepeat_);const int wx=raster::coordinate(std::int64_t(local.x)),wy=raster::coordinate(std::int64_t(local.y));if((f.clipboard||floatingRepeat_!=repeat::Mode::Off)&&(wx<0||wy<0||wx>=width_||wy>=height_))continue;write(wx,wy,target.source.pixels[i]);}}
-  else{if(rotSprite&&!sampler)sampler=std::make_shared<SelectionRotSpriteSource>(target.source);const auto cells=rotSprite?rotSpriteSelectionCells(target.source,transform,width_,height_,*sampler):fastSelectionTransformCells(target.source,transform,width_,height_);for(const auto cell:cells)if(cell.value>>24)write(cell.x,cell.y,cell.value);}
+  else{if(rotSprite&&!sampler)sampler=std::make_shared<SelectionRotSpriteSource>(target.source);const auto cells=rotSprite?rotSpriteSelectionCells(target.source,transform,width_,height_,*sampler):denseFloatingTransformCells(target.source,transform,width_,height_);for(const auto cell:cells)if(cell.value>>24)write(cell.x,cell.y,cell.value);}
  }
  const bool changed=next.offsetX!=baseline.offsetX||next.offsetY!=baseline.offsetY||next.width!=baseline.width||next.height!=baseline.height||next.pixels!=baseline.pixels;
  std::unordered_map<std::size_t,Delta> deltas;if(!whole)for(std::size_t i=0;i<next.pixels.size();++i){const auto before=raster::readWorld(baseline,next.offsetX+int(i%next.width),next.offsetY+int(i/next.width));if(before!=next.pixels[i])deltas.emplace(i,Delta{i,before,next.pixels[i]});}auto selected=floatingSelectionMask(f,transform);if(!changed)next=baseline;
@@ -3245,7 +3332,7 @@ std::optional<SelectionMask> Document::expandedPaintCellSelection(bool discreteF
  if(indexes.empty())return {};SelectionMask result{left,top,right-left,bottom-top,{}};result.mask.resize(std::size_t(result.width)*result.height);std::size_t count=0;for(const auto i:indexes){const int x=originX+int(i%g.columns)*g.tileWidth,y=originY+int(i/g.columns)*g.tileHeight;for(int py=std::max(clipTop,y);py<std::min(clipBottom,y+g.tileHeight);++py)for(int px=std::max(clipLeft,x);px<std::min(clipRight,x+g.tileWidth);++px){result.mask[std::size_t(py-top)*result.width+px-left]=1;++count;}}if(count==result.mask.size())result.mask.clear();return result;
 }
 bool Document::beginPaintCellMove(bool copy,bool keyboard){auto selectionOperation=animationChangeBinding_.selectionOperation(*this,selectionRevision_);
- auto expanded=expandedPaintCellSelection();if(!expanded)return false;const auto target=timeline_.resolveSurface(cel().id);const auto& g=*target.source->tilemap;const auto bytes=std::uint64_t(g.cells.size())*1024+std::uint64_t(width_)*height_*4;if(bytes>256*1024*1024-adjustmentStorageBudget(timeline_,1))throw std::length_error("Paint selection move exceeds document budget");
+ auto expanded=expandedPaintCellSelection();if(!expanded)return false;const auto target=timeline_.resolveSurface(cel().id);const auto& g=*target.source->tilemap;const auto bytes=std::uint64_t(g.cells.size())*1024+std::uint64_t(width_)*height_*4;if(bytes>raster_memory::byteLimit()-adjustmentStorageBudget(timeline_,1))throw std::length_error("Paint selection move exceeds document budget");
  PaintCellMove move;move.layerId=layer().id;move.frameId=frame().id;move.celId=target.source->id;move.expanded=*expanded;move.beforeSelection=keyboard?selection_:expanded;move.copy=copy;
  paintSelectionCells(g,activeSurface().offsetX,activeSurface().offsetY,*expanded,[&](std::size_t i){const int x=activeSurface().offsetX+int(i%g.columns)*g.tileWidth,y=activeSurface().offsetY+int(i/g.columns)*g.tileHeight;bool hit=false;for(int py=std::max(y,expanded->y);!hit&&py<std::min(y+g.tileHeight,expanded->y+expanded->height);++py)for(int px=std::max(x,expanded->x);px<std::min(x+g.tileWidth,expanded->x+expanded->width);++px)if(selectionContains(expanded,px,py)){hit=true;break;}if(hit)move.sources.push_back({i,g.cells[i],g.cells[i]});});
  paintCellMove_=std::move(move);setSelectionValue(std::move(expanded));return true;
@@ -3322,7 +3409,7 @@ void Document::transformFloatingPaste(const SelectionTransform& transform,bool r
   else if(translation&&floatingRepeat_!=repeat::Mode::Off){repeatedFloatingTranslation(source,original,f.sourceX,f.sourceY,transform,width_,height_,floatingRepeat_,f.copy||f.clipboard,[&](int x,int y){return baseline(std::size_t(y)*width_+x);},write,nullptr,&colors,f.deferred);}
   else if(translation){const int x=int(transform.x),y=int(transform.y);const auto left=std::max<std::int64_t>(0,-std::int64_t(x)),top=std::max<std::int64_t>(0,-std::int64_t(y)),right=std::min<std::int64_t>(source.width,std::int64_t(width_)-x),bottom=std::min<std::int64_t>(source.height,std::int64_t(height_)-y);
    for(auto row=top;row<bottom;++row)for(auto col=left;col<right;++col){const auto i=std::size_t(row)*source.width+std::size_t(col);if(source.mask[i]!=1||!source.translationOpaque(source.pixels[i],false,f.deferred))continue;const int px=int(std::int64_t(x)+col),py=int(std::int64_t(y)+row);write(px,py,over(read(std::size_t(py)*width_+px),source.pixels[i]));}
-  }else{stage.sampler=target.rotSprite;if(rotSprite&&!stage.sampler)stage.sampler=std::make_shared<SelectionRotSpriteSource>(source);const auto cells=rotSprite?rotSpriteSelectionCells(source,transform,width_,height_,*stage.sampler):fastSelectionTransformCells(source,transform,width_,height_);for(auto cell:cells)if(source.opaque(cell.value))write(cell.x,cell.y,(format==timeline::RasterFormat::Indexed&&!f.copy&&!f.clipboard&&selectionContains(f.beforeSelection,cell.x,cell.y)?cell.value:over(read(std::size_t(cell.y)*width_+cell.x),cell.value)));}
+  }else{stage.sampler=target.rotSprite;if(rotSprite&&!stage.sampler)stage.sampler=std::make_shared<SelectionRotSpriteSource>(source);const auto cells=rotSprite?rotSpriteSelectionCells(source,transform,width_,height_,*stage.sampler):denseFloatingTransformCells(source,transform,width_,height_);for(auto cell:cells)if(source.opaque(cell.value))write(cell.x,cell.y,(format==timeline::RasterFormat::Indexed&&!f.copy&&!f.clipboard&&selectionContains(f.beforeSelection,cell.x,cell.y)?cell.value:over(read(std::size_t(cell.y)*width_+cell.x),cell.value)));}
   for(auto it=stage.preview.begin();it!=stage.preview.end();)if(it->second.before==it->second.after)it=stage.preview.erase(it);else ++it;if(shared){stage.sampler=primarySampler;*existing=std::move(stage);}else stages.push_back(std::move(stage));
  }
  if(!f.tilemapPreview)for(auto& stage:stages){stage.live=timeline_.mutableOwnedSurface(stage.owner);if(!stage.live)throw std::logic_error("Missing floating install owner");}
@@ -3524,7 +3611,7 @@ void Document::cancelFloatingPasteImpl(){
 
 
 namespace moon {
-void Document::setImportedProjectBrushes(std::vector<ProjectBrushResource> brushes){std::set<std::string> ids;for(const auto& resource:brushes){const auto& b=resource.brush;if(resource.metadata.id.empty()||!ids.insert(resource.metadata.id).second||b.width<1||b.height<1||std::uint64_t(b.width)*b.height>16*1024*1024||b.coverage.size()!=std::size_t(b.width)*b.height||(!b.colors.empty()&&b.colors.size()!=b.coverage.size()))throw std::invalid_argument("Invalid imported project brush");}projectBrushes_=std::move(brushes);++projectBrushRevision_;}
+void Document::setImportedProjectBrushes(std::vector<ProjectBrushResource> brushes){std::set<std::string> ids;for(const auto& resource:brushes){const auto& b=resource.brush;if(resource.metadata.id.empty()||!ids.insert(resource.metadata.id).second||b.width<1||b.height<1||std::uint64_t(b.width)*b.height>raster_memory::pixelLimit()||b.coverage.size()!=std::size_t(b.width)*b.height||(!b.colors.empty()&&b.colors.size()!=b.coverage.size()))throw std::invalid_argument("Invalid imported project brush");}projectBrushes_=std::move(brushes);++projectBrushRevision_;}
 bool Document::deleteProjectBrush(const std::string& id){auto item=std::find_if(projectBrushes_.begin(),projectBrushes_.end(),[&](const auto& brush){return brush.metadata.id==id;});if(item==projectBrushes_.end())return false;projectBrushes_.erase(item);++projectBrushRevision_;modified_=true;state_=nextState_++;++revision_;++contentRevision_;return true;}
 }
 

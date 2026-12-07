@@ -6,6 +6,8 @@
 #include "ui/paint_event.h"
 #include "ui/graphics.h"
 #include <cstdlib>
+#include "os/skia/skia_surface.h"
+#include "include/core/SkColorFilter.h"
 namespace moon {
 void TimelineButton::setParentPainted(){
   timelineParentPainted=true;
@@ -40,9 +42,12 @@ gfx::Rect TimelineButton::trailingControl(gfx::Rect row,int index,int scale){
   const int width=controlWidth*scale;
   return {row.x2()-(index+1)*width,row.y,width,row.h};
 }
-void TimelineButton::paintTimelineContent(ui::Graphics& g,gfx::Rect rc,gfx::Point physicalOffset,int celOpacity,bool gridBorder) {
+void TimelineButton::paintTimelineContent(ui::Graphics& g,gfx::Rect rc,gfx::Point physicalOffset,int celOpacity,bool gridBorder,bool backgroundProvided) {
+  // The parent supplies the exact opaque base and one shared grid. Empty
+  // inactive cells have no remaining primitives or animation state to paint.
+  if(backgroundProvided&&!active&&!timelineSelected&&!timelineBackgroundHover&&!hasMouse()&&!isSelected()&&icon.empty()&&caption.empty()&&!timelineImage&&(!timelineCel||celOpacity==0)&&!timelineDisplayColor&&!timelineMaskCell)return;
   UiPaintScale scale(g,physicalOffset);
-    const bool row=skinStyle=="timeline-row";g.saveClip();if(!gridBorder){auto inside=rc;inside.x+=1;inside.y+=1;inside.w=std::max(0,inside.w-1);inside.h=std::max(0,inside.h-1);g.clipRect(inside);}const auto materialBounds=gridBorder?rc:gfx::Rect(rc.x,rc.y,rc.w+1,rc.h+1);const bool material=skin_.draw(g,row?"timeline.row":"timeline.button",materialBounds);g.restoreClip();if(!material)g.fillRect(skin_[row?"timelineBackground":"panel"],rc);
+    const bool row=skinStyle=="timeline-row";g.saveClip();if(!gridBorder){auto inside=rc;inside.x+=1;inside.y+=1;inside.w=std::max(0,inside.w-1);inside.h=std::max(0,inside.h-1);g.clipRect(inside);}const auto materialBounds=gridBorder?rc:gfx::Rect(rc.x,rc.y,rc.w+1,rc.h+1);const bool material=backgroundProvided||skin_.draw(g,row?"timeline.row":"timeline.button",materialBounds);g.restoreClip();if(!material)g.fillRect(skin_[row?"timelineBackground":"panel"],rc);
     // Timeline states tint only the cell interior; grid and glyphs stay intact.
     if(row){
       const auto target=isSelected()?"active":(timelineBackgroundHover||hasMouse())?"hover":active?"active":"normal";
@@ -71,7 +76,20 @@ void TimelineButton::paintTimelineContent(ui::Graphics& g,gfx::Rect rc,gfx::Poin
       if(displayAlpha)g.fillRect(gfx::rgba(displayColor&255,(displayColor>>8)&255,(displayColor>>16)&255,displayAlpha),textBounds);
     }
     if(!row && !material){g.drawRect(skin_["timelineGrid"],rc);g.drawRect(skin_["timelineEdge"],gfx::Rect(rc.x+1,rc.y+1,rc.w-2,rc.h-2));}
-    if(iconSkin && !icon.empty())iconSkin->draw(g,icon+(isEnabled()&&(active||timelineSelected||timelineBackgroundHover||isSelected())?"":"-disabled"),gfx::Rect(rc.x+1+(rc.w-12)/2,rc.y+1+(rc.h-12)/2,11,11),true);
+    if(iconSkin && !icon.empty()){
+      const bool inherited=(hasProperty("moonsprite.inherited-hidden-eye")||hasProperty("moonsprite.inherited-locked-control"));
+      const auto ink=inherited?skin_["muted"]:timelineEmphasisInk(skin_,active||timelineSelected);
+      const gfx::Rect glyph(rc.x+1+(rc.w-12)/2,rc.y+1+(rc.h-12)/2,11,11);
+      // Reuse the sheet alpha and the same emphasis ink as the adjacent name.
+      const bool leading=row||icon=="eye"||icon=="eyeOff"||icon=="lock"||icon=="unlock"||icon=="animation-auto-link-on"||icon=="animation-auto-link-off"||icon=="folder"||icon=="folderOpen";
+      if(auto surface=dynamic_cast<os::SkiaSurface*>(g.getInternalSurface());surface&&leading){
+        g.saveClip();g.clipRect(glyph);
+        auto& canvas=surface->canvas();const int saved=canvas.getSaveCount();SkPaint tint;
+        tint.setAlphaf((isEnabled()?1.f:.42f)*(inherited?.25f:1.f));
+        tint.setColorFilter(SkColorFilters::Blend(SkColorSetARGB(gfx::geta(ink),gfx::getr(ink),gfx::getg(ink),gfx::getb(ink)),SkBlendMode::kSrcIn));
+        canvas.saveLayer(nullptr,&tint);iconSkin->draw(g,icon,glyph,true);canvas.restoreToCount(saved);g.restoreClip();
+      }else iconSkin->draw(g,icon+(isEnabled()&&(active||timelineSelected||timelineBackgroundHover||isSelected())?"":"-disabled"),glyph,true);
+    }
     if(timelineCel&&celOpacity>0){
       const gfx::Rect marker(rc.x+(rc.w-7)/2+1,rc.y+(rc.h-7)/2+1,7,7);
       skin_.draw(g,"timeline.dot",marker,true,celOpacity);

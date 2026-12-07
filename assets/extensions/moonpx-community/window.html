@@ -1,0 +1,71 @@
+<meta charset="utf-8">
+<script>
+// Uses shared native FormWindow / PixelDialog and native image controls.
+const coverSize=220, spacing=2, minimumContentWidth=176;
+let current=null,cover='',coverSource='',coverTask=null;
+const fit={customFooter:true,fitContent:true,minimumContentSize:true,padding:spacing};
+const done=(label='完成')=>({id:'done',type:'button',compact:true,tooltip:false,label,gapAfter:0,action:{type:'close-daily'}});
+const layout=(id,type,label,gapAfter=spacing)=>({id,type,compact:true,align:'center',label,gapAfter});
+async function render(requestId) {
+  const a=current.artwork;
+  const nodes=[
+    {id:'cover-row',type:'row',compact:true,align:'center',children:[
+      {id:'preview',type:'image',src:cover,label:a.title,tooltip:false,width:coverSize,height:coverSize,gapAfter:spacing}
+    ]},
+    layout('title','heading',a.title),
+    layout('meta','text',a.author+' · '+(a.time||current.date)),
+    ...(current.status?[layout('status','text',current.status)]:[]),
+    {id:'actions',type:'row',compact:true,align:'center',children:[
+      {id:'link',type:'button',compact:true,tooltip:false,label:'作品链接',gapAfter:0,action:{type:'open-link'}},
+      {id:'open',type:'button',compact:true,tooltip:false,label:'在画布中打开',gapAfter:0,action:{type:'open-artwork'}},
+      done()
+    ]}
+  ];
+  await moonsprite.window.postMessage({type:'ui-state',...fit,contentWidth:coverSize,nodes,...(requestId?{result:{requestId}}:{})});
+  await moonsprite.window.postMessage({type:'daily-visible',token:current.token});
+}
+async function loadingView(message) {
+  await moonsprite.window.postMessage({type:'ui-state',...fit,contentWidth:minimumContentWidth,nodes:[
+    layout('loading','text',message.status||'加载中…'),
+    {id:'cancel-row',type:'row',compact:true,align:'center',children:[done('关闭')]}
+  ],...(message.requestId?{result:{requestId:message.requestId}}:{})});
+}
+moonsprite.window.onMessage(async message=>{
+  if(message.type==='daily-ping'){await moonsprite.window.postMessage({type:'daily-ready'});return;}
+  if(message.type==='daily-model'){
+    if(!message.artwork){current=message;await loadingView(message);return;}
+    current=message;
+    const source=message.coverData||message.src||message.cover;
+    if(!message.cover&&coverSource!==source)await loadingView({status:'加载封面…'});
+    try{
+      if(message.cover){cover=message.cover;coverSource=source;}
+      else if(coverSource!==source){
+        if(coverTask?.source!==source){
+          const prepare=async()=>{
+            const src=message.coverData?(await moonsprite.images.decode(message.coverData,false)).src:message.src;
+            return moonsprite.images.cover({src,size:coverSize});
+          };
+          coverTask={source,promise:prepare()};
+        }
+        const task=coverTask;
+        let result;
+        try{result=await task.promise;}finally{if(coverTask===task)coverTask=null;}
+        if(current!==message)return;
+        cover=result;coverSource=source;
+        await moonsprite.window.postMessage({type:'daily-cover-ready',token:message.token,cover});
+      }
+      if(current===message)await render(message.requestId);
+    }
+    catch(error){
+      if(current!==message)return;
+      await loadingView({status:'作品图片解码失败，请关闭后手动重试。',requestId:message.requestId});
+      await moonsprite.window.postMessage({type:'daily-preview-error',token:message.token});
+    }
+    return;
+  }
+  if(message.type==='open-link'&&current){try{await moonsprite.window.openExternal(current.artwork.url);await render(message.requestId);}catch(error){current.status='打开链接失败：'+String(error.message||error);await render(message.requestId);}return;}
+  if(message.type==='close-daily'){await moonsprite.window.close();return;}
+  if(message.type==='open-artwork'&&current)await moonsprite.window.postMessage({type:'daily-import',token:current.token,requestId:message.requestId});
+});
+moonsprite.window.postMessage({type:'daily-ready'});
+</script>

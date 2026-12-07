@@ -2,8 +2,10 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Web.Http.h>
+#include <winrt/Windows.Web.Http.Headers.h>
 #include <winrt/Windows.Web.Http.Filters.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Security.Cryptography.h>
 #include <atomic>
 #include <vector>
 #include <cwctype>
@@ -105,6 +107,9 @@ inline NetworkTask startNetworkRequest(std::wstring requestId,std::wstring encod
     if(method==L"GET"||method==L"HEAD")throw std::invalid_argument("GET/HEAD 请求不能包含 body。");
     body=winrt::hstring(networkScalarString(std::wstring(params.GetNamedString(L"body"))));
    }
+   JsonObject customHeaders;if(params.HasKey(L"headers"))customHeaders=params.GetNamedObject(L"headers");
+   for(const auto& item:customHeaders){auto key=std::wstring(item.Key());for(auto& c:key)c=std::towlower(c);if(key!=L"authorization"&&key!=L"idempotency-key"&&key!=L"content-type")throw std::invalid_argument("不支持的自定义请求头。");const auto text=item.Value().GetString();if(text.size()>8192||std::wstring(text).find_first_of(L"\r\n")!=std::wstring::npos)throw std::invalid_argument("请求头无效。");}
+   for(const auto& item:customHeaders){auto key=std::wstring(item.Key());for(auto& c:key)c=std::towlower(c);if(key==L"authorization"&&uri.SchemeName()!=L"https")throw std::invalid_argument("授权请求必须使用HTTPS。");}
    auto wait=[&](const auto& operation){
     while(operation.Status()==winrt::Windows::Foundation::AsyncStatus::Started){
      if(*cancelled||std::chrono::steady_clock::now()>=deadline){operation.Cancel();throw std::runtime_error(*cancelled?"扩展网络请求已取消。":"扩展网络请求超时。");}
@@ -118,9 +123,17 @@ inline NetworkTask startNetworkRequest(std::wstring requestId,std::wstring encod
     checkNetworkCancelled(cancelled);if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error("扩展网络请求超时。");
     HttpRequestMessage request(HttpMethod(method),uri);
     if(body)request.Content(HttpStringContent(*body,winrt::Windows::Storage::Streams::UnicodeEncoding::Utf8,L"text/plain"));
+    if(params.HasKey(L"file")){
+     if(method!=L"POST"||uri.SchemeName()!=L"https")throw std::invalid_argument("文件上传必须使用HTTPS POST。");
+     const auto file=params.GetNamedObject(L"file");const auto encoded=file.GetNamedString(L"base64");if(encoded.size()>13333336)throw std::invalid_argument("上传文件超限。");auto data=winrt::Windows::Security::Cryptography::CryptographicBuffer::DecodeFromBase64String(encoded);if(!data.Length()||data.Length()>10000000)throw std::invalid_argument("上传文件超限。");
+     auto type=file.GetNamedString(L"mimeType",L"image/png");if(type!=L"image/png"&&type!=L"image/gif")throw std::invalid_argument("上传格式不支持。");
+     HttpBufferContent content(data);content.Headers().ContentType(winrt::Windows::Web::Http::Headers::HttpMediaTypeHeaderValue(type));HttpMultipartFormDataContent multipart;multipart.Add(content,L"file",type==L"image/gif"?L"artwork.gif":L"artwork.png");request.Content(multipart);
+    }
+    for(const auto& item:customHeaders){auto key=std::wstring(item.Key());for(auto& c:key)c=std::towlower(c);if(key==L"content-type"){if(!request.Content()||params.HasKey(L"file"))throw std::invalid_argument("Content-Type与请求内容不匹配。");request.Content().Headers().ContentType(winrt::Windows::Web::Http::Headers::HttpMediaTypeHeaderValue(item.Value().GetString()));}else if(!request.Headers().TryAppendWithoutValidation(item.Key(),item.Value().GetString()))throw std::invalid_argument("请求头无效。");}
     response=wait(client.SendRequestAsync(request,HttpCompletionOption::ResponseHeadersRead));
     const auto status=unsigned(response.StatusCode());
     if((status!=301&&status!=302&&status!=303&&status!=307&&status!=308)||!response.Headers().HasKey(L"Location"))break;
+    if(customHeaders.Size()||params.HasKey(L"file"))throw std::runtime_error("授权或上传请求不允许重定向。");
     if(redirects==20)throw std::runtime_error("扩展网络请求重定向次数超过限制。");
     winrt::Windows::Foundation::Uri next(uri.AbsoluteUri(),response.Headers().Lookup(L"Location"));
     if(next.SchemeName()!=L"http"&&next.SchemeName()!=L"https")throw std::invalid_argument("扩展网络请求仅支持 HTTP(S)。");

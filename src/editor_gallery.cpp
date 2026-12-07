@@ -28,6 +28,35 @@ void Editor::deleteGalleryProject(const std::string& path,int verify){
  }catch(const std::exception& e){configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));status_=preferenceMessage(*this,U"home.deleteFailed")+U" "+unicodeText(e.what());}requestFocus();refresh();
 }
 void Editor::smokeGallery(){
+ if(std::getenv("MOONSPRITE_SCROLL_PERFORMANCE")){
+  smoke_=true;homeOpen_=true;documentOpen_=false;pending_=Pending::None;homeSection_=0;homeSectionId_="recent";ui_motion::configure(ui_motion::Level::Off);
+  setBounds({0,0,1280,960});refresh();
+  std::vector<recent::Project> items;for(int i=0;i<10000;++i)items.push_back({"scroll-fixture-"+std::to_string(i)+".moonsprite",i,false});
+  recentPane_->setRecovery(false);recentPane_->setGallery(true);recentPane_->setDensity(1);recentPane_->setProjects(items,{},false);recentPane_->setActive(true);
+  auto* bar=recentPane_->smokeScrollBar();
+  std::filesystem::create_directories("build/test-tmp");std::ofstream report("build/test-tmp/scroll-performance.txt");
+  auto drain=[&]{manager()->dispatchMessages();manager()->flushRedraw();manager()->dispatchMessages();};drain();
+  auto frame=[&]{auto* surface=display()->nativeWindow()->surface();os::SurfaceLock lock(surface);std::vector<gfx::Color> pixels;auto area=recentPane_->bounds();for(int y=area.y;y<area.y2();++y)for(int x=area.x;x<area.x2();++x)pixels.push_back(surface->getPixel(x,y));return pixels;};
+  for(int density:{0,1,2}){
+   recentPane_->setDensity(density);recentPane_->smokeScrollTo(0);drain();std::vector<double> times;
+   for(int i=0;i<24;++i){const auto start=std::chrono::steady_clock::now();for(int n=0;n<8;++n){auto* event=new ui::MouseMessage(ui::kMouseWheelMessage,os::PointerType::Mouse,ui::kButtonNone,ui::kKeyNoneModifier,bar->bounds().center(),gfx::Point(0,1));event->setDisplay(display());event->setRecipient(bar);manager()->enqueueMessage(event);}drain();times.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count());
+    const auto before=frame();recentPane_->invalidate();drain();if(before!=frame())throw std::runtime_error("Scrolled project cards differ from full redraw");
+   }
+   std::sort(times.begin(),times.end());report<<"density="<<density<<" batch8_median_ms="<<times[12]<<" max_ms="<<times.back()<<" controls="<<recentPane_->controlRows()<<std::endl;
+   if(recentPane_->controlRows()>128||recentPane_->smokeScroll()<=0)throw std::runtime_error("Project scroll failed to advance or virtualize");
+  }
+  const auto original=bar->changed;int updates=0;bar->changed=[&](int value){++updates;if(original)original(value);};
+  auto pointer=[&](ui::MessageType type,gfx::Point point){auto* event=new ui::MouseMessage(type,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,point);event->setDisplay(display());event->setRecipient(bar);manager()->enqueueMessage(event);};
+  const auto thumb=bar->thumbBounds().center();pointer(ui::kMouseDownMessage,thumb);drain();updates=0;
+  for(int i=1;i<=32;++i)pointer(ui::kMouseMoveMessage,thumb+gfx::Point(0,i));
+  pointer(ui::kSetCursorMessage,thumb+gfx::Point(0,32));drain();
+  if(!std::getenv("MOONSPRITE_SCROLL_EAGER_REFERENCE")&&updates!=1)throw std::runtime_error("Scrollbar drag did not coalesce to one content update");
+  const int endpoint=recentPane_->smokeScroll();pointer(ui::kMouseUpMessage,thumb+gfx::Point(0,32));drain();
+  if(recentPane_->smokeScroll()!=endpoint||bar->hasCapture())throw std::runtime_error("Scrollbar release lost endpoint/capture");
+  bar->changed=original;
+  recentPane_->setActive(false);report<<"scroll_pixels_and_virtualization=pass\n";return;
+ }
+
  smoke_=true;pending_=Pending::None;documentOpen_=false;homeOpen_=true;homeSection_=1;homeSectionId_="gallery";
  recentSettingsOverride_=assets_.parent_path()/("gallery-ui-test-owned-"+std::to_string(recent::now()));std::filesystem::create_directories(galleryDirectory());std::ofstream(recentSettingsOverride_/"test-owned.marker")<<"Gallery UI test only";
  auto check=[](bool v,const char* why){if(!v)throw std::runtime_error(why);};auto wait=[&]{const auto deadline=GetTickCount64()+10000;while(galleryLoading_&&GetTickCount64()<deadline){galleryTick();Sleep(5);}check(!galleryLoading_&&galleryError_.empty(),"Background gallery list completion");refresh();};
@@ -44,7 +73,7 @@ void Editor::smokeGallery(){
  deleteGalleryProject(first.u8string(),3);check(!std::filesystem::exists(first)&&galleryProjects_.size()==2&&std::none_of(homeRecent_.begin(),homeRecent_.end(),[&](const auto& p){return p.path==first.u8string();})&&galleryPins_.empty(),"Confirmed delete removes only file, recent and gallery pin");
  const auto example=galleryDirectory()/gallery::exampleName;deleteGalleryProject(example.u8string(),3);check(gallery::read(galleryMarker())=="deleted","Example delete records opt out");loadHomeSection();wait();check(galleryProjects_.size()==1&&!std::filesystem::exists(example),"Refresh never reinstalls deleted example");
  recentPane_->smokeOpen(0);check(sameProjectPath(currentPath(),second)&&currentDocument().width()==3,"Gallery actual open callback");showHome(true);wait();
- auto saved=galleryProjects_;std::vector<recent::Project> many;for(int i=0;i<10000;++i)many.push_back({(galleryDirectory()/(std::to_string(i)+".moonsprite")).u8string(),i,false});recentPane_->setProjects(many,{},false);recentPane_->setDensity(0);recentPane_->smokeScrollTo(5000*36*uiScale);check(recentPane_->count()==10000&&recentPane_->controlRows()<128,"Gallery controls bounded by visible viewport");auto pinCallback=recentPane_->pin;std::string clicked;recentPane_->pin=[&](const std::string& p){clicked=p;};recentPane_->smokePin(5000);check(clicked==many[5000].path,"Recycled card callback resolves full record index");recentPane_->pin=pinCallback;recentPane_->setDensity(1);recentPane_->setProjects(saved,{},false);recentPane_->smokeScrollTo(0);
+ auto saved=galleryProjects_;std::vector<recent::Project> many;for(int i=0;i<10000;++i)many.push_back({(galleryDirectory()/(std::to_string(i)+".moonsprite")).u8string(),i,false});recentPane_->setProjects(many,{},false);recentPane_->setDensity(0);recentPane_->smokeScrollTo(5000*23*uiScale);check(recentPane_->count()==10000&&recentPane_->controlRows()<128,"Gallery controls bounded by visible viewport");auto pinCallback=recentPane_->pin;std::string clicked;recentPane_->pin=[&](const std::string& p){clicked=p;};recentPane_->smokePin(5000);check(clicked==many[5000].path,"Recycled card callback resolves full record index");recentPane_->pin=pinCallback;recentPane_->setDensity(1);recentPane_->setProjects(saved,{},false);recentPane_->smokeScrollTo(0);
  loadHomeSection();homeSection_=0;loadHomeSection();Sleep(30);galleryTick();check(homeSection_==0&&recentPane_->count()!=10000,"Background gallery result cannot replace recent view");homeSection_=1;loadHomeSection();wait();
 }
 }

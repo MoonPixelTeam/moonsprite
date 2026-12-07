@@ -1,0 +1,42 @@
+{
+  "date": "2026-12-06",
+  "timezone": "Asia/Shanghai",
+  "originalRank": 1,
+  "selection": "first-authorized-in-locked-daily-top-10",
+  "artwork": {
+    "id": "322863085863964672",
+    "title": "千年之旅 神光",
+    "description": "😊",
+    "author": {
+      "id": "226194746551439360",
+      "nickname": "秋鱼"
+    },
+    "url": "https://moonpx.art/artwork/322863085863964672",
+    "image": {
+      "url": "https://moonpx.art/api/community/daily-best/image?date=2026-12-06&artworkId=322863085863964672&imageId=322863095707996160&variant=original",
+      "mimeType": "image/png",
+      "width": 3840,
+      "height": 3840,
+      "bytes": 161535,
+      "sha256": "c4cdabf4c5ba1a857647e7f8c32898322fe28456411735a701a7e9501450c0d0"
+    },
+    "importImage": {
+      "url": "https://moonpx.art/api/community/daily-best/image?date=2026-12-06&artworkId=322863085863964672&imageId=322863095707996160&variant=import",
+      "mimeType": "image/png",
+      "width": 3840,
+      "height": 3840,
+      "bytes": 161535,
+      "sha256": "c4cdabf4c5ba1a857647e7f8c32898322fe28456411735a701a7e9501450c0d0"
+    },
+    "animatedSource": false,
+    "authorization": {
+      "downloadAllowed": true,
+      "displayAllowed": true,
+      "license": "allow-with-attribution",
+      "originalityType": "original",
+      "attributionRequired": true,
+      "attribution": "秋鱼 · 千年之旅 神光 · https://moonpx.art/artwork/322863085863964672",
+      "notice": "作者允许下载和规范转载。展示时须保留作者署名、作品标题及原作链接。下载或导入不代表取得任意转载、商用、再授权或二次创作许可；其他用途需另行确认权利。动画仅导入首帧。"
+    }
+  }
+}

@@ -1,4 +1,5 @@
 #pragma once
+#include "raster_memory.h"
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -9,7 +10,7 @@ namespace moon::project {
 using Bytes=std::vector<std::uint8_t>;
 enum class ErrorKind { Corrupt, Unsupported, Limit };
 struct Error:std::runtime_error { ErrorKind kind; Error(ErrorKind k,const std::string& message):std::runtime_error(message),kind(k) {} };
-struct Limits { std::size_t archiveBytes=256u*1024*1024,expandedBytes=256u*1024*1024,manifestBytes=8u*1024*1024,maxEntries=100000; bool ignoreDirectoryExpandedBytes=false,decodeCp437Names=false; };
+struct Limits { std::size_t archiveBytes=raster_memory::byteLimit(),expandedBytes=raster_memory::byteLimit(),manifestBytes=raster_memory::byteLimit(),maxEntries=100000; bool ignoreDirectoryExpandedBytes=false,decodeCp437Names=false; };
 struct ZipEntry { std::string rawName;std::uint16_t flags=0,method=0;std::uint32_t crc=0,size=0,compressed=0,offset=0,externalAttributes=0;std::uint16_t madeBy=0; };
 // Reads memory only: never extracts filenames onto the filesystem.
 class Archive {

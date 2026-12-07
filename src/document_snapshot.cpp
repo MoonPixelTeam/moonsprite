@@ -3,9 +3,9 @@
 #include <algorithm>
 #include <type_traits>
 namespace moon {
-DocumentSnapshot::DocumentSnapshot(const Document& d,std::string newProjectId)
+DocumentSnapshot::DocumentSnapshot(const Document& d,std::string newProjectId,bool allowActivePreview)
  :raster_(d.timeline().state()),identity_(d.identity()),revision_(d.revision()),contentRevision_(d.contentRevision()),width_(d.width()),height_(d.height()),loop_(d.animationLoop()),projectId_(d.projectId().empty()?std::move(newProjectId):d.projectId()),layer_(d.layer().id),frame_(d.frame().id),name_(d.name()),palette_(d.palette()),symmetry_(d.storedSymmetryCenter()),archive_(d.sourceArchive()){
-  pixelFormat_=d.pixelFormat();colorMode_=d.colorMode();outline_=d.outlineSettings();panel_=d.layerPanelState();timelapse_=d.timelapseSettings();references_=d.referenceImages();canvasReferences_=d.canvasReferences();slices_=d.slices();information_=d.projectInformation();
+  allowActivePreview_=allowActivePreview;pixelFormat_=d.pixelFormat();colorMode_=d.colorMode();outline_=d.outlineSettings();panel_=d.layerPanelState();timelapse_=d.timelapseSettings();references_=d.referenceImages();canvasReferences_=d.canvasReferences();slices_=d.slices();information_=d.projectInformation();
   showPixelGrid_=d.showPixelGrid();showCustomGrid_=d.showCustomGrid();customGrid_=d.customGrid();
   for(const auto& resource:d.projectBrushes()){
     ProjectBrushResource copy;copy.metadata=resource.metadata;const auto& b=resource.brush;
@@ -16,7 +16,7 @@ DocumentSnapshot::DocumentSnapshot(const Document& d,std::string newProjectId)
   for(const auto& layer:layers)layerGeometry_.emplace(layer.id,d.displayedLayerGeometry(layer.id));
 }
 bool DocumentSnapshot::matches(const Document& d)const{
-  if(d.active()||identity_!=d.identity()||revision_!=d.revision()||contentRevision_!=d.contentRevision())return false;
+  if((!allowActivePreview_&&d.active())||identity_!=d.identity()||revision_!=d.revision()||contentRevision_!=d.contentRevision())return false;
   const auto center=d.storedSymmetryCenter();
   if(pixelFormat_!=d.pixelFormat()||colorMode_!=d.colorMode()||symmetry_.x!=center.x||symmetry_.y!=center.y||
      loop_!=d.animationLoop()||showPixelGrid_!=d.showPixelGrid()||showCustomGrid_!=d.showCustomGrid()||!(customGrid_==d.customGrid()))return false;
@@ -36,7 +36,7 @@ bool DocumentSnapshot::advance(const Document& d,std::chrono::steady_clock::time
 DocumentSnapshot::Progress DocumentSnapshot::advanceChecked(const Document& d,std::chrono::steady_clock::time_point deadline){
   const bool allowProgress=std::chrono::steady_clock::now()<deadline;
   if(!allowProgress&&!complete_){
-    if(d.active()||identity_!=d.identity()||revision_!=d.revision()||contentRevision_!=d.contentRevision())return Progress::SourceChanged;
+    if((!allowActivePreview_&&d.active())||identity_!=d.identity()||revision_!=d.revision()||contentRevision_!=d.contentRevision())return Progress::SourceChanged;
     return Progress::Pending;
   }
   if(!matches(d))return Progress::SourceChanged;

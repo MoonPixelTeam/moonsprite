@@ -7,6 +7,14 @@
 using namespace moon::extension;using namespace winrt::Windows::Data::Json;
 void check(bool value,const char* message){if(!value)throw std::runtime_error(message);}
 int wmain(int argc,wchar_t** argv){winrt::init_apartment();try{
+ if(argc==3&&std::wstring(argv[1])==L"--moonpx-hash"){
+  std::ifstream input(std::filesystem::path(argv[2]),std::ios::binary);check(bool(input),"Moonpx runtime missing");std::string html{std::istreambuf_iterator<char>(input),{}};
+  JsEngine engine;for(const auto& script:runtimeScripts(html))engine.evaluate(script.source,"moonpx-runtime",script.module);
+  engine.evaluate(R"JS((async()=>{const bytes=Array(2097152).fill(0);const value=await sha256(bytes);if(value!=='5647f05ec18958947d32874eeb788fa396a05d0bab7c1b71f112ceb7e9b31eee')throw Error('SHA mismatch');const encoded=await base64(bytes);if(encoded.length!==2796204)throw Error('Base64 length');console.log('moonpx-large-image-passed');})())JS","moonpx-large-test");
+  const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(120);bool passed=false;
+  while(std::chrono::steady_clock::now()<deadline&&!passed){engine.pump(std::chrono::steady_clock::now()+std::chrono::milliseconds(5));for(const auto& message:engine.takeMessages())if(message.json.find("moonpx-large-image-passed")!=std::string::npos)passed=true;std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+  check(passed,"Moonpx 2MiB processing timeout");std::cout<<"Moonpx 2MiB SHA-256/base64 passed production QuickJS time limits\n";return 0;
+ }
  const bool wireOnly=argc==3&&std::wstring(argv[1])==L"--wire-only";
  const bool workspaceOnly=argc==3&&std::wstring(argv[1])==L"--workspace-only";
  auto root=(wireOnly||workspaceOnly)?std::filesystem::absolute(std::filesystem::path(argv[0])).parent_path()/(wireOnly?"extension-wire-test-owned":"extension-workspace-test-owned"):std::filesystem::current_path()/"extension-js-test-owned";std::filesystem::create_directories(root);std::ofstream(root/"test-owned.marker")<<"QuickJS runtime fixture";

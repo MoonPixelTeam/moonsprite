@@ -9,6 +9,13 @@ using namespace moon;
 static void require(bool p,const char* m){if(!p)throw std::runtime_error(m);}
 int main(){try{
   {
+    Document source(8,6);source.beginStroke({2,2},0xff123456);source.commitStroke();require(source.beginLayerStyle(),"Style preview begin");
+    DocumentSnapshot save(source);require(!save.matches(source),"Save snapshot accepted active preview");
+    DocumentSnapshot preview(source,{},true);while(!preview.advance(source,std::chrono::steady_clock::now()+std::chrono::seconds(1))){}
+    auto copy=preview.finish();require(copy.canvasPixels()==source.canvasPixels(),"Style snapshot pixels changed");
+    DocumentSnapshot stale(source,{},true);timeline::ColorOverlayStyle style;style.overlayEnabled=true;source.previewLayerStyle(style);require(!stale.matches(source),"Changed style revision accepted");source.cancelLayerStyle();
+  }
+  {
     Document source(512,512);DocumentSnapshot checked(source);
     require(checked.advanceChecked(source,std::chrono::steady_clock::now())==DocumentSnapshot::Progress::Pending,"Expired checked snapshot did not yield");
     source.beginStroke({1,1},0xff123456);source.commitStroke();

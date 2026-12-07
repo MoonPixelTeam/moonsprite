@@ -43,7 +43,7 @@ public:
   liveControl_=new PixelSwitch(f,s,text("common.livePreview"),true,[this](bool v){live_=v;preview_(live_?draft_:baseline_);sync();});liveControl_->iconSkin=&icons_;liveControl_->icon="eye";addChild(liveControl_);
   close_=button(U"",[this]{cancel();});close_->iconSkin=&icons_;close_->icon="close";close_->skinStyle="icon_button";cancel_=button(text("common.cancel"),[this]{cancel();});done_=button(text("common.done"),[this]{done();});sync();
   tips_->addTooltipFor(fields_[0],utf8Text(text("isoViewSettings.stairStepDescription")));
-  tips_->addTooltipFor(fields_[1],utf8Text(text("isoViewSettings.guideOriginX")));tips_->addTooltipFor(fields_[2],utf8Text(text("isoViewSettings.guideOriginY")));
+
   tips_->addTooltipFor(alignment_,utf8Text(alignmentTip()));
   tips_->addTooltipFor(snap_,utf8Text(text("isoViewSettings.snapToGridDescription")));
   for(const auto* key:{"isoViewSettings.stairStep","isoViewSettings.guideLineStyle","isoViewSettings.guideOrigin","isoViewSettings.guideUnitSize","isoViewSettings.guideColor","isoViewSettings.guideThickness"})labelWidth_=std::max(labelWidth_,font_.measure(text(key)));

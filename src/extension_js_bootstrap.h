@@ -41,9 +41,10 @@ inline constexpr const char* jsRuntimeBootstrap=R"MOONJS((() => {
   const api = Object.freeze({
       apiVersion: '1.0.0', call, on, locale: Object.freeze(__moonLocale),
     runtime: domain('runtime', ['getCapabilities', 'getLocale', 'setFileDropTypes']), commands: domain('commands', ['execute']), menus: domain('menus', ['setItems']),
-    ui: domain('ui', ['notify', 'openSettings']), windows: domain('windows', ['open', 'close', 'postMessage', 'setVisible']), workspace: domain('workspace', ['listProjects', 'getActiveProject', 'activateProject']),
-    document: domain('document', ['getSummary', 'getLayers', 'getFrames', 'undo', 'redo']),
+    ui: domain('ui', ['notify', 'openSettings']), windows: domain('windows', ['open', 'close', 'postMessage', 'setVisible']), workspace: domain('workspace', ['listProjects', 'getActiveProject', 'activateProject', 'openImage']),
+    document: domain('document', ['exportImage', 'getSummary', 'getLayers', 'getFrames', 'undo', 'redo']),
     tools: domain('tools', ['getActive', 'setActive']), colors: domain('colors', ['get', 'setPrimary', 'setSecondary']),
+    credentials: domain('credentials', ['get','set','remove']),
     storage: domain('storage', ['get', 'set', 'remove', 'list']), resources: domain('resources', ['read']),
     clipboard: domain('clipboard', ['readText', 'writeText']), notifications: domain('notifications', ['show']),
     network: domain('network', ['fetch']), diagnostics: domain('diagnostics', ['log'])

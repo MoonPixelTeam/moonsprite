@@ -75,7 +75,7 @@ public:
   colorButton_->swatch=source.displayColor.value_or(0);
   addChild(colorButton_);
   close_=new PixelButton(font,skin,text(U"common.close",U"关闭"),[this]{closeWindow(nullptr);});addChild(close_);
-  headerClose_=new PixelButton(font,skin,U"",[this]{closeWindow(nullptr);});headerClose_->iconSkin=&icons;headerClose_->icon="close";headerClose_->skinStyle="icon_button";addChild(headerClose_);tips->addTooltipFor(headerClose_,utf8Text(text(U"common.close",U"关闭")));
+  headerClose_=new PixelButton(font,skin,U"",[this]{closeWindow(nullptr);});headerClose_->iconSkin=&icons;headerClose_->icon="close";headerClose_->skinStyle="icon_button";addChild(headerClose_);
  }
  void onResize(ui::ResizeEvent& ev)override{
   setBoundsQuietly(ev.bounds());const auto r=bounds();const int x=r.x+(labelWidth_+6)*uiScale,w=r.w-(labelWidth_+12)*uiScale;

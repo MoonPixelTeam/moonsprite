@@ -3,7 +3,7 @@
 #include "native_widgets.h"
 #include "native_preferences_language.h"
 #include "lua_script_numeric_widgets.h"
-#include "ui/tooltips.h"
+
 #include "ui/message.h"
 #include "ui/resize_event.h"
 #include <array>
@@ -52,7 +52,7 @@ public:
 
  liveControl_=new PixelSwitch(font,skin,text("common.livePreview"),true,[this](bool value){if(busy_)return;live_=value;schedule();});addChild(liveControl_);liveControl_->iconSkin=&icons_;liveControl_->icon="eye";
  close_=button(U"",[this]{cancel();});close_->iconSkin=&icons_;close_->icon="close";close_->skinStyle="icon_button";
- cancel_=button(text("common.cancel"),[this]{cancel();});apply_=button(text("common.apply"),[this]{this->apply();});auto tips=new ui::TooltipManager;addChild(tips);tips->addTooltipFor(close_,utf8Text(text("common.close")));timer_.Tick.connect([this]{tick();});sync();}
+ cancel_=button(text("common.cancel"),[this]{cancel();});apply_=button(text("common.apply"),[this]{this->apply();});timer_.Tick.connect([this]{tick();});sync();}
  ~PresetFilterDialog(){timer_.stop();if(preview_)preview_(std::nullopt);}
  int preferredWidth()const{return std::max(minimumWidth(),2*choiceWidth()+3*DialogLayout::gap+2*DialogLayout::inset);}
  int preferredHeight(int physicalWidth)const{return requiredHeight(physicalWidth/uiScale)*uiScale;}

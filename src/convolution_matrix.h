@@ -1,4 +1,5 @@
 #pragma once
+#include "raster_memory.h"
 #include "selection_model.h"
 #include "raster_geometry.h"
 #include "raster_color_context.h"
@@ -38,7 +39,7 @@ inline std::optional<std::vector<std::uint32_t>> convolvePixels(const std::vecto
  return cancelled()?std::optional<std::vector<std::uint32_t>>{}:std::optional<std::vector<std::uint32_t>>{std::move(output)};
 }
 struct ConvolutionSurfacePlan{bool dense=false,render=false;raster::Rect64 region;timeline::Surface geometry;};
-inline std::size_t convolutionSurfaceBytes(const timeline::Surface& s){const auto count=std::uint64_t(s.width)*s.height;if(s.width<1||s.height<1||count>64*1024*1024)throw std::length_error("Convolution exceeds surface budget");return std::size_t(count)*sizeof(timeline::Pixel);}
+inline std::size_t convolutionSurfaceBytes(const timeline::Surface& s){const auto count=std::uint64_t(s.width)*s.height;if(s.width<1||s.height<1||count>raster_memory::pixelLimit())throw std::length_error("Convolution exceeds surface budget");return std::size_t(count)*sizeof(timeline::Pixel);}
 inline ConvolutionSurfacePlan planConvolutionSurface(const timeline::Surface& source,int width,int height,const ConvolutionOptions& options,const std::optional<SelectionMask>& selection,const std::function<bool()>& cancelled={},const RasterColorContext* colors=nullptr){
  raster::validate(source);raster::coordinate(std::int64_t(source.offsetX)+source.width);raster::coordinate(std::int64_t(source.offsetY)+source.height);const auto& presets=convolutionPresets();const auto found=std::find_if(presets.begin(),presets.end(),[&](const auto& p){return p.id==options.presetId;});if(found==presets.end())throw std::invalid_argument("Unknown convolution matrix: "+options.presetId);if(width<1||height<1)throw std::invalid_argument("Invalid convolution canvas");
  ConvolutionSurfacePlan plan;auto& g=plan.geometry;g.format=source.format;g.width=source.width;g.height=source.height;g.offsetX=source.offsetX;g.offsetY=source.offsetY;g.storageOriginX=source.storageOriginX;g.storageOriginY=source.storageOriginY;const bool indexed=source.format==timeline::RasterFormat::Indexed;if(indexed&&!colors)throw std::logic_error("Missing convolution palette");const bool placeholder=source.width==1&&source.height==1&&(indexed?source.pixels[0]==0:!(source.pixels[0]>>24));

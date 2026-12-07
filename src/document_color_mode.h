@@ -1,4 +1,5 @@
 #pragma once
+#include "raster_memory.h"
 #include "relative_luminance.h"
 #include "timeline_model.h"
 #include <algorithm>
@@ -58,7 +59,7 @@ template<class Entries> std::vector<VisiblePaletteRemap> visiblePaletteRemaps(co
  for(const auto& cel:state.cels){if(!cel.surface||cel.linkedCelId||cel.runtimeSharedCelId||cel.surface->format!=timeline::RasterFormat::Indexed)continue;const auto& before=*cel.surface;
   if(const auto found=shared.find(before.pixels.identity());found!=shared.end()){auto after=before;after.pixels.share(result[found->second].after.pixels);result.push_back({cel.id,before,std::move(after)});continue;}
   bool changed=false;for(auto value:before.pixels)if(value&&!visible.count(value)){changed=true;break;}if(!changed)continue;
-  const auto cost=before.pixels.size()*sizeof(Pixel)*4ull;if(cost>256ull*1024*1024-bytes)throw std::length_error("Indexed palette remap exceeds native working budget");bytes+=cost;
+  const auto cost=before.pixels.size()*sizeof(Pixel)*4ull;if(cost>raster_memory::byteLimit()-bytes)throw std::length_error("Indexed palette remap exceeds native working budget");bytes+=cost;
   auto after=before;auto& pixels=static_cast<std::vector<Pixel>&>(after.pixels);for(auto& value:pixels)if(value&&!visible.count(value)){auto [it,inserted]=mapped.emplace(value,0);if(inserted)it->second=Pixel(paletteColorIdForCanvas(entries,order,value<=Pixel(std::numeric_limits<int>::max())?paletteColor(entries,int(value)):0));value=it->second;}
   shared.emplace(before.pixels.identity(),result.size());result.push_back({cel.id,before,std::move(after)});
  }return result;

@@ -63,6 +63,10 @@ public:
    if(overlays_.count(next.id))throw std::invalid_argument("窗口 ID 已用于覆盖层。");
    if(next.presentation==L"dialog"){
     const auto title=options.HasKey(L"title")?options.GetNamedValue(L"title"):WindowValue{nullptr};next.title=truthy(title)?diagnosticString(title):name_;next.form=options.HasKey(L"component")&&options.GetNamedValue(L"component").ValueType()==JsonValueType::String&&options.GetNamedString(L"component")==L"form";
+    if(next.form){
+     next.width=std::clamp(number(options,L"width",560,false),360.,1200.);
+     next.height=std::clamp(number(options,L"height",600,false),180.,1200.);
+    }
     services_.open(next);dialog_=next;embedded_.insert(next.id);return;
    }
    next.presentation=L"native";

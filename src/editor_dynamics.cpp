@@ -9,6 +9,11 @@ namespace {
 
 // State belongs to the popup, not the document. Keep the original range and
 // telemetry; adapting the React panel must not change the stroke resolver.
+constexpr int inset=DialogLayout::inset,gap=DialogLayout::gap,group=DialogLayout::group;
+constexpr int mappingColumnY=DialogLayout::bodyTop+UiSpacing::labelHeight+gap;
+constexpr int mappingRowsY=mappingColumnY+UiSpacing::labelHeight+gap;
+constexpr int numericWidth=56;
+
 class DynamicsPanelState final:public ui::Property,public ui::Widget {
  ToolPropertyPopup& popup_;
  std::function<bool(gfx::Point)> keepPoint_;
@@ -21,7 +26,7 @@ public:
  std::vector<ui::Widget*> details;
  PixelButton *heading=nullptr,*empty=nullptr,*outputTitle=nullptr,*inputTitle=nullptr,*curveTitle=nullptr,*directionTitle=nullptr;
  ui::Widget* gradient=nullptr;
- int width=300;bool menuActive=false;ui::Widget* menuWidget=nullptr;std::uint64_t document=0;
+ int width=0,effectWidth=0;bool menuActive=false;ui::Widget* menuWidget=nullptr;std::uint64_t document=0;
  DynamicsPanelState(ToolPropertyPopup& popup,std::function<bool(gfx::Point)> point,std::function<bool(ui::Widget*)> focus):ui::Property("moonsprite.dynamics-panel"),ui::Widget(ui::kGenericWidget),popup_(popup),keepPoint_(std::move(point)),keepFocus_(std::move(focus)){
   for(auto type:{ui::kMouseDownMessage,ui::kKeyDownMessage,ui::kFocusLeaveMessage,ui::kFocusEnterMessage})ui::Manager::getDefault()->addMessageFilter(type,this);
  }
@@ -85,26 +90,35 @@ void Editor::syncDynamicsOptions(){
  if(dynamicsEffect_>=0&&!enabled(dynamicsEffect_)){dynamicsEffect_=-1;for(int i=0;i<4;++i)if(enabled(i)&&currentTools().brushDynamics.effects[i].sensor!=dynamics::Sensor::None){dynamicsEffect_=i;break;}}
  const bool active=dynamicsEffect_>=0&&enabled(dynamicsEffect_)&&currentTools().brushDynamics.effects[dynamicsEffect_].sensor!=dynamics::Sensor::None;
  const bool gradient=active&&dynamicsEffect_==2;
- int y=64;const int width=state->width,col=(width-18)/2,labelWidth=std::max(56,col-74);
- for(int i=0;i<4;++i){const bool visible=!currentTools().smoothTool||i==0||i==3;state->rows[i]->setVisible(visible);if(visible)popup.place(state->rows[i],{6,y,width/3-8,18});for(int sensor=0;sensor<2;++sensor){auto button=dynamicsMatrix_[i][sensor];button->setVisible(visible);button->setEnabled(enabled(i));button->active=active&&dynamicsEffect_==i&&int(currentTools().brushDynamics.effects[i].sensor)==sensor+1;button->icon=int(currentTools().brushDynamics.effects[i].sensor)==sensor+1?"check":"checkboxUnchecked";if(visible)popup.place(button,{width/3+sensor*(width/3),y,width/3-6,18});}if(visible)y+=20;}
- y+=6;popup.place(state->empty,{6,y,width-12,30});state->empty->setVisible(!active);for(auto widget:state->details)widget->setVisible(active);
+ int y=mappingRowsY;
+ const int width=state->width,body=width-2*inset,col=(body-gap)/2;
+ const int sensorX=inset+state->effectWidth+gap,sensorWidth=(width-inset-sensorX-gap)/2;
+ const int labelWidth=col-numericWidth-gap;
+ for(int i=0;i<4;++i){const bool visible=!currentTools().smoothTool||i==0||i==3;state->rows[i]->setVisible(visible);if(visible)popup.place(state->rows[i],{inset,y,state->effectWidth,textControlHeight});for(int sensor=0;sensor<2;++sensor){auto button=dynamicsMatrix_[i][sensor];button->setVisible(visible);button->setEnabled(enabled(i));button->active=active&&dynamicsEffect_==i&&int(currentTools().brushDynamics.effects[i].sensor)==sensor+1;button->icon=int(currentTools().brushDynamics.effects[i].sensor)==sensor+1?"check":"checkboxUnchecked";if(visible){const int x=sensorX+sensor*(sensorWidth+gap);popup.place(button,{x,y,sensor?width-inset-x:sensorWidth,textControlHeight});}}if(visible)y+=DialogLayout::rowStep;}
+ y+=group-gap;popup.place(state->empty,{inset,y,body,textControlHeight});state->empty->setVisible(!active);for(auto widget:state->details)widget->setVisible(active);
  if(active){auto m=currentTools().brushDynamics.effects[dynamicsEffect_];auto heading=t(effectKeys[dynamicsEffect_])+U" × "+t(m.sensor==dynamics::Sensor::Pressure?U"toolOptions.pressureSensorPressure":U"toolOptions.pressureSensorSpeed");
   if(dynamicsEffect_==0){auto range=t(U"toolOptions.pressureSizeRangePixels");auto replace=[&](const std::u32string& token,int v){auto at=range.find(token);if(at!=std::u32string::npos)range.replace(at,token.size(),unicodeText(std::to_string(v)));};const auto size=currentTools().smoothTool?currentTools().smoothBrush.size:activeStrokeBrush().size;replace(U"{min}",std::max(1,dynamics::rounded(size*m.outputMin/100)));replace(U"{max}",std::max(1,dynamics::rounded(size*m.outputMax/100)));heading+=U"  "+range;}
-  state->heading->caption=heading;popup.place(state->heading,{6,y,width-12,18});y+=22;
+  state->heading->caption=heading;popup.place(state->heading,{inset,y,body,UiSpacing::labelHeight});y+=UiSpacing::labelHeight+group;
   state->gradient->setVisible(gradient);dynamicsDitherButton_->setVisible(gradient);
   if(gradient){popup.place(state->gradient,{6,y,width-12,16});y+=20;dynamicsDitherButton_->caption=t(U"toolOptions.pressureGradientDither")+U": "+t(ditherKeys[std::clamp(currentTools().brushDynamics.gradientDither,0,8)]);popup.place(dynamicsDitherButton_,{6,y,width-12,20});y+=24;}
-  popup.place(state->outputTitle,{6,y,width-12,18});y+=20;
+  popup.place(state->outputTitle,{inset,y,body,UiSpacing::labelHeight});y+=UiSpacing::labelHeight+gap;
   const double values[]{m.outputMin,m.outputMax,m.inputMin,m.inputMax};
-  for(int i=0;i<2;++i){popup.place(state->fieldLabels[i],{6,y,labelWidth,18});popup.place(dynamicsFields_[i],{width-74,y,68,18});popup.place(state->output[i],{labelWidth+12,y,width-labelWidth-92,18});y+=22;}
-  popup.place(state->inputTitle,{6,y,width-12,18});y+=18;
+  for(int i=0;i<2;++i){popup.place(state->fieldLabels[i],{inset,y,labelWidth,textControlHeight});popup.place(dynamicsFields_[i],{width-inset-numericWidth,y,numericWidth,textControlHeight});popup.place(state->output[i],{inset+labelWidth+gap,y,body-labelWidth-numericWidth-2*gap,textControlHeight});y+=DialogLayout::rowStep;}
+  y+=group-gap;popup.place(state->inputTitle,{inset,y,body,UiSpacing::labelHeight});y+=UiSpacing::labelHeight+gap;
   for(auto child:popup.children())if(auto range=dynamic_cast<BrushDynamicsRange*>(child)){popup.place(range,{6,y,width-12,32});range->refresh();}y+=34;
-  for(int i=2;i<4;++i){const int x=6+(i-2)*(col+6);popup.place(state->fieldLabels[i],{x,y,labelWidth,18});popup.place(dynamicsFields_[i],{x+col-68,y,68,18});}y+=24;
+  for(int i=2;i<4;++i){const int x=inset+(i-2)*(col+gap);popup.place(state->fieldLabels[i],{x,y,labelWidth,textControlHeight});popup.place(dynamicsFields_[i],{x+col-numericWidth,y,numericWidth,textControlHeight});}y+=textControlHeight+group;
   for(int i=0;i<4;++i){auto field=dynamicsFields_[i];const double lo=i<2?(dynamicsEffect_==3?-180:0):0;const double hi=i<2?(dynamicsEffect_==3?180:100):(m.sensor==dynamics::Sensor::Speed?4000:100);field->numericMinimum=i==1?m.outputMin:i==3?m.inputMin:lo;field->numericMaximum=i==0?m.outputMax:i==2?m.inputMax:hi;field->numericStep=i>=2&&m.sensor==dynamics::Sensor::Speed?10:1;field->suffix=i<2?(dynamicsEffect_==3?U"°":U"%"):m.sensor==dynamics::Sensor::Speed?U"px/s":U"%";const auto text=std::to_string(dynamics::rounded(values[i]));if(!field->hasFocus()&&field->text()!=text)field->setText(text);}
   for(int i=0;i<2;++i){auto slider=state->output[i];slider->minimum=int(dynamicsFields_[i]->numericMinimum);slider->maximum=int(dynamicsFields_[i]->numericMaximum);slider->value=dynamics::rounded(values[i]);slider->percentage=dynamicsEffect_!=3;slider->numberSuffix=dynamicsEffect_==3?U"°":U"%";}
-  popup.place(state->curveTitle,{6,y,width-12,18});y+=20;for(int i=0;i<3;++i){dynamicsCurveButtons_[i]->active=int(m.curve)==i;popup.place(dynamicsCurveButtons_[i],{6+i*((width-12)/3),y,(width-12)/3-2,20});}y+=24;
-  popup.place(state->directionTitle,{6,y,width-12,18});y+=20;for(int i=0;i<2;++i){dynamicsDirectionButtons_[i]->active=m.inverse==(i==1);popup.place(dynamicsDirectionButtons_[i],{6+i*(col+6),y,col,20});}y+=24;
- }else{state->gradient->setVisible(false);dynamicsDitherButton_->setVisible(false);y+=34;}
- auto rect=popup.bounds();const int height=(y+6)*uiScale;if(rect.h!=height){rect.h=height;const auto viewport=bounds();rect.y=std::clamp(rect.y,viewport.y,std::max(viewport.y,viewport.y2()-height));popup.setBounds(rect);}popup.invalidate();
+  popup.place(state->curveTitle,{inset,y,body,UiSpacing::labelHeight});y+=UiSpacing::labelHeight+gap;
+  for(int i=0;i<3;++i){
+   dynamicsCurveButtons_[i]->active=int(m.curve)==i;
+   const int available=body-2*gap,start=i*available/3;
+   popup.place(dynamicsCurveButtons_[i],{inset+start+i*gap,y,(i+1)*available/3-start,textControlHeight});
+  }
+  y+=textControlHeight+group;
+  popup.place(state->directionTitle,{inset,y,body,UiSpacing::labelHeight});y+=UiSpacing::labelHeight+gap;for(int i=0;i<2;++i){dynamicsDirectionButtons_[i]->active=m.inverse==(i==1);popup.place(dynamicsDirectionButtons_[i],{inset+i*(col+gap),y,i?body-col-gap:col,textControlHeight});}y+=textControlHeight;
+ }else{state->gradient->setVisible(false);dynamicsDitherButton_->setVisible(false);y+=textControlHeight;}
+ const auto frame=toolPopupBounds(dynamicsButton_,width,y+inset);if(frame!=popup.bounds())popup.setBounds(frame);popup.invalidate();
 }
 void Editor::showDynamicsOptions(bool smokeOnly){
  if(currentDocument().active()||smoothDragging_)return;
@@ -112,15 +126,44 @@ void Editor::showDynamicsOptions(bool smokeOnly){
  configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));auto t=[&](const char32_t* key){return preferenceMessage(*this,key);};
  dynamicsPopup_=std::make_unique<ToolPropertyPopup>(skin_,font_,t(U"toolOptions.brushDynamicsSettings"));auto& popup=*dynamicsPopup_;popup.setDisplay(display(),false);popup.setClickBehavior(ui::PopupWindow::ClickBehavior::DoNothingOnClick);popup.setWantFocus(false);popup.setProperty(std::make_shared<ui::Property>("moonsprite.dialog.fixed-size"));
  auto state=std::make_shared<DynamicsPanelState>(popup,[this](gfx::Point point){return canvasViewport().contains(point)||(dynamicsButton_&&dynamicsButton_->bounds().contains(point));},[this](ui::Widget* focus){for(auto w=focus;w;w=w->parent())if(w==dynamicsPopup_.get())return true;return focus==this||focus==dynamicsButton_;});popup.setProperty(state);state->document=currentDocument().identity();
- int width=300;for(auto key:{U"toolOptions.brushDynamicsSettings",U"toolOptions.pressureMappingMatrix",U"toolOptions.pressureGradientDither"})width=std::max(width,font_.measure(t(key))+24);for(auto key:effectKeys)width=std::max(width,3*(font_.measure(t(key))+14));for(auto key:{U"toolOptions.pressureSensorPressure",U"toolOptions.pressureSensorSpeed"})width=std::max(width,3*(font_.measure(t(key))+14));for(auto key:{U"toolOptions.pressureSensorMin",U"toolOptions.pressureSensorMax",U"toolOptions.pressureDirection.direct",U"toolOptions.pressureDirection.inverse"})width=std::max(width,2*(font_.measure(t(key))+90));for(auto key:{U"toolOptions.pressureCurve.soft",U"toolOptions.pressureCurve.linear",U"toolOptions.pressureCurve.hard"})width=std::max(width,3*(font_.measure(t(key))+14));state->width=width;
- popup.setBounds(toolPopupBounds(dynamicsButton_,width,400));auto label=[&](std::u32string text,bool detail=false){auto button=new PixelButton(font_,skin_,std::move(text),[]{});button->labelOnly=true;popup.place(button,{6,24,width-12,18});if(detail)state->details.push_back(button);return button;};
- auto matrixTitle=label(t(U"toolOptions.pressureMappingMatrix"));popup.place(matrixTitle,{6,24,width-12,18});auto pressure=label(t(U"toolOptions.pressureSensorPressure"));popup.place(pressure,{width/3,44,width/3-6,18});auto speed=label(t(U"toolOptions.pressureSensorSpeed"));popup.place(speed,{2*width/3,44,width/3-6,18});
+ int effectWidth=0;
+ for(auto key:effectKeys)effectWidth=std::max(effectWidth,font_.measure(t(key))+2*gap);
+ int sensorWidth=0;
+ for(auto key:{U"toolOptions.pressureSensorPressure",U"toolOptions.pressureSensorSpeed"})
+  sensorWidth=std::max(sensorWidth,font_.measure(t(key))+2*gap);
+ int formLabelWidth=0;
+ for(auto key:{U"toolOptions.pressureOutputMin",U"toolOptions.pressureOutputMax",U"toolOptions.pressureSensorMin",U"toolOptions.pressureSensorMax"})
+  formLabelWidth=std::max(formLabelWidth,font_.measure(t(key))+2*gap);
+ int body=std::max(effectWidth+2*(gap+sensorWidth),2*(formLabelWidth+gap+numericWidth)+gap);
+ for(auto key:{U"toolOptions.brushDynamicsSettings",U"toolOptions.pressureMappingMatrix",U"toolOptions.pressureSelectMapping"})
+  body=std::max(body,font_.measure(t(key))+2*gap);
+ for(auto key:{U"toolOptions.pressureDirection.direct",U"toolOptions.pressureDirection.inverse"})
+  body=std::max(body,2*(font_.measure(t(key))+12)+gap);
+ for(auto key:{U"toolOptions.pressureCurve.soft",U"toolOptions.pressureCurve.linear",U"toolOptions.pressureCurve.hard"})
+  body=std::max(body,3*(font_.measure(t(key))+12)+2*gap);
+ for(auto key:ditherKeys)
+  body=std::max(body,font_.measure(t(U"toolOptions.pressureGradientDither")+U": "+t(key))+12);
+ const int width=body+2*inset;
+ state->width=width;state->effectWidth=effectWidth;
+ auto label=[&](std::u32string text,bool detail=false){
+  auto button=new PixelButton(font_,skin_,std::move(text),[]{});
+  button->labelOnly=true;button->transparentLabel=true;
+  popup.place(button,{});if(detail)state->details.push_back(button);return button;
+ };
+ auto matrixTitle=label(t(U"toolOptions.pressureMappingMatrix"));
+ popup.place(matrixTitle,{inset,DialogLayout::bodyTop,body,UiSpacing::labelHeight});
+ auto pressure=label(t(U"toolOptions.pressureSensorPressure"));
+ auto speed=label(t(U"toolOptions.pressureSensorSpeed"));
+ const int sensorX=inset+effectWidth+gap,cell=(body-effectWidth-2*gap)/2;
+ pressure->centerCaption=speed->centerCaption=true;
+ popup.place(pressure,{sensorX,mappingColumnY,cell,UiSpacing::labelHeight});
+ popup.place(speed,{sensorX+cell+gap,mappingColumnY,body-effectWidth-2*gap-cell,UiSpacing::labelHeight});
  state->tips.addTooltipFor(pressure,utf8Text(t(U"toolOptions.pressureMappingMatrix")));state->tips.addTooltipFor(speed,utf8Text(t(U"toolOptions.pressureMappingMatrix")));
  dynamicsEffect_=-1;for(int i=0;i<4;++i){const bool eligible=(!currentTools().smoothTool||i==0||i==3)&&!(i==0&&!currentTools().smoothTool&&currentTools().pencilImageBrush&&currentTools().pencilImageBrush->intrinsicSize)&&!(i==2&&currentTools().eraser);if(dynamicsEffect_<0&&eligible&&currentTools().brushDynamics.effects[i].sensor!=dynamics::Sensor::None)dynamicsEffect_=i;
   state->rows[i]=label(t(effectKeys[i]));
   for(int sensor=0;sensor<2;++sensor){auto button=new PixelButton(font_,skin_,U"",[this,i,sensor]{if(!dynamicsMatrix_[i][sensor]->isEnabled())return;const bool wasEnabled=std::any_of(currentTools().brushDynamics.effects.begin(),currentTools().brushDynamics.effects.end(),[](const auto& mapping){return mapping.sensor!=dynamics::Sensor::None;});auto& m=currentTools().brushDynamics.effects[i];const auto chosen=dynamics::Sensor(sensor+1);if(m.sensor==chosen){if(dynamicsEffect_!=i){dynamicsEffect_=i;syncDynamicsOptions();return;}m.sensor=dynamics::Sensor::None;dynamicsEffect_=-1;}else{dynamics::selectSensor(currentTools().brushDynamics,i,chosen);dynamicsEffect_=i;}saveDynamicsPreferences();if(!wasEnabled&&m.sensor!=dynamics::Sensor::None){try{auto next=runtimePreferences_;next.set("cursor.drawingBrushPreviewEnabled","true");if(next.index("cursor.brushPreviewMode.Select")==0)next.set("cursor.brushPreviewMode.Select","3");if(next.values!=runtimePreferences_.values){if(!smoke_||!recentSettingsOverride_.empty()){if(!runtimePreferencesReadable_&&recentSettingsOverride_.empty())throw std::runtime_error("Original preferences unreadable; file preserved");const auto path=(recentSettingsOverride_.empty()?palettePreferencePath().parent_path():recentSettingsOverride_)/"editor-preferences.txt";const auto bytes=next.encode();writeExportBytesAtomic(path,{bytes.begin(),bytes.end()});}runtimePreferences_=std::move(next);invalidateRect(canvasViewport());}}catch(const std::exception& error){status_=unicodeText(error.what());}}syncDynamicsOptions();});button->iconSkin=&toolIcons_;dynamicsMatrix_[i][sensor]=button;popup.place(button,{6,44,30,18});state->tips.addTooltipFor(button,utf8Text(t(effectKeys[i])+U" × "+t(sensor==0?U"toolOptions.pressureSensorPressure":U"toolOptions.pressureSensorSpeed")));}
  }
- auto empty=new PreferenceTextControl<PixelButton>(font_,skin_,t(U"toolOptions.pressureSelectMapping"),[]{});empty->labelOnly=true;popup.place(empty,{6,130,width-12,30});state->empty=empty;
+ auto empty=new PreferenceTextControl<PixelButton>(font_,skin_,t(U"toolOptions.pressureSelectMapping"),[]{});empty->labelOnly=true;empty->transparentLabel=true;popup.place(empty,{});state->empty=empty;
  state->heading=label(U"",true);state->outputTitle=label(t(U"toolOptions.pressureOutputRange"),true);state->inputTitle=label(t(U"toolOptions.pressureSensorRange"),true);state->curveTitle=label(t(U"toolOptions.pressureCurve"),true);state->directionTitle=label(t(U"toolOptions.pressureDirection"),true);
  const char32_t* fields[]{U"toolOptions.pressureOutputMin",U"toolOptions.pressureOutputMax",U"toolOptions.pressureSensorMin",U"toolOptions.pressureSensorMax"};for(int i=0;i<4;++i){state->fieldLabels[i]=label(t(fields[i]),true);auto field=new PixelEntry(font_,skin_);field->numeric=true;field->deferredNumeric=true;field->numericMounted=[this]{return dynamicsPopup_&&dynamicsPopup_->isVisible()&&dynamicsEffect_>=0;};field->numericValue=[this,i]{if(dynamicsEffect_<0)return 0.;const auto& m=currentTools().brushDynamics.effects[dynamicsEffect_];const double values[]{m.outputMin,m.outputMax,m.inputMin,m.inputMax};return values[i];};dynamicsFields_[i]=field;popup.place(field,{6,130,68,18});state->details.push_back(field);auto commit=[this,field,i]{if(dynamicsEffect_<0||!field->isVisible())return;try{std::size_t n;double value=std::stod(field->text(),&n);if(n!=field->text().size()||!std::isfinite(value))return;auto& m=currentTools().brushDynamics.effects[dynamicsEffect_];double* values[]{&m.outputMin,&m.outputMax,&m.inputMin,&m.inputMax};*values[i]=std::clamp(value,field->numericMinimum,field->numericMaximum);saveDynamicsPreferences();syncDynamicsOptions();}catch(...){}};field->deferredCommit=commit;field->Change.connect(commit);field->accept=field->blur=commit;}
  for(int i=0;i<2;++i){auto slider=new DynamicsOutputSlider(font_,skin_);slider->changed=[this,i](int value){if(dynamicsEffect_<0)return;auto& m=currentTools().brushDynamics.effects[dynamicsEffect_];(i?m.outputMax:m.outputMin)=value;saveDynamicsPreferences();syncDynamicsOptions();};state->output[i]=slider;popup.place(slider,{6,130,80,18});state->details.push_back(slider);}

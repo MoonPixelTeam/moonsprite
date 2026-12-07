@@ -1,4 +1,5 @@
 #pragma once
+#include "raster_memory.h"
 #include "selection_model.h"
 #include "raster_geometry.h"
 #include <cstdint>
@@ -40,7 +41,7 @@ inline ImageResizeSurfacePlan planImageResizeSurface(const timeline::Surface& so
  raster::validate(source);if(sw<1||sh<1||tw<1||th<1)throw std::invalid_argument("Invalid image resize geometry");
  const double sx=double(tw)/sw,sy=double(th)/sh;auto coordinate=[](double n){if(!std::isfinite(n)||n<std::numeric_limits<int>::min()||n>std::numeric_limits<int>::max())throw std::length_error("Image resize coordinate exceeds range");return int(n);};
  const int x=coordinate(std::floor(source.offsetX*sx)),y=coordinate(std::floor(source.offsetY*sy));const int right=coordinate(std::ceil((std::int64_t(source.offsetX)+source.width)*sx)),bottom=coordinate(std::ceil((std::int64_t(source.offsetY)+source.height)*sy));
- const int w=std::max(1,raster::coordinate(std::int64_t(right)-x)),h=std::max(1,raster::coordinate(std::int64_t(bottom)-y));const auto count=std::uint64_t(w)*h;if(count>64*1024*1024)throw std::length_error("Image resize surface exceeds pixel limit");return {x,y,w,h,sx,sy,std::size_t(count)*sizeof(timeline::Pixel)};
+ const int w=std::max(1,raster::coordinate(std::int64_t(right)-x)),h=std::max(1,raster::coordinate(std::int64_t(bottom)-y));const auto count=std::uint64_t(w)*h;if(count>raster_memory::pixelLimit())throw std::length_error("Image resize surface exceeds pixel limit");return {x,y,w,h,sx,sy,std::size_t(count)*sizeof(timeline::Pixel)};
 }
 inline timeline::Surface imageResizedSurface(const timeline::Surface& source,const ImageResizeSurfacePlan& p,ImageInterpolation method,bool mask=false){
  timeline::Surface out;out.format=source.format;out.offsetX=p.x;out.offsetY=p.y;out.width=p.width;out.height=p.height;out.storageOriginX=out.storageOriginY=0;

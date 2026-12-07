@@ -1,0 +1,47 @@
+<meta charset="utf-8">
+<script>
+let account=null,draft={},preview='',previewSource='',lastLoginUrl='';
+const button=(id,label,type,disabled=false)=>({id,type:'button',compact:true,label,tooltip:false,disabled:disabled||account?.busy===true,gapAfter:0,action:{type}});
+const input=(id,label,value,maxLength=1000)=>({id,type:'input',compact:true,label,value:draft[id]??value,maxLength,gapAfter:2,tooltip:false});
+const text=(id,label,gapAfter=2)=>({id,type:'text',compact:true,label,gapAfter,tooltip:false});
+const actions=children=>({id:'actions',type:'row',compact:true,align:'end',children});
+async function accountRender(requestId){
+ const nodes=[],close=()=>button('close','关闭','account-close');let footer=[];
+ if(account.page==='login-required'){
+  nodes.push({id:'notice',type:'message',label:'账号未登录，请登陆后重试',tooltip:false});
+  footer=[button('login','登录社区账号','open-login'),close()];
+ }else if(account.page==='logout-confirm'){
+  nodes.push({id:'notice',type:'message',label:'当前账号：'+account.user.nickname+'，是否退出登录？',tooltip:false});
+  footer=[close(),button('logout','退出登录','logout')];
+ }else if(account.page==='publish'&&account.rules){
+  const r=account.rules;
+  nodes.push(input('title','标题',account.snapshot.project.name,r.title.maxCharacters*2),{...input('description','简介','',r.description.maxVisibleCharacters),multiline:true,height:48},input('tags','标签（逗号分隔）','',1000));
+  footer=[close(),button('submit','发布作品','submit-publish')];
+ }else if(account.page==='publish-loading'){
+  footer=[close()];
+ }else if(account.page==='success'||account.page==='error'){
+  footer=[close()];
+ }else{
+  if(account.login){nodes.push(text('code','授权码：'+account.login.code));footer.push(button('browser','浏览器授权','open-browser'),button('cancel-login','取消等待','cancel-login'));}
+  else if(!account.user)footer.push(button('login','登录社区账号','login'));
+  footer.push(close());
+ }
+ if(account.status)nodes.push({id:'status',type:'message',compact:true,label:account.status,tooltip:false});
+ nodes.push(actions(footer));
+ await moonsprite.window.postMessage({type:'ui-state',customFooter:true,fitContent:true,minimumContentSize:true,layoutKey:account.page,autoContentWidth:account.page!=='publish',contentWidth:account.page==='publish'?304:256,padding:6,nodes,...(requestId?{result:{requestId}}:{})});
+}
+moonsprite.window.onMessage(async message=>{
+ if(message.type==='account-ping'){await moonsprite.window.postMessage({type:'account-ready'});return;}
+ if(message.type==='account-model'){
+  account=message;await accountRender(message.requestId);
+  if(message.login?.url&&message.login.url!==lastLoginUrl){lastLoginUrl=message.login.url;await moonsprite.window.openExternal(lastLoginUrl);}
+  return;
+ }
+ if(message.type==='open-browser'){if(account.login?.url)await moonsprite.window.openExternal(account.login.url);await accountRender(message.requestId);return;}
+ if(message.type==='open-result'){if(account.result?.url?.startsWith('https://staging.moonpx.art/artwork/'))await moonsprite.window.openExternal(account.result.url);await accountRender(message.requestId);return;}
+ draft={...draft,...message.values};
+ if(message.type==='submit-publish')message.values={title:account.snapshot.project.name,description:'',tags:'',...draft};
+ await moonsprite.window.postMessage(message);
+});
+moonsprite.window.postMessage({type:'account-ready'});
+</script>

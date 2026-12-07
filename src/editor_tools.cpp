@@ -3,6 +3,7 @@
 #include "lua_script_service.h"
 #include "modifier_brush_preview.h"
 #include "native_pointer_frame.h"
+#include "native_repaint_profile.h"
 #include "brush_preference_write.h"
 #include "selection_property_transform.h"
 #include "dropdown_pixel_previews.h"
@@ -639,17 +640,41 @@ void Editor::showInkMenu(int smokeChoice){
  for(int languagePass=0;languagePass<(verify?9:1);++languagePass){
   if(verify){runtimePreferences_.set("general.language.Select",std::to_string(languagePass));const char* tools[]{"tool.pencil","tool.eraser","tool.line"};runShortcutCommand(tools[languagePass%3]);for(int i=0;i<8;++i)currentTools().inkProfiles[i]=InkMode(i%3);currentTools().syncInkAcrossTools=false;}
   configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));auto t=[this](const char32_t* key){return preferenceMessage(*this,key);};
-  int width=210;for(auto key:labels)width=std::max(width,font_.measure(t(key))+40);
-  ToolPropertyPopup popup(skin_,font_,t(U"toolOptions.ink"));popup.setDisplay(display(),false);popup.setWantFocus(true);popup.setBounds(toolPopupBounds(inkButton_,width,126));ui::TooltipManager tips;
-  std::array<PixelCheckbox*,4> rows{};std::function<void()> sync;
-  for(int i=0;i<3;++i){rows[i]=new PixelCheckbox(font_,skin_,t(labels[i]),int(currentInkMode())==i,[&,i](bool){chooseInkMode(InkMode(i));sync();popup.closeWindow(nullptr);});popup.place(rows[i],{6,DialogLayout::bodyTop+i*22,width-12,textControlHeight});tips.addTooltipFor(rows[i],utf8Text(t(hints[i])));}
-  rows[3]=new PixelCheckbox(font_,skin_,t(labels[3]),currentTools().syncInkAcrossTools,[&](bool enabled){currentTools().syncInkAcrossTools=enabled;if(enabled)currentTools().inkProfiles.fill(currentInkMode());saveInkPreferences();layoutToolOptions();sync();});popup.place(rows[3],{6,DialogLayout::bodyTop+72,width-12,textControlHeight});tips.addTooltipFor(rows[3],utf8Text(t(hints[3])));
-  sync=[&]{for(int i=0;i<3;++i)rows[i]->setChecked(int(currentInkMode())==i);rows[3]->setChecked(currentTools().syncInkAcrossTools);popup.invalidate();};sync();
+  constexpr int inset=2*UiSpacing::related;
+  constexpr int menuRow=UiSpacing::labelHeight+2*UiSpacing::related;
+  constexpr int dividerY=inset+3*menuRow;
+  constexpr int syncY=dividerY+3;
+  int width=0;for(auto key:labels)width=std::max(width,font_.measure(t(key))+24+2*inset);
+  ToolPropertyPopup popup(skin_,font_,U"");
+  popup.useMenuFrame();
+  popup.setDisplay(display(),false);popup.setWantFocus(true);
+  popup.setBounds(toolPopupBounds(inkButton_,width,syncY+menuRow+inset));
+  ui::TooltipManager tips;
+  std::array<PixelButton*,4> rows{};
+  auto addRow=[&](int i,int y,std::function<void()> click){
+    auto* item=new PixelButton(font_,skin_,t(labels[i]),std::move(click));
+    item->skinStyle="menu-row";
+    item->iconSkin=&toolIcons_;
+    popup.place(item,{inset,y,width-2*inset,menuRow});
+    tips.addTooltipFor(item,utf8Text(t(hints[i])));
+    rows[i]=item;
+  };
+  auto checked=[&](int i){return i==3?currentTools().syncInkAcrossTools:int(currentInkMode())==i;};
+  auto sync=[&]{for(int i=0;i<4;++i)rows[i]->icon=checked(i)?"check":"checkboxUnchecked";popup.invalidate();};
+  for(int i=0;i<3;++i)addRow(i,inset+i*menuRow,[&,i]{chooseInkMode(InkMode(i));popup.closeWindow(nullptr);});
+  popup.place(new PixelMenuSeparator(skin_),{inset,dividerY,width-2*inset,3});
+  addRow(3,syncY,[&]{
+   auto& tools=currentTools();
+   tools.syncInkAcrossTools=!tools.syncInkAcrossTools;
+   if(tools.syncInkAcrossTools)tools.inkProfiles.fill(currentInkMode());
+   saveInkPreferences();layoutToolOptions();sync();
+  });
+  sync();
   ui::Timer timer(60,&popup);bool executed=false;std::exception_ptr failure;
   if(verify||smokeChoice>=0){timer.Tick.connect([&]{timer.stop();executed=true;try{
    if(!verify){rows.at(smokeChoice)->Click();popup.closeWindow(nullptr);return;}
    const auto pixels=currentDocument().canvasPixels();const auto history=currentDocument().historySize();const auto revision=currentDocument().revision();const auto current=currentInkMode();
-   for(int i=0;i<4;++i){if(tips.getTooltipFor(rows[i])!=utf8Text(t(hints[i]))||font_.measure(rows[i]->caption)+24>width-12||!popup.bounds().contains(rows[i]->bounds()))throw std::runtime_error("Ink localized label/description geometry");if(rows[i]->checked()!=(i==3?currentTools().syncInkAcrossTools:int(current)==i))throw std::runtime_error("Ink actual menu check state");}
+   for(int i=0;i<4;++i){if(tips.getTooltipFor(rows[i])!=utf8Text(t(hints[i]))||font_.measure(rows[i]->caption)+24>width-2*inset||!popup.bounds().contains(rows[i]->bounds()))throw std::runtime_error("Ink localized label/description geometry");if((rows[i]->icon=="check")!=(i==3?currentTools().syncInkAcrossTools:int(current)==i))throw std::runtime_error("Ink actual menu check state");}
    rows[3]->Click();if(!popup.parent()||!currentTools().syncInkAcrossTools||!std::all_of(currentTools().inkProfiles.begin(),currentTools().inkProfiles.end(),[&](InkMode mode){return mode==current;}))throw std::runtime_error("Ink enabling sync must retain popup and copy current mode");
    if(languagePass%2==0){rows[3]->Click();if(!popup.parent()||currentTools().syncInkAcrossTools)throw std::runtime_error("Ink disabling sync must retain popup");}
    manager()->invalidate();manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();if(languagePass==0||languagePass==1||languagePass==4)writeSmokeFrame(popup.display()->nativeSurface().get(),assets_.parent_path()/("ink-menu-"+std::to_string(languagePass)+".bmp"));
@@ -729,25 +754,30 @@ class BrushShapeWindow final:public PixelDialog {
  const PixelFont& font_;const Skin& skin_;const Skin& icons_;
  std::function<BrushShape()> shape_;std::function<double()> angle_;std::function<bool()> image_,valid_;
  std::function<void(BrushShape)> choose_;std::function<std::u32string(const char32_t*)> text_;
+ static constexpr int padding=2*UiSpacing::related;
+ static constexpr int buttonSize=UiSpacing::controlHeight;
+ static constexpr int popupWidth=2*padding+3*buttonSize-2;
+ static constexpr int popupHeight=2*padding+buttonSize;
  ui::Widget& owner_;ui::Widget* triggerWidget_=nullptr;ui::TooltipManager tips_;std::array<PixelButton*,3> buttons_{};gfx::Rect trigger_;bool watching_=false;
  class Preview final:public PixelButton {
   const Skin& icons_;int shape_;std::function<double()> angle_;
- public:Preview(const PixelFont& f,const Skin& s,const Skin& icons,int shape,std::function<double()> angle,std::function<void()> choose):PixelButton(f,s,U"",std::move(choose)),icons_(icons),shape_(shape),angle_(std::move(angle)){}
-  void onPaint(ui::PaintEvent& event)override{PixelButton::onPaint(event);auto& g=*event.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());g.save();gfx::Matrix rotation;rotation.setRotate(float(shape_==0?0:angle_()),float(r.x+r.w/2+g.getInternalDeltaX()),float(r.y+r.h/2+g.getInternalDeltaY()));g.concat(rotation);icons_.draw(g,basicShapeIcons[shape_],{r.x+(r.w-16)/2,r.y+(r.h-16)/2,16,16},true);g.restore();}
+ public:Preview(const PixelFont& f,const Skin& s,const Skin& icons,int shape,std::function<double()> angle,std::function<void()> choose):PixelButton(f,s,U"",std::move(choose)),icons_(icons),shape_(shape),angle_(std::move(angle)){skinStyle="icon_button";}
+  void onPaint(ui::PaintEvent& event)override{PixelButton::onPaint(event);auto& g=*event.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());g.save();gfx::Matrix rotation;rotation.setRotate(float(shape_==0?0:angle_()),float(r.x+r.w/2+g.getInternalDeltaX()),float(r.y+r.h/2+g.getInternalDeltaY()));g.concat(rotation);icons_.draw(g,basicShapeIcons[shape_],{r.x+(r.w-11)/2,r.y+(r.h-11)/2,11,11},true);g.restore();}
  };
  void watch(bool enabled){if(watching_==enabled)return;watching_=enabled;for(auto type:{ui::kMouseDownMessage,ui::kFocusLeaveMessage,ui::kFocusEnterMessage,ui::kKeyDownMessage})if(enabled)ui::Manager::getDefault()->addMessageFilter(type,this);else ui::Manager::getDefault()->removeMessageFilter(type,this);}
 public:
  BrushShapeWindow(ui::Widget& owner,const PixelFont& font,const Skin& skin,const Skin& icons,std::function<BrushShape()> shape,std::function<double()> angle,std::function<bool()> image,std::function<bool()> valid,std::function<void(BrushShape)> choose,std::function<std::u32string(const char32_t*)> text)
  :PixelDialog(skin,"",ui::PopupWindow::ClickBehavior::DoNothingOnClick,ui::PopupWindow::EnterBehavior::DoNothingOnEnter),font_(font),skin_(skin),icons_(icons),shape_(std::move(shape)),angle_(std::move(angle)),image_(std::move(image)),valid_(std::move(valid)),choose_(std::move(choose)),text_(std::move(text)),owner_(owner){
   setAutoRemap(false);setWantFocus(false);setProperty(std::make_shared<ui::Property>("moonsprite.dialog.fixed-size"));
+  useMenuFrame();
   for(int n=0;n<3;++n){buttons_[n]=new Preview(font_,skin_,icons_,n,angle_,[this,n]{this->choose(n);});addChild(buttons_[n]);tips_.addTooltipFor(buttons_[n],utf8Text(text_(basicShapeKeys[n])));}
   Open.connect([this](ui::Event&){watch(true);});Close.connect([this](ui::CloseEvent&){watch(false);});
  }
  ~BrushShapeWindow(){dismiss();watch(false);}
- gfx::Size minimumDialogSize(int)const override{return {110*uiScale,42*uiScale};}
+ gfx::Size minimumDialogSize(int)const override{return {popupWidth*uiScale,popupHeight*uiScale};}
  void paintDialogContents(ui::PaintEvent&)override{}
- void onResize(ui::ResizeEvent& event)override{setBoundsQuietly(event.bounds());for(int n=0;n<3;++n)buttons_[n]->setBounds(uiPhysical({6+n*33,6,32,30}).offset(bounds().origin()));}
- void show(ui::Widget* widget,gfx::Rect viewport){triggerWidget_=widget;auto trigger=widget->bounds();trigger_=trigger;setBounds({std::clamp(trigger.x,viewport.x,std::max(viewport.x,viewport.x2()-110*uiScale)),std::clamp(trigger.y2()+uiGap*uiScale,viewport.y,std::max(viewport.y,viewport.y2()-42*uiScale)),110*uiScale,42*uiScale});refresh();openWindow();}
+ void onResize(ui::ResizeEvent& event)override{setBoundsQuietly(event.bounds());for(int n=0;n<3;++n)buttons_[n]->setBounds(uiPhysical({padding+n*(buttonSize-1),padding,buttonSize,buttonSize}).offset(bounds().origin()));}
+ void show(ui::Widget* widget,gfx::Rect viewport){triggerWidget_=widget;auto trigger=widget->bounds();trigger_=trigger;const auto size=minimumDialogSize(0);setBounds({std::clamp(trigger.x,viewport.x,std::max(viewport.x,viewport.x2()-size.w)),std::clamp(trigger.y2()+uiGap*uiScale,viewport.y,std::max(viewport.y,viewport.y2()-size.h)),size.w,size.h});refresh();openWindow();}
  void refresh(){if(!valid_()){dismiss();return;}for(int n=0;n<3;++n){const bool active=!image_()&&int(shape_())==n;if(buttons_[n]->active!=active){buttons_[n]->active=active;buttons_[n]->invalidate();}}}
  void choose(int n){if(n<0||n>2||!valid_())return;dismiss();choose_(BrushShape(n));}
  void click(int n){buttons_.at(n)->Click();}
@@ -823,7 +853,13 @@ void Editor::showPropertyRange(PixelEntry* entry,int minimum,int maximum){
 
     propertyRangePopup_=std::make_unique<ToolPropertyPopup>(skin_,font_,U"");
 
-    auto& popup=*propertyRangePopup_;popup.setDisplay(display(),false);popup.setBounds(toolPopupBounds(entry,129,textControlHeight+12));
+    // All toolbar fields use the compact menu frame and the shared slider.
+    constexpr int inset=2*UiSpacing::related;
+    constexpr int sliderWidth=104;
+    auto& popup=*propertyRangePopup_;
+    popup.useMenuFrame();
+    popup.setDisplay(display(),false);
+    popup.setBounds(toolPopupBounds(entry,sliderWidth+2*inset,textControlHeight+2*inset));
 
     // FocusEnter can open the flyout before the initiating MouseDown is
 
@@ -844,7 +880,7 @@ void Editor::showPropertyRange(PixelEntry* entry,int minimum,int maximum){
 
     range->changed=[entry,factor](int value){std::ostringstream out;out<<double(value)/factor;entry->setText(out.str());entry->Change();};
 
-    popup.place(range,{6,6,117,textControlHeight});popup.openWindow();
+    popup.place(range,{inset,inset,sliderWidth,textControlHeight});popup.openWindow();
 
   }
 
@@ -1012,6 +1048,7 @@ void Editor::createHome() {
 
     loadRecentProjects();
 
+    homeAnnouncements_=new HomeAnnouncementsPane(font_,skin_,[this](std::size_t index){showLatestRelease(index,releaseNotesVerify_);},[this]{layoutHome();});addChild(homeAnnouncements_);
     auto action=[&](const char32_t* title,const char* icon,std::function<void()> run={}){PixelButton* b=nullptr;if(homeActions_.size()==5){auto steam=new DialogBackground<HomeSteamButton>(font_,skin_,run);configureDialogBackground(steam);addChild(steam);b=steam;}else if(homeActions_.size()<3){b=new HomeEntryButton(font_,skin_,run?run:[]{});addChild(b);}else b=button(title,run?run:[]{});b->iconSkin=&toolIcons_;b->icon=icon;b->iconWithCaption=true;if(homeActions_.size()<3)ui_motion::markActionContent(*b,true);b->setEnabled(bool(run));homeActions_.push_back(b);};
 
     action(U"新建精灵","plus",[this]{ask(Pending::New);});action(U"打开精灵","folderOpen",[this]{chooseProject();});action(U"工程备份","save",[this]{try{const auto directory=projectBackupPolicy().directory;std::filesystem::create_directories(directory);projectFolderLauncher_(directory);}catch(const std::exception& e){status_=preferenceMessage(*this,U"home.openProjectBackupsFailed")+U" "+unicodeText(e.what());invalidate();}});action(U"使用帮助","info",[this]{showHelp(false,helpVerify_);});action(U"使用技巧","info",[this]{showHelp(true,helpVerify_);});action(U"Steam 愿望单","link",[this]{try{homeBannerAuthorLauncher_("https://store.steampowered.com/search/?term=MoonSprite");}catch(const std::exception& e){status_=unicodeText(e.what());invalidate();}catch(...){status_=preferenceMessage(*this,U"home.openLinkFailed");invalidate();}});
@@ -1024,7 +1061,18 @@ void Editor::createHome() {
     for(int kind=0;kind<5;++kind){auto link=new HomeLinkButton(font_,skin_,kind,[this,kind]{if(kind<4){static const char* urls[]{"https://qm.qq.com/q/3OUXtFg4lW","https://moonsprite.art","https://store.steampowered.com/search/?term=MoonSprite","https://github.com/MoonPixelTeam/moonsprite"};try{homeBannerAuthorLauncher_(urls[kind]);}catch(const std::exception& e){status_=unicodeText(e.what());invalidate();}catch(...){status_=preferenceMessage(*this,U"home.openLinkFailed");invalidate();}return;}
       configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));HomeLanguageDialog popup(font_,skin_,toolIcons_,runtimePreferences_.index("general.language.Select"),preferencesLanguage(*this),[this](int locale){try{auto next=runtimePreferences_;next.set("general.language.Select",std::to_string(locale));if(!smoke_||!recentSettingsOverride_.empty()){if(!smoke_&&!runtimePreferencesReadable_)throw std::runtime_error("Original preferences unreadable; file preserved");const auto bytes=next.encode();const auto file=(smoke_?recentSettingsOverride_:palettePreferencePath().parent_path())/"editor-preferences.txt";std::filesystem::create_directories(file.parent_path());writeExportBytesAtomic(file,{bytes.begin(),bytes.end()});}runtimePreferences_=std::move(next);refresh();return true;}catch(const std::exception& e){status_=unicodeText(e.what());invalidate();return false;}});popup.setDisplay(display(),false);const auto file=(smoke_?recentSettingsOverride_:palettePreferencePath().parent_path())/"home-language-v3-layout.txt";const bool persistGeometry=!smoke_||!recentSettingsOverride_.empty();gfx::Rect geometry;bool readable=true;if(persistGeometry)try{if(std::filesystem::exists(file)){std::ifstream input(file);std::string tag;int x,y,w,h;if(!(input>>tag>>x>>y>>w>>h)||tag!="home-language-v3"||w<1||h<1||w>32768||h>32768)throw std::runtime_error("Invalid language window geometry");geometry={x,y,w,h};}}catch(const std::exception& e){readable=false;status_=unicodeText(e.what());}const auto size=popup.minimumDialogSize(geometry.w>0?geometry.w:380*uiScale);if(geometry.isEmpty()){const int w=std::max(380*uiScale,size.w),h=std::max(540*uiScale,size.h);geometry={bounds().center().x-w/2,bounds().center().y-h/2,w,h};}geometry.w=std::max(size.w,std::min(geometry.w,480*uiScale));geometry.h=std::max(size.h,std::min(geometry.h,620*uiScale));ui::fit_bounds(display(),&popup,geometry,[](const gfx::Rect& area,gfx::Rect& frame,auto){ui::limit_with_workarea(area,frame);});popup.openWindowInForeground();if(persistGeometry&&readable)try{const auto r=popup.bounds();const auto encoded=std::string("home-language-v3 ")+std::to_string(r.x)+" "+std::to_string(r.y)+" "+std::to_string(r.w)+" "+std::to_string(r.h)+"\n";std::filesystem::create_directories(file.parent_path());writeExportBytesAtomic(file,{encoded.begin(),encoded.end()});}catch(const std::exception& e){status_=unicodeText(e.what());}requestFocus();refresh();});link->setId(("home-link-"+std::to_string(kind)).c_str());addChild(link);}
 
-    recentPane_=new RecentProjectsPane(font_,skin_,toolIcons_);addChild(recentPane_);recentPane_->densityChanged=[this](int value){recentDensity_=value;if(smoke_&&recentSettingsOverride_.empty())return;try{const auto dir=recentSettingsOverride_.empty()?homeRecentPath().parent_path():recentSettingsOverride_;std::filesystem::create_directories(dir);const std::string text=value==0?"small":value==2?"large":"medium";writeExportBytesAtomic(dir/"moonsprite.home-project-layout.v1",{text.begin(),text.end()});}catch(...){}};
+    recentPane_=new RecentProjectsPane(font_,skin_,toolIcons_);addChild(recentPane_);
+    recentPane_->setProperty(std::make_shared<ControlUnderlay>([this](ui::Graphics& target){
+      if(!homeOpen_||pending_!=Pending::None)return false;
+      // The list's shared panel material is the only background under cards.
+      // Avoid replaying home branding, resources and every sibling per row.
+      ui::Graphics background(target.display(),base::AddRef(target.getInternalSurface()),bounds().x,bounds().y);
+      background.saveClip();background.clipRect(target.getClipBounds().offset(recentPane_->bounds().origin()-bounds().origin()));
+      auto list=uiLogical(recentPane_->bounds().offset(-bounds().origin()));list.x-=Layout::inset;list.w+=2*Layout::inset;list.h+=Layout::inset;
+      {UiPaintScale scale(background);background.fillRect(skin_["panel"],list);skin_.draw(background,"panel_outer",list);}
+      background.restoreClip();return true;
+    }));
+recentPane_->densityChanged=[this](int value){recentDensity_=value;if(smoke_&&recentSettingsOverride_.empty())return;try{const auto dir=recentSettingsOverride_.empty()?homeRecentPath().parent_path():recentSettingsOverride_;std::filesystem::create_directories(dir);const std::string text=value==0?"small":value==2?"large":"medium";writeExportBytesAtomic(dir/"moonsprite.home-project-layout.v1",{text.begin(),text.end()});}catch(...){}};
     recentPane_->open=[this](const std::string& path,bool background){if(homeSection_==2){const auto id=std::filesystem::u8path(path).stem().u8string();if(auto record=recoveryCatalog_.find(id))restoreRecovery(std::filesystem::u8path(path),id,unicodeText(record->name));}else openRecentProject(path,background);};recentPane_->pin=[this](const std::string& path){if(homeSection_==1||homeSection_==3)toggleGalleryPin(path);else{recent::togglePin(homeRecent_,path);recentChanged();}};recentPane_->remove=[this](const std::string& path){if(homeSection_==2)discardHomeRecovery(std::filesystem::u8path(path).stem().u8string());else if(homeSection_==1)deleteGalleryProject(path);else if(homeSection_==0)removeRecentProject(path);};recentPane_->folder=[this](const std::string& path){openRecentFolder(path);};recentPane_->reordered=[this](std::vector<std::string> paths){if(homeSection_==0){recent::reorder(homeRecent_,paths);recentChanged();}};
     auto recentTool=[&](const char* icon,std::function<void()> action){auto b=button(U"",std::move(action));b->iconSkin=&toolIcons_;b->icon=icon;b->skinStyle="icon_button";return b;};
     recentPrivacy_=recentTool("eye",[this]{toggleRecentPrivacy();});recentRefresh_=recentTool("refresh",[this]{if(homeSection_==0)loadRecentProjects();loadHomeSection();refresh();});recentClear_=recentTool("clearRecords",[this]{recent::clear(homeRecent_);recentChanged();});
@@ -1033,7 +1081,6 @@ void Editor::createHome() {
     auto retry=button(U"",[this]{loadHomeSection();refresh();});retry->setId("home-section-retry");retry->setVisible(false);
 
     homeManage_=recentTool("properties",[this]{showHomeSectionManager();});homeMore_=recentTool("more",[this]{showHomeOverflow();});
-    homeAnnouncements_=new HomeAnnouncementsPane(font_,skin_,[this](std::size_t index){showLatestRelease(index,releaseNotesVerify_);},[this]{layoutHome();});addChild(homeAnnouncements_);
 
     layoutHome();
 
@@ -1154,11 +1201,33 @@ class BrushDitherWindow final:public PixelDialog {
  gfx::Size desired_;int cachedLanguage_=-1,cachedScale_=-1;std::array<int,3> cachedBrush_{{-1,-1,-1}};
  ui::TooltipManager tips_;bool watching_=false,dragging_=false,resident_=false;gfx::Point press_;gfx::Rect before_;
  class Choice final:public PixelButton{public:BrushOptions preview;Choice(const PixelFont& f,const Skin& s,std::function<void()> action):PixelButton(f,s,U"",std::move(action)){}void onPaint(ui::PaintEvent& event)override{const auto label=caption;caption.clear();PixelButton::onPaint(event);caption=label;auto& g=*event.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());const int top=r.y+(r.h-16)/2;for(int y=0;y<8;++y)for(int x=0;x<8;++x)g.fillRect(skin_[brushDitherContains(preview,x,y)?"text":"panel"],{r.x+5+x*2,top+y*2,2,2});font_.draw(g,label,r.x+27,r.y+(r.h-10)/2,skin_[isEnabled()?"text":"muted"]);}};
+ static constexpr int rows=4;
+ static constexpr int cellHeight=textControlHeight+2;
+ static constexpr int stageTop=DialogLayout::bodyTop+rows*cellHeight+(rows-1)*DialogLayout::gap+DialogLayout::group;
+ static constexpr int popupHeight=stageTop+textControlHeight+DialogLayout::inset;
  std::array<Choice*,8> choices_{};PixelButton *previous_,*next_,*stage_,*stageName_,*close_;
  inline static constexpr const char32_t* keys_[]{U"toolOptions.gradientDither.checker",U"toolOptions.gradientDither.diagonalLeft",U"toolOptions.gradientDither.diagonalRight",U"toolOptions.gradientDither.horizontal",U"toolOptions.gradientDither.vertical",U"toolOptions.gradientDither.bayer2",U"toolOptions.gradientDither.bayer4",U"toolOptions.gradientDither.bayer8"};
  void watch(bool value){if(watching_==value)return;watching_=value;for(auto type:{ui::kMouseDownMessage,ui::kMouseMoveMessage,ui::kMouseUpMessage,ui::kKeyDownMessage,ui::kFocusLeaveMessage})if(value)ui::Manager::getDefault()->addMessageFilter(type,this);else ui::Manager::getDefault()->removeMessageFilter(type,this);}
  gfx::Rect clamped(gfx::Rect rect)const{const auto viewport=viewport_();const int gap=8*uiScale;rect.x=std::clamp(rect.x,viewport.x+gap,std::max(viewport.x+gap,viewport.x2()-rect.w-gap));rect.y=std::clamp(rect.y,viewport.y+gap,std::max(viewport.y+gap,viewport.y2()-rect.h-gap));return rect;}
- void layout(){const auto r=bounds();const int cell=(r.w/uiScale-14)/2;auto place=[&](ui::Widget* widget,gfx::Rect box){widget->setBounds(uiPhysical(box).offset(r.origin()));};for(int n=0;n<8;++n)place(choices_[n],{6+(n%2)*(cell+2),DialogLayout::bodyTop+(n/2)*34,cell,32});const int bottom=DialogLayout::bodyTop+136;place(stageName_,{6,bottom,cell*2+2,12});place(previous_,{6,bottom+15,15,15});place(stage_,{23,bottom+13,cell*2-32,20});place(next_,{cell*2-7,bottom+15,15,15});layoutHeaderButton(close_);}
+ void layout(){
+  const CompactUiTextScope fullSize(false);
+  constexpr int inset=DialogLayout::inset,gap=DialogLayout::gap,icon=UiSpacing::iconSize;
+  const auto r=bounds();
+  const int width=r.w/uiScale-2*inset,left=(width-gap)/2;
+  auto place=[&](ui::Widget* widget,gfx::Rect box){widget->setBounds(uiPhysical(box).offset(r.origin()));};
+  for(int n=0;n<8;++n){
+   const bool right=n%2;
+   place(choices_[n],{inset+(right?left+gap:0),DialogLayout::bodyTop+(n/2)*(cellHeight+gap),right?width-gap-left:left,cellHeight});
+  }
+  const int valueWidth=font_.measure(U"64/64")+2*gap;
+  const int end=inset+width, stepperX=end-2*icon-valueWidth;
+  const int buttonY=stageTop+(textControlHeight-icon)/2;
+  place(stageName_,{inset,stageTop,stepperX-inset-gap,textControlHeight});
+  place(previous_,{stepperX,buttonY,icon,icon});
+  place(stage_,{stepperX+icon,stageTop,valueWidth,textControlHeight});
+  place(next_,{end-icon,buttonY,icon,icon});
+  layoutHeaderButton(close_);
+ }
 public:
  BrushDitherWindow(const PixelFont& font,const Skin& skin,const Skin& icons,std::function<BrushOptions()> get,std::function<void(BrushOptions)> set,std::function<bool()> valid,std::function<std::u32string(const char32_t*)> text,std::function<int()> language,std::function<gfx::Rect()> viewport,std::function<gfx::Rect()> trigger)
  :PixelDialog(skin,"",ui::PopupWindow::ClickBehavior::DoNothingOnClick,ui::PopupWindow::EnterBehavior::DoNothingOnEnter),font_(font),skin_(skin),icons_(icons),get_(std::move(get)),set_(std::move(set)),valid_(std::move(valid)),text_(std::move(text)),language_(std::move(language)),viewport_(std::move(viewport)),trigger_(std::move(trigger)){
@@ -1166,21 +1235,28 @@ public:
   for(int n=0;n<8;++n){choices_[n]=new Choice(font,skin,[this,n]{choose(n);});addChild(choices_[n]);}
   previous_=new PixelButton(font,skin,U"",[this]{step(-1);});previous_->icon="left";previous_->iconSkin=&icons_;addChild(previous_);
   next_=new PixelButton(font,skin,U"",[this]{step(1);});next_->icon="right";next_->iconSkin=&icons_;addChild(next_);
-  stage_=new PixelButton(font,skin,U"",[]{});stage_->labelOnly=true;stage_->centerCaption=true;addChild(stage_);stageName_=new PixelButton(font,skin,U"",[]{});stageName_->labelOnly=true;addChild(stageName_);
+  stage_=new PixelButton(font,skin,U"",[]{});stage_->labelOnly=true;stage_->transparentLabel=true;stage_->centerCaption=true;stage_->enableFlags(ui::IGNORE_MOUSE);addChild(stage_);stageName_=new PixelButton(font,skin,U"",[]{});stageName_->labelOnly=true;stageName_->transparentLabel=true;addChild(stageName_);
   close_=new PixelButton(font,skin,U"",[this]{dismiss();});close_->icon="close";close_->iconSkin=&icons_;addChild(close_);
   Open.connect([this](ui::Event&){watch(true);});Close.connect([this](ui::CloseEvent&){watch(false);dragging_=false;if(hasCapture())releaseMouse();});
  }
  ~BrushDitherWindow(){dismiss();watch(false);}
  gfx::Size minimumDialogSize(int)const override{return desired_;}
- void refresh(){if(!valid_()){dismiss();return;}auto brush=get_();const std::array<int,3> values{{int(brush.dither),int(brush.ditherTemplate),brush.ditherStage}};const int locale=language_();if(values==cachedBrush_&&locale==cachedLanguage_&&cachedScale_==uiScale){if(parent())setBounds(clamped(bounds()));return;}cachedBrush_=values;cachedLanguage_=locale;cachedScale_=uiScale;int cell=90;for(auto key:keys_)cell=std::max(cell,font_.measure(text_(key))+34);desired_={std::max({cell*2+14,font_.measure(text_(U"toolOptions.brushDither"))+38,font_.measure(text_(U"toolOptions.brushDitherStage"))+12})*uiScale,(DialogLayout::bodyTop+172)*uiScale};for(int n=0;n<8;++n){auto b=brush;b.dither=true;b.ditherTemplate=BrushDitherTemplate(n);b.ditherStage=std::clamp(int(std::lround(double(brush.ditherStage)/brushDitherStageCount(brush.ditherTemplate)*brushDitherStageCount(b.ditherTemplate))),1,brushDitherStageCount(b.ditherTemplate));choices_[n]->preview=b;choices_[n]->active=brush.dither&&int(brush.ditherTemplate)==n;choices_[n]->caption=text_(keys_[n]);tips_.addTooltipFor(choices_[n],utf8Text(choices_[n]->caption));}
-  previous_->setEnabled(brush.dither);next_->setEnabled(brush.dither);stage_->caption=unicodeText(std::to_string(brush.ditherStage)+"/"+std::to_string(brushDitherStageCount(brush.ditherTemplate)));stageName_->caption=text_(U"toolOptions.brushDitherStage");tips_.addTooltipFor(previous_,utf8Text(text_(U"toolOptions.brushDitherPreviousStage")));tips_.addTooltipFor(next_,utf8Text(text_(U"toolOptions.brushDitherNextStage")));tips_.addTooltipFor(close_,utf8Text(text_(U"common.close")));if(parent()){auto rect=bounds();const auto size=minimumDialogSize(0);rect.w=size.w;rect.h=size.h;setBounds(clamped(rect));layout();}invalidate();
+ void refresh(){
+  // Toolbar reflow uses 80% text, while the popup keeps full-size labels.
+  const CompactUiTextScope fullSize(false);
+  if(!valid_()){dismiss();return;}auto brush=get_();const std::array<int,3> values{{int(brush.dither),int(brush.ditherTemplate),brush.ditherStage}};const int locale=language_();if(values==cachedBrush_&&locale==cachedLanguage_&&cachedScale_==uiScale){if(parent())setBounds(clamped(bounds()));return;}cachedBrush_=values;cachedLanguage_=locale;cachedScale_=uiScale;int cell=0;for(auto key:keys_)cell=std::max(cell,font_.measure(text_(key))+32);const int stageWidth=font_.measure(text_(U"toolOptions.brushDitherStage"))+font_.measure(U"64/64")+2*UiSpacing::iconSize+3*DialogLayout::gap+2*DialogLayout::inset;desired_={std::max({cell*2+14,font_.measure(text_(U"toolOptions.brushDither"))+38,stageWidth})*uiScale,popupHeight*uiScale};for(int n=0;n<8;++n){auto b=brush;b.dither=true;b.ditherTemplate=BrushDitherTemplate(n);b.ditherStage=std::clamp(int(std::lround(double(brush.ditherStage)/brushDitherStageCount(brush.ditherTemplate)*brushDitherStageCount(b.ditherTemplate))),1,brushDitherStageCount(b.ditherTemplate));choices_[n]->preview=b;choices_[n]->active=brush.dither&&int(brush.ditherTemplate)==n;choices_[n]->caption=text_(keys_[n]);}
+  previous_->setEnabled(brush.dither);next_->setEnabled(brush.dither);stage_->caption=unicodeText(std::to_string(brush.ditherStage)+"/"+std::to_string(brushDitherStageCount(brush.ditherTemplate)));stageName_->caption=text_(U"toolOptions.brushDitherStage");tips_.addTooltipFor(previous_,utf8Text(text_(U"toolOptions.brushDitherPreviousStage")));tips_.addTooltipFor(next_,utf8Text(text_(U"toolOptions.brushDitherNextStage")));if(parent()){auto rect=bounds();const auto size=minimumDialogSize(0);rect.w=size.w;rect.h=size.h;setBounds(clamped(rect));layout();}invalidate();
  }
  void show(){if(!valid_())return;resident_=false;dragging_=false;refresh();const auto size=minimumDialogSize(0);const auto trigger=trigger_();setBounds(clamped({trigger.x,trigger.y2()+2*uiScale,size.w,size.h}));layout();openWindow();}
  void dismiss(){dragging_=false;if(hasCapture())releaseMouse();if(parent())closeWindow(nullptr);watch(false);}
  bool resident()const{return resident_;}
  void choose(int n){if(n<0||n>=int(choices_.size()))throw std::out_of_range("Dither template");auto brush=get_();if(brush.dither&&int(brush.ditherTemplate)==n)brush.dither=false;else{brush.ditherStage=choices_[n]->preview.ditherStage;brush.ditherTemplate=BrushDitherTemplate(n);brush.dither=true;}set_(brush);refresh();}
  void step(int amount){auto brush=get_();if(!brush.dither)return;brush.ditherStage=std::clamp(brush.ditherStage+amount,1,brushDitherStageCount(brush.ditherTemplate));set_(brush);refresh();}
- void verifyControls()const{const auto brush=get_();for(int n=0;n<8;++n){const auto b=choices_[n];if(b->active!=(brush.dither&&int(brush.ditherTemplate)==n)||font_.measure(b->caption)+32>b->bounds().w/uiScale)throw std::runtime_error("Dither template state or localized width");if(!bounds().contains(b->bounds()))throw std::runtime_error("Dither choice outside popup");}if(previous_->isEnabled()!=brush.dither||next_->isEnabled()!=brush.dither)throw std::runtime_error("Dither disabled stage controls");if(font_.measure(stageName_->caption)>stageName_->bounds().w/uiScale)throw std::runtime_error("Dither localized stage label overflow");}
+ void verifyControls()const{const auto brush=get_();for(int n=0;n<8;++n){const auto b=choices_[n];if(b->active!=(brush.dither&&int(brush.ditherTemplate)==n))
+   throw std::runtime_error("Dither template selected state: "+std::to_string(n));
+  const int available=b->bounds().w/uiScale;
+  const int required=font_.measure(b->caption)+32;
+  if(required>available)throw std::runtime_error("Dither template width: "+utf8Text(b->caption)+" needs "+std::to_string(required)+", has "+std::to_string(available)+", frame "+std::to_string(bounds().w/uiScale)+", desired "+std::to_string(desired_.w/uiScale));if(!bounds().contains(b->bounds()))throw std::runtime_error("Dither choice outside popup");}if(previous_->isEnabled()!=brush.dither||next_->isEnabled()!=brush.dither)throw std::runtime_error("Dither disabled stage controls");if(font_.measure(stageName_->caption)>stageName_->bounds().w/uiScale)throw std::runtime_error("Dither localized stage label overflow");}
  void paintDialogContents(ui::PaintEvent& event)override{auto& g=*event.graphics();UiPaintScale scale(g);drawDialogTitle(font_,g,uiLogical(clientBounds()),text_(U"toolOptions.brushDither"));}
  void onResize(ui::ResizeEvent& event)override{setBoundsQuietly(event.bounds());layout();}
  bool onProcessMessage(ui::Message* msg)override{
@@ -1216,6 +1292,10 @@ void Editor::showBrushDitherPopup(){
   if(currentDocument().canvasPixels()!=pixels||currentDocument().historySize()!=history)throw std::runtime_error("Dither settings changed artwork/history");
   popup.show();const auto residentStart=popup.bounds().origin()+gfx::Point(8*uiScale,8*uiScale);mouse(ui::kMouseDownMessage,residentStart);mouse(ui::kMouseMoveMessage,residentStart+gfx::Point(-16*uiScale,16*uiScale));mouse(ui::kMouseUpMessage,residentStart+gfx::Point(-16*uiScale,16*uiScale));
   replaceDocumentForSmoke(Document(8,8));runShortcutCommand("tool.pencil");currentTools().brushProfiles[0]={1,100,BrushShape::Square,false,1,true,BrushDitherTemplate::Bayer4,8};currentTools().inkProfiles.fill(InkMode::Simple);currentTools().pencilImageBrush.reset();currentDocument().symmetryAxes={};fitCanvas();refresh();
+  // Keep the resident window in the test, with the stroke on exposed canvas.
+  const auto viewport=canvasViewport(), popupFrame=popup.bounds();
+  popup.setBounds({bounds().x,bounds().y,popupFrame.w,popupFrame.h});
+  if(!viewport.contains(canvasDocumentToDisplay({2.5,6.5})))throw std::runtime_error("Resident dither stroke fixture outside canvas");
   const auto previousInk=ink_;ink_=0xff123456;auto pointer=[&](ui::MessageType type,int x,int y){const auto point=canvasDocumentToDisplay({x+.5,y+.5});if(popup.bounds().contains(point))throw std::runtime_error("Resident dither stroke fixture overlaps popup");ui::MouseMessage event(type,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,point);event.setDisplay(display());onProcessMessage(&event);if(type==ui::kMouseDownMessage)enableFlags(ui::HAS_CAPTURE);};
   pointer(ui::kMouseDownMessage,2,6);pointer(ui::kMouseMoveMessage,4,6);pointer(ui::kMouseUpMessage,4,6);ink_=previousInk;
   if(!popup.parent()||!popup.resident()||popup.isForeground()||currentDocument().historyPosition()!=1||currentDocument().pixels()==std::vector<Pixel>(64))throw std::runtime_error("Resident dither blocked actual canvas stroke");const auto output=currentDocument().pixels();if(output[6*8+2]!=0xff123456||output[6*8+3]!=0||output[6*8+4]!=0xff123456)throw std::runtime_error("Resident actual stroke did not use dither mask");currentDocument().undo();if(currentDocument().pixels()!=std::vector<Pixel>(64))throw std::runtime_error("Resident dither stroke Undo");currentDocument().redo();if(currentDocument().pixels()!=output)throw std::runtime_error("Resident dither stroke Redo");popup.dismiss();
@@ -1342,11 +1422,47 @@ void Editor::createToolOptions() {waitBrushWrites(this);
 
     {auto scrubLabel=static_cast<PixelButton*>(toolControls_[4].first);scrubLabel->setEnabled(true);scrubLabel->framePress=[this](const ui::MouseMessage& msg){numberScrubLastX_=msg.position().x;};scrubLabel->frameDrag=[this](int x){brushOpacityInput_->adjustNumber((x-numberScrubLastX_)*((os::instance()->keyModifiers() & ui::kKeyShiftModifier)?10:1));numberScrubLastX_=x;};}
 
-    label(U"阶梯");toolControls_.back().pencilOnly=true;
+    auto stepLabel=label(preferenceMessage(*this,U"toolOptions.lineDirectionStep").c_str());
+    stepLabel->setId("line-stair-label");
+    stepLabel->setEnabled(true);
+    stepLabel->enableFlags(ui::IGNORE_MOUSE);
+    toolControls_.back().pencilOnly=true;
 
     lineStepInput_=new PixelEntry(font_,skin_);auto step=lineStepInput_;addChild(step);step->setText(std::to_string(std::clamp(runtimePreferences_.index("tools.lineDirectionStep.Number"),1,16)));step->setEnabled(true);step->hover=[this]{status_=U"斜向直线阶梯比例（1–16）；Shift 直线或 Ctrl+Shift 连接线";invalidateRect(statusBounds());};toolControls_.push_back({step,22,uiGap,true});
-    auto commitStep=[this]{try{int v=std::clamp(std::stoi(lineStepInput_->text()),1,16);runtimePreferences_.set("tools.lineDirectionStep.Number",std::to_string(v));lineStepInput_->setText(std::to_string(v));saveBrushPreferences();}catch(...){lineStepInput_->setText(std::to_string(std::clamp(runtimePreferences_.index("tools.lineDirectionStep.Number"),1,16)));}};
-    step->Change.connect(commitStep);step->accept=[this,commitStep]{commitStep();requestFocus();};step->blur=commitStep;
+    auto commitStep=[this]{
+      constexpr auto key="tools.lineDirectionStep.Number";
+      const int previous=std::clamp(runtimePreferences_.index(key),1,16);
+      try{
+        std::size_t used=0;
+        const auto text=lineStepInput_->text();
+        const double parsed=std::stod(text,&used);
+        if(used!=text.size()||!std::isfinite(parsed))return;
+        const int value=int(std::floor(std::clamp(parsed,1.,16.)+.5));
+        if(value!=previous){
+          auto next=runtimePreferences_;
+          next.set(key,std::to_string(value));
+          if(!smoke_){
+            if(!runtimePreferencesReadable_)throw std::runtime_error("Original preferences unreadable; file preserved");
+            const auto bytes=next.encode();
+            writeExportBytesAtomic(palettePreferencePath().parent_path()/"editor-preferences.txt",{bytes.begin(),bytes.end()});
+          }
+          runtimePreferences_=std::move(next);
+          saveBrushPreferences();
+          invalidateRect(canvasViewport());
+        }
+        if(lineStepInput_->text()!=std::to_string(value))lineStepInput_->setText(std::to_string(value));
+      }catch(const std::exception&){
+        lineStepInput_->setText(std::to_string(previous));
+      }
+    };
+    step->numeric=true;
+    step->numericMinimum=1;
+    step->numericMaximum=16;
+    step->numericStep=1;
+    step->focus=[this,step]{showPropertyRange(step,1,16);};
+    step->Change.connect(commitStep);
+    step->accept=[this,commitStep]{commitStep();requestFocus();};
+    step->blur=commitStep;
     perfectPixelsButton_=icon("checkboxUnchecked",U"完美像素：移除笔画转角的多余像素",true);auto perfect=perfectPixelsButton_;perfect->Click.connect([this]{const bool enabled=!currentTools().brushProfiles[0].perfectPixels;for(auto& b:currentTools().brushProfiles)b.perfectPixels=enabled;saveBrushPreferences();layoutToolOptions();invalidate();});perfect->caption=U"完美像素";perfect->hover=[this]{status_=preferenceMessage(*this,U"toolOptions.perfectPixels");invalidateRect(statusBounds());};perfect->bareIconWithCaption=true;toolControls_.back().second=11+uiGap+font_.measure(perfect->caption);
 
     inkButton_=icon("ink-simple",U"墨水模式",true);inkButton_->Click.connect([this]{showInkMenu();});dynamicsButton_=icon("pressure-dynamics",U"压力与速度动态",true);dynamicsButton_->Click.connect([this]{showDynamicsOptions();});
@@ -1471,13 +1587,29 @@ void Editor::showGradientStopsMenu(bool verify){
 
     currentTools().gradientFreeform=true;if(currentTools().gradientStops.size()<2)currentTools().gradientStops={{0,ink_},{1,currentDocument().palette().secondary}};
 
-    ToolPropertyPopup popup(skin_,font_,U"自由色标");popup.setDisplay(display(),false);popup.setWantFocus(true);popup.setBounds(toolPopupBounds(gradientFreeformButton_,244,133));
+    constexpr int inset=DialogLayout::inset,gap=DialogLayout::gap;
+    constexpr int trackHeight=22,fieldY=DialogLayout::bodyTop+trackHeight+gap;
+    constexpr int actionsY=fieldY+DialogLayout::rowStep;
+    constexpr int height=DialogLayout::fit(actionsY+textControlHeight);
+    const int positionWidth=font_.measure(U"100%")+16;
+    const int hexWidth=font_.measure(U"#FFFFFFFF")+16;
+    const int actionWidth=std::max({font_.measure(U"添加"),font_.measure(U"删除"),font_.measure(U"反转"),font_.measure(U"重置")})+14;
+    const int bodyWidth=std::max(positionWidth+2*hexWidth+2*gap,4*actionWidth+3*gap);
+    const int width=bodyWidth+2*inset;
+    const int hexX=inset+positionWidth+gap, swatchX=hexX+hexWidth+gap;
+    ToolPropertyPopup popup(skin_,font_,U"自由色标");
+    popup.setDisplay(display(),false);popup.setWantFocus(true);
+    popup.setBounds(toolPopupBounds(gradientFreeformButton_,width,height));
 
-    auto track=new GradientStopsTrack(toolIcons_);track->stops=&currentTools().gradientStops;track->selected=&gradientStop_;popup.place(track,{6,DialogLayout::bodyTop,232,22});
+    auto track=new GradientStopsTrack(toolIcons_);
+    track->stops=&currentTools().gradientStops;track->selected=&gradientStop_;
+    popup.place(track,{inset,DialogLayout::bodyTop,bodyWidth,trackHeight});
 
-    auto position=new PixelEntry(font_,skin_);position->numeric=true;position->suffix=U"%";popup.place(position,{6,55,60,textControlHeight});
+    auto position=new PixelEntry(font_,skin_);position->numeric=true;position->suffix=U"%";
+    popup.place(position,{inset,fieldY,positionWidth,textControlHeight});
 
-    auto color=new PixelEntry(font_,skin_);popup.place(color,{68,55,96,textControlHeight});
+    auto color=new PixelEntry(font_,skin_);
+    popup.place(color,{hexX,fieldY,hexWidth,textControlHeight});
     // GradientStopsEditor.tsx: selected-stop filled ColorValueControl.
     bool closingStops=false;
     std::unique_ptr<ColorEditorPopup> stopColorEditor;
@@ -1507,7 +1639,7 @@ void Editor::showGradientStopsMenu(bool verify){
     });
     colorValue->colorRole=true;
     bindGlobalColorDrag(*colorValue,[&,this](Pixel next){if(closingStops||currentTools().gradientStops.empty())return;gradientStop_=std::clamp(gradientStop_,0,int(currentTools().gradientStops.size())-1);currentTools().gradientStops[gradientStop_].color=next;colorValue->swatch=next;if(!color->hasFocus())color->setText(paletteHex(next));colorValue->invalidate();track->invalidate();gradientChanged();});
-    popup.place(colorValue,{166,55,72,textControlHeight});
+    popup.place(colorValue,{swatchX,fieldY,width-inset-swatchX,textControlHeight});
     popup.Close.connect([&](ui::CloseEvent&){closingStops=true;if(stopColorEditor)stopColorEditor->closeWindow(nullptr);});
 
     auto sync=[&]{if(stopColorEditor && stopColorEditor->isVisible()){closingStops=true;stopColorEditor->closeWindow(nullptr);closingStops=false;}gradientStop_=std::clamp(gradientStop_,0,int(currentTools().gradientStops.size())-1);if(!position->hasFocus())position->setText(std::to_string(gradientRound(currentTools().gradientStops[gradientStop_].position*100)));if(!color->hasFocus())color->setText(paletteHex(currentTools().gradientStops[gradientStop_].color));colorValue->swatch=currentTools().gradientStops[gradientStop_].color;colorValue->invalidate();track->invalidate();};sync();
@@ -1519,9 +1651,9 @@ void Editor::showGradientStopsMenu(bool verify){
 
     color->Change.connect([&,this]{Pixel next;if(parsePaletteHex(color->text(),next)){currentTools().gradientStops[gradientStop_].color=next;gradientChanged();colorValue->swatch=next;colorValue->invalidate();track->invalidate();}});
 
-    for(int index:{14,15,16,17}){auto source=static_cast<PixelButton*>(gradientControls_[index].first);auto action=new PixelButton(font_,skin_,source->caption,[&,source]{source->Click();sync();});popup.place(action,{6+(index-14)*58,77,56,textControlHeight});}
+    for(int index:{14,15,16,17}){auto source=static_cast<PixelButton*>(gradientControls_[index].first);auto action=new PixelButton(font_,skin_,source->caption,[&,source]{source->Click();sync();});const int available=bodyWidth-3*gap;const int column=index-14;const int start=column*available/4;popup.place(action,{inset+start+column*gap,actionsY,(column+1)*available/4-start,textControlHeight});}
 
-    auto close=new PixelButton(font_,skin_,U"关闭",[&]{popup.closeWindow(nullptr);});popup.place(close,{182,107,56,textControlHeight});
+    auto close=new PixelButton(font_,skin_,U"关闭",[&]{popup.closeWindow(nullptr);});popup.place(close,{width-inset-actionWidth,DialogLayout::footer(height),actionWidth,textControlHeight});
 
     ui::Timer timer(50,&popup);if(verify){timer.Tick.connect([&]{if(gradientPending_!=samplingPendingAtOpen || (samplingPendingAtOpen&&!currentDocument().gradientActive()))throw std::runtime_error("Opening gradient color windows cancelled pending gradient");if(track->parent()!=&popup || position->parent()!=&popup || color->parent()!=&popup)throw std::runtime_error("Gradient editor controls must belong to dialog");for(auto widget:{static_cast<ui::Widget*>(track),static_cast<ui::Widget*>(position),static_cast<ui::Widget*>(color),static_cast<ui::Widget*>(colorValue),static_cast<ui::Widget*>(close)}){const auto point=popup.display()->nativeWindow()->pointToScreen(widget->bounds().center());if(manager()->pickFromScreenPos(point)!=widget || !manager()->isWidgetClickable(widget))throw std::runtime_error("Property dialog click blocked: target="+std::to_string(widget==track?0:widget==position?1:widget==color?2:3)+" bounds="+std::to_string(widget->bounds().x)+","+std::to_string(widget->bounds().y)+" popup="+std::to_string(popup.bounds().x)+","+std::to_string(popup.bounds().y)+" picked="+std::to_string(manager()->pickFromScreenPos(point)==&popup)+" clickable="+std::to_string(manager()->isWidgetClickable(widget)));ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,widget->bounds().center());down.setDisplay(popup.display());down.setFromFilter(true);if(manager()->sendMessage(&down))throw std::runtime_error("Background global filter swallowed popup click");}const auto beforeColor=currentTools().gradientStops[gradientStop_].color;const auto beforeHistory=currentDocument().historySize();const auto beforePixels=currentDocument().pixels();
       if(std::wstring(GetCommandLineW()).find(L"--linked-gradient-cancel-only")!=std::wstring::npos){
@@ -1813,19 +1945,24 @@ void Editor::initializePropertyEntryWidths() {
 
     auto reserve=[](const auto& list){for(const auto& item:list)if(auto entry=dynamic_cast<PixelEntry*>(item.first))
 
-      entry->setFixedContentWidth(std::max(item.second,entry->widthForValue(U"000")));};
+      if(!entry->hasFixedContentWidth())entry->setFixedContentWidth(entry->widthForValue(U"000"));};
 
     reserve(toolControls_);reserve(selectionControls_);reserve(fillControls_);reserve(gradientControls_);reserve(shapeControls_);
 
     auto fit=[](PixelEntry* entry,const char32_t* longest){if(entry)entry->setFixedContentWidth(entry->widthForValue(longest));};
 
-    fit(brushSizeInput_,U"64");fit(brushOpacityInput_,U"100");
+    fit(brushSizeInput_,U"64");fit(brushOpacityInput_,U"100");fit(lineStepInput_,U"16");
+    fit(liquifyRadiusInput_,U"64");fit(liquifyStrengthInput_,U"100");fit(liquifySmoothingInput_,U"100");
+    fit(smoothAngleInput_,U"-180");fit(smoothStrengthInput_,U"100");
+    if(smoothControls_.size()>1)fit(dynamic_cast<PixelEntry*>(smoothControls_[1].first),U"64");
+    if(sliceName_)sliceName_->setFixedContentWidth(88);
 
     fit(wandToleranceInput_,U"255");fit(wandGapInput_,U"16");fit(fillToleranceInput_,U"255");fit(fillGapInput_,U"16");
 
     fit(selectionBrushAngleInput_,U"-180");fit(gradientTolerance_,U"255");fit(gradientStopPosition_,U"100");fit(gradientStopColor_,U"#FFFFFFFF");
 
-    fit(shapeRadiusInput_,U"256");fit(shapeRatioWidthInput_,U"99.9");fit(shapeRatioHeightInput_,U"99.9");
+    fit(shapeRadiusInput_,U"256");fit(shapeRatioWidthInput_,U"100.0");fit(shapeRatioHeightInput_,U"100.0");
+    fit(curveAnchorInput_,U"8");fit(selectionCornerRadiusInput_,U"256");
     for(int i=0;i<4;++i)fit(selectionTransformFields_[i],U"-9999");
     fit(selectionTransformFields_[4],U"-180");
     if(auto controls=selectionPropertyControls(*this))fit(controls->shear,U"-89");
@@ -2204,6 +2341,10 @@ void Editor::layoutToolOptions() {
 
     updatingBrushFields_=true;
 
+    if(!lineStepInput_->hasFocus())syncText(lineStepInput_,std::to_string(runtimePreferences_.index("tools.lineDirectionStep.Number")));
+    for(const auto& control:toolControls_)
+      if(control.first->id()=="line-stair-label")
+        static_cast<PixelButton*>(control.first)->caption=preferenceMessage(*this,U"toolOptions.lineDirectionStep");
     if(!brushSizeInput_->hasFocus() || shownBrushProfile_!=profile) syncText(brushSizeInput_,std::to_string(brush.size));
 
     if(!brushOpacityInput_->hasFocus() || shownBrushProfile_!=profile) syncText(brushOpacityInput_,std::to_string(brush.opacity));
@@ -2345,31 +2486,51 @@ void Editor::showSymmetryMenu(){
  const int originalLocale=runtimePreferences_.index("general.language.Select");const auto originalValues=runtimePreferences_.values;const auto originalDirectory=workspacePresetTestDirectory_;const auto originalColor=symmetryColor_;const int originalThickness=symmetryThickness_;const bool originalLocked=symmetryLocked_;
  struct RestoreSymmetryMenu{std::function<void()> fn;~RestoreSymmetryMenu(){fn();}} restore{[&]{if(smoke_)runtimePreferences_.values=originalValues;configurePreferencesLanguage(*this,assets_,originalLocale);if(smoke_){workspacePresetTestDirectory_=originalDirectory;symmetryColor_=originalColor;symmetryThickness_=originalThickness;symmetryLocked_=originalLocked;}}};
  if(smoke_){const auto dir=assets_.parent_path()/"symmetry-settings-test-owned"/std::to_string(GetTickCount64());std::filesystem::create_directories(dir);std::ofstream(dir/"test-owned.marker")<<"symmetry settings";workspacePresetTestDirectory_=dir;}
- for(int locale=0;locale<(smoke_?9:1);++locale){
-  if(smoke_)runtimePreferences_.set("general.language.Select",std::to_string(locale));configurePreferencesLanguage(*this,assets_,smoke_?locale:originalLocale);auto t=[this](const char32_t* key){return preferenceMessage(*this,key);};
-  int width=300;for(auto key:{U"toolOptions.resetSymmetryAxis",U"toolOptions.lockSymmetryAxis",U"toolOptions.unlockSymmetryAxis",U"toolOptions.adjustSymmetryAxis",U"toolOptions.symmetryAxisColor",U"toolOptions.symmetryAxisThickness"})width=std::max(width,font_.measure(t(key))+84);
-  ToolPropertyPopup popup(skin_,font_,t(U"toolOptions.symmetryMore"));popup.setDisplay(display(),false);popup.setWantFocus(true);popup.setClickBehavior(ui::PopupWindow::ClickBehavior::DoNothingOnClick);popup.setBounds(toolPopupBounds(symmetryButtons_[5],width,216));ui::TooltipManager tips;
-  ColorEditorPopup colorEditor(font_,skin_,toolIcons_,(smoke_?*workspacePresetTestDirectory_:palettePreferencePath().parent_path())/"symmetry-color-size.txt");colorEditor.setDisplay(display(),false);colorEditor.setClickBehavior(ui::PopupWindow::ClickBehavior::DoNothingOnClick);
+ const auto originalWindows=smoke_?display()->getWindows().size():0;
+ for(int locale=0;locale<(smoke_?10:1);++locale){
+  // The last smoke pass dismisses before creating any visible color editor.
+  const bool unopenedColorCheck=smoke_&&locale==9;
+  const int language=smoke_&&!unopenedColorCheck?locale:originalLocale;
+  if(smoke_)runtimePreferences_.set("general.language.Select",std::to_string(language));
+  configurePreferencesLanguage(*this,assets_,language);
+  auto t=[this](const char32_t* key){return preferenceMessage(*this,key);};
+  constexpr int gap=DialogLayout::gap,inset=2*gap,row=DialogLayout::rowStep;
+  constexpr int thicknessWidth=48;
+  constexpr int menuRow=UiSpacing::labelHeight+2*gap;
+  constexpr int menuHeight=2*inset+3*menuRow;
+  constexpr int detailsY=menuHeight-inset+DialogLayout::group;
+  constexpr int expandedHeight=detailsY+2*row+textControlHeight+inset;
+  int width=font_.measure(t(U"toolOptions.symmetryAxisThickness"))+thicknessWidth+gap+2*inset;
+  for(auto key:{U"toolOptions.resetSymmetryAxis",U"toolOptions.lockSymmetryAxis",U"toolOptions.unlockSymmetryAxis",U"toolOptions.adjustSymmetryAxis",U"toolOptions.symmetryAxisColor"})width=std::max(width,font_.measure(t(key))+32+2*inset);
+  ToolPropertyPopup popup(skin_,font_,U"");
+  popup.useMenuFrame();
+  popup.setDisplay(display(),false);popup.setWantFocus(true);
+  popup.setProperty(std::make_shared<ui::Property>("moonsprite.dialog.fixed-size"));
+  popup.setClickBehavior(ui::PopupWindow::ClickBehavior::DoNothingOnClick);
+  popup.setBounds(toolPopupBounds(symmetryButtons_[5],width,menuHeight));
+  ui::TooltipManager tips;
+  ColorEditorPopup colorEditor(font_,skin_,toolIcons_,(smoke_?*workspacePresetTestDirectory_:palettePreferencePath().parent_path())/"symmetry-color-size.txt");colorEditor.setClickBehavior(ui::PopupWindow::ClickBehavior::DoNothingOnClick);
   PixelButton *lock=nullptr,*color=nullptr,*adjust=nullptr;bool expanded=false;std::function<void()> sync;
-  auto action=[&](std::u32string label,const char* icon,int y,std::function<void()> callback){auto button=new PixelButton(font_,skin_,std::move(label),std::move(callback));button->iconSkin=&toolIcons_;button->icon=icon;button->bareIconWithCaption=true;popup.place(button,{6,y,width-12,textControlHeight});return button;};
-  auto reset=action(t(U"toolOptions.resetSymmetryAxis"),"refresh",26,[&]{currentDocument().setSymmetryCenter(defaultSymmetryCenter(currentDocument().width(),currentDocument().height()));refresh();popup.closeWindow(nullptr);});
-  lock=action(U"","lock",50,[&]{symmetryLocked_=!symmetryLocked_;saveSymmetryPreferences();sync();});tips.addTooltipFor(lock,utf8Text(t(U"toolOptions.symmetryLockHint")));
-  adjust=action(t(U"toolOptions.adjustSymmetryAxis"),"properties",74,[&]{expanded=!expanded;if(!expanded&&colorEditor.isVisible())colorEditor.closeWindow(nullptr);sync();});
+  auto action=[&](std::u32string label,const char* icon,int y,std::function<void()> callback){auto button=new PixelButton(font_,skin_,std::move(label),std::move(callback));button->iconSkin=&toolIcons_;button->icon=icon;button->skinStyle="menu-row";popup.place(button,{inset,y,width-2*inset,menuRow});return button;};
+  auto reset=action(t(U"toolOptions.resetSymmetryAxis"),"refresh",inset,[&]{currentDocument().setSymmetryCenter(defaultSymmetryCenter(currentDocument().width(),currentDocument().height()));refresh();popup.closeWindow(nullptr);});
+  lock=action(U"","lock",inset+menuRow,[&]{symmetryLocked_=!symmetryLocked_;saveSymmetryPreferences();sync();});tips.addTooltipFor(lock,utf8Text(t(U"toolOptions.symmetryLockHint")));
+  adjust=action(t(U"toolOptions.adjustSymmetryAxis"),"properties",inset+2*menuRow,[&]{expanded=!expanded;if(!expanded&&colorEditor.isVisible())colorEditor.closeWindow(nullptr);sync();});
   auto colorChanged=[&](Pixel value){symmetryColor_=value;saveSymmetryPreferences();sync();invalidateRect(canvasViewport());};
-  color=new PixelButton(font_,skin_,U"",[&]{if(colorEditor.isVisible()){colorEditor.finishSampling();colorEditor.closeWindow(nullptr);return;}std::vector<Pixel> palette;for(const auto& entry:currentDocument().palette().entries)palette.push_back(entry.color);colorEditor.open(color->bounds(),bounds(),symmetryColor_,t(U"toolOptions.symmetryAxisColor"),palette,colorChanged,{});colorEditor.setClickBehavior(ui::PopupWindow::ClickBehavior::DoNothingOnClick);});color->colorRole=true;popup.place(color,{6,100,width-12,textControlHeight});tips.addTooltipFor(color,utf8Text(t(U"toolOptions.symmetryAxisColor")));
-  auto thicknessLabel=new PixelButton(font_,skin_,t(U"toolOptions.symmetryAxisThickness"),[]{});thicknessLabel->labelOnly=true;popup.place(thicknessLabel,{6,126,width-72,textControlHeight});
-  auto entry=new PixelEntry(font_,skin_);entry->numeric=true;entry->numericMinimum=1;entry->numericMaximum=8;entry->suffix=U"px";popup.place(entry,{width-60,126,54,textControlHeight});
-  auto slider=new PixelSlider(font_,skin_);slider->minimum=1;slider->maximum=8;slider->percentage=false;popup.place(slider,{6,152,width-12,textControlHeight});
+  color=new PixelButton(font_,skin_,U"",[&]{if(colorEditor.isVisible()){colorEditor.finishSampling();colorEditor.closeWindow(nullptr);return;}std::vector<Pixel> palette;for(const auto& entry:currentDocument().palette().entries)palette.push_back(entry.color);colorEditor.open(color->bounds(),bounds(),symmetryColor_,t(U"toolOptions.symmetryAxisColor"),palette,colorChanged,{});colorEditor.setClickBehavior(ui::PopupWindow::ClickBehavior::DoNothingOnClick);});color->colorRole=true;popup.place(color,{inset,detailsY,width-2*inset,textControlHeight});tips.addTooltipFor(color,utf8Text(t(U"toolOptions.symmetryAxisColor")));
+  auto thicknessLabel=new PixelButton(font_,skin_,t(U"toolOptions.symmetryAxisThickness"),[]{});thicknessLabel->labelOnly=true;thicknessLabel->transparentLabel=true;popup.place(thicknessLabel,{inset,detailsY+row,width-2*inset-gap-thicknessWidth,textControlHeight});
+  auto entry=new PixelEntry(font_,skin_);entry->numeric=true;entry->numericMinimum=1;entry->numericMaximum=8;entry->suffix=U"px";popup.place(entry,{width-inset-thicknessWidth,detailsY+row,thicknessWidth,textControlHeight});
+  auto slider=new PixelSlider(font_,skin_);slider->minimum=1;slider->maximum=8;slider->percentage=false;popup.place(slider,{inset,detailsY+2*row,width-2*inset,textControlHeight});
   auto thicknessChanged=[&](int value){symmetryThickness_=std::clamp(value,1,8);saveSymmetryPreferences();sync();invalidateRect(canvasViewport());};
   auto commit=[&]{try{std::size_t used=0;const double value=std::stod(entry->text(),&used);if(used==entry->text().size()&&std::isfinite(value))thicknessChanged(int(std::floor(std::clamp(value,1.,8.)+.5)));else sync();}catch(...){sync();}};entry->Change.connect(commit);entry->blur=commit;entry->accept=commit;slider->changed=thicknessChanged;
-  auto close=new PixelButton(font_,skin_,t(U"common.close"),[&]{popup.closeWindow(nullptr);});popup.place(close,{6,188,width-12,textControlHeight});
-  sync=[&]{lock->caption=t(symmetryLocked_?U"toolOptions.unlockSymmetryAxis":U"toolOptions.lockSymmetryAxis");lock->icon=symmetryLocked_?"lock":"unlock";lock->active=symmetryLocked_;adjust->active=expanded;color->swatch=symmetryColor_;color->caption=unicodeText(paletteHex(symmetryColor_));slider->value=symmetryThickness_;if(!entry->hasFocus())entry->setText(std::to_string(symmetryThickness_));for(ui::Widget* widget:std::array<ui::Widget*,4>{{color,thicknessLabel,entry,slider}})widget->setVisible(expanded);popup.invalidate();};sync();
+  sync=[&]{lock->caption=t(symmetryLocked_?U"toolOptions.unlockSymmetryAxis":U"toolOptions.lockSymmetryAxis");lock->icon=symmetryLocked_?"lock":"unlock";adjust->active=expanded;color->swatch=symmetryColor_;color->caption=unicodeText(paletteHex(symmetryColor_));slider->value=symmetryThickness_;if(!entry->hasFocus())entry->setText(std::to_string(symmetryThickness_));for(ui::Widget* widget:std::array<ui::Widget*,4>{{color,thicknessLabel,entry,slider}})widget->setVisible(expanded);const auto frame=toolPopupBounds(symmetryButtons_[5],width,expanded?expandedHeight:menuHeight);if(frame!=popup.bounds())popup.setBounds(frame);popup.invalidate();};sync();
   // Legacy outside-click keeps the whole color editor exempt, while another
   // control in this menu closes only the editor. Both close on app blur.
-  class Dismiss final:public ui::Widget{ToolPropertyPopup& popup_;ColorEditorPopup& editor_;PixelButton& trigger_;public:Dismiss(ToolPropertyPopup& p,ColorEditorPopup& e,PixelButton& t):ui::Widget(ui::kGenericWidget),popup_(p),editor_(e),trigger_(t){for(auto type:{ui::kMouseDownMessage,ui::kFocusLeaveMessage})ui::Manager::getDefault()->addMessageFilter(type,this);}~Dismiss(){for(auto type:{ui::kMouseDownMessage,ui::kFocusLeaveMessage})ui::Manager::getDefault()->removeMessageFilter(type,this);}bool onProcessMessage(ui::Message* msg)override{if(!popup_.isVisible())return false;bool outside=false,inside=false;if(msg->type()==ui::kFocusLeaveMessage){auto focus=static_cast<ui::FocusMessage*>(msg);outside=!focus->newFocus()&&!ui::Manager::getDefault()->getFocus();}else if(msg->type()==ui::kMouseDownMessage){const auto point=static_cast<ui::MouseMessage*>(msg)->positionForDisplay(popup_.display());if(editor_.isVisible()&&editor_.bounds().contains(point))return false;inside=popup_.bounds().contains(point);outside=!inside;if(inside&&trigger_.bounds().contains(point))return false;}if((inside||outside)&&editor_.isVisible()){ui::KeyMessage escape(ui::kKeyDownMessage,ui::kKeyEsc,ui::kKeyNoneModifier,0,0);editor_.onProcessMessage(&escape);}if(outside)popup_.closeWindow(nullptr);return false;}} dismiss(popup,colorEditor,*color);
-  bool verified=false;std::exception_ptr failure;ui::Timer verify(80,&popup);if(smoke_){verify.Tick.connect([&]{verify.stop();verified=true;try{const auto pixels=currentDocument().canvasPixels();const auto history=currentDocument().historySize();if(font_.measure(thicknessLabel->caption)>width-72)throw std::runtime_error("Symmetry thickness label overflow");for(auto button:{reset,lock,adjust})if(font_.measure(button->caption)+32>width-12)throw std::runtime_error("Symmetry localized action overflow");adjust->Click();if(!color->isVisible()||!slider->isVisible())throw std::runtime_error("Symmetry settings expansion");const bool before=symmetryLocked_;lock->Click();if(symmetryLocked_==before||lock->caption!=t(symmetryLocked_?U"toolOptions.unlockSymmetryAxis":U"toolOptions.lockSymmetryAxis"))throw std::runtime_error("Symmetry lock binding/label");lock->Click();entry->setText("99");entry->Change();if(symmetryThickness_!=8)throw std::runtime_error("Symmetry thickness upper clamp");slider->changed(3);if(symmetryThickness_!=3||entry->text()!="3")throw std::runtime_error("Symmetry slider binding");color->Click();if(!colorEditor.isVisible())throw std::runtime_error("Symmetry color editor did not open");ui::MouseMessage childClick(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,colorEditor.bounds().center());childClick.setDisplay(colorEditor.display());dismiss.onProcessMessage(&childClick);if(!colorEditor.isVisible()||!popup.isVisible())throw std::runtime_error("Symmetry color child click closed parent");color->requestFocus();manager()->dispatchMessages();colorEditor.sampled(0x7f563412);if(symmetryColor_!=0x7f563412||color->swatch!=symmetryColor_)throw std::runtime_error("Symmetry color editor RGBA binding");colorEditor.closeWindow(nullptr);std::ifstream saved(*workspacePresetTestDirectory_/"symmetry.txt");bool axes[5],locked;int thickness;Pixel value;for(auto& axis:axes)saved>>axis;if(!(saved>>locked>>thickness>>value)||locked!=symmetryLocked_||thickness!=3||value!=symmetryColor_)throw std::runtime_error("Symmetry actual preference persistence");if(currentDocument().canvasPixels()!=pixels||currentDocument().historySize()!=history)throw std::runtime_error("Symmetry appearance changed artwork/history");manager()->invalidate();manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();if(locale==0||locale==1||locale==4)writeSmokeFrame(popup.display()->nativeSurface().get(),assets_.parent_path()/("symmetry-settings-"+std::to_string(locale)+".bmp"));if(locale==0){reset->Click();const auto center=currentDocument().symmetryCenter(),expected=defaultSymmetryCenter(currentDocument().width(),currentDocument().height());if(center.x!=expected.x||center.y!=expected.y)throw std::runtime_error("Symmetry reset control");}else{ui::MouseMessage outside(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,popup.bounds().origin()-gfx::Point(2,2));outside.setDisplay(popup.display());dismiss.onProcessMessage(&outside);if(popup.parent())throw std::runtime_error("Symmetry outside click did not close menu");}}catch(...){failure=std::current_exception();colorEditor.closeWindow(nullptr);popup.closeWindow(nullptr);}});verify.start();}
+  class Dismiss final:public ui::Widget{ToolPropertyPopup& popup_;ColorEditorPopup& editor_;PixelButton& trigger_;public:Dismiss(ToolPropertyPopup& p,ColorEditorPopup& e,PixelButton& t):ui::Widget(ui::kGenericWidget),popup_(p),editor_(e),trigger_(t){for(auto type:{ui::kMouseDownMessage,ui::kFocusLeaveMessage})ui::Manager::getDefault()->addMessageFilter(type,this);}~Dismiss(){for(auto type:{ui::kMouseDownMessage,ui::kFocusLeaveMessage})ui::Manager::getDefault()->removeMessageFilter(type,this);}bool onProcessMessage(ui::Message* msg)override{if(!popup_.parent()||!popup_.isVisible())return false;bool outside=false,inside=false;if(msg->type()==ui::kFocusLeaveMessage){auto focus=static_cast<ui::FocusMessage*>(msg);outside=!focus->newFocus()&&!ui::Manager::getDefault()->getFocus();}else if(msg->type()==ui::kMouseDownMessage){const auto point=static_cast<ui::MouseMessage*>(msg)->positionForDisplay(popup_.display());if(editor_.isVisible()&&editor_.bounds().contains(point))return false;inside=popup_.bounds().contains(point);outside=!inside;if(inside&&trigger_.bounds().contains(point))return false;}if((inside||outside)&&editor_.isVisible()){ui::KeyMessage escape(ui::kKeyDownMessage,ui::kKeyEsc,ui::kKeyNoneModifier,0,0);editor_.onProcessMessage(&escape);}if(outside)popup_.closeWindow(nullptr);return false;}} dismiss(popup,colorEditor,*color);
+  bool verified=false;std::exception_ptr failure;ui::Timer verify(80,&popup);if(smoke_){verify.Tick.connect([&]{verify.stop();verified=true;try{if(unopenedColorCheck){popup.closeWindow(nullptr);return;}const auto pixels=currentDocument().canvasPixels();const auto history=currentDocument().historySize();if(font_.measure(thicknessLabel->caption)>thicknessLabel->bounds().w/uiScale)throw std::runtime_error("Symmetry thickness label overflow");for(auto button:{reset,lock,adjust})if(font_.measure(button->caption)+32>width-2*inset)throw std::runtime_error("Symmetry localized action overflow");adjust->Click();if(!color->isVisible()||!slider->isVisible())throw std::runtime_error("Symmetry settings expansion");const bool before=symmetryLocked_;lock->Click();if(symmetryLocked_==before||lock->caption!=t(symmetryLocked_?U"toolOptions.unlockSymmetryAxis":U"toolOptions.lockSymmetryAxis"))throw std::runtime_error("Symmetry lock binding/label");lock->Click();entry->setText("99");entry->Change();if(symmetryThickness_!=8)throw std::runtime_error("Symmetry thickness upper clamp");slider->changed(3);if(symmetryThickness_!=3||entry->text()!="3")throw std::runtime_error("Symmetry slider binding");color->Click();if(!colorEditor.isVisible())throw std::runtime_error("Symmetry color editor did not open");ui::MouseMessage childClick(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,colorEditor.bounds().center());childClick.setDisplay(colorEditor.display());dismiss.onProcessMessage(&childClick);if(!colorEditor.isVisible()||!popup.isVisible())throw std::runtime_error("Symmetry color child click closed parent");color->requestFocus();manager()->dispatchMessages();colorEditor.sampled(0x7f563412);if(symmetryColor_!=0x7f563412||color->swatch!=symmetryColor_)throw std::runtime_error("Symmetry color editor RGBA binding");colorEditor.closeWindow(nullptr);std::ifstream saved(*workspacePresetTestDirectory_/"symmetry.txt");bool axes[5],locked;int thickness;Pixel value;for(auto& axis:axes)saved>>axis;if(!(saved>>locked>>thickness>>value)||locked!=symmetryLocked_||thickness!=3||value!=symmetryColor_)throw std::runtime_error("Symmetry actual preference persistence");if(currentDocument().canvasPixels()!=pixels||currentDocument().historySize()!=history)throw std::runtime_error("Symmetry appearance changed artwork/history");manager()->invalidate();manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();if(locale==0||locale==1||locale==4)writeSmokeFrame(popup.display()->nativeSurface().get(),assets_.parent_path()/("symmetry-settings-"+std::to_string(locale)+".bmp"));if(locale==0){reset->Click();const auto center=currentDocument().symmetryCenter(),expected=defaultSymmetryCenter(currentDocument().width(),currentDocument().height());if(center.x!=expected.x||center.y!=expected.y)throw std::runtime_error("Symmetry reset control");}else{ui::MouseMessage outside(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,popup.bounds().origin()-gfx::Point(2,2));outside.setDisplay(popup.display());dismiss.onProcessMessage(&outside);if(popup.parent())throw std::runtime_error("Symmetry outside click did not close menu");}}catch(...){failure=std::current_exception();colorEditor.closeWindow(nullptr);popup.closeWindow(nullptr);}});verify.start();}
   popup.openWindowInForeground();verify.stop();if(colorEditor.isVisible())colorEditor.closeWindow(nullptr);requestFocus();if(failure)std::rethrow_exception(failure);if(smoke_&&!verified)throw std::runtime_error("Symmetry settings verification did not execute");
  }
+ if(smoke_&&display()->getWindows().size()!=originalWindows)
+  throw std::runtime_error("Symmetry menu left a closed window registered");
 }
 
 

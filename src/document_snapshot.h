@@ -8,7 +8,7 @@ class DocumentSnapshot {
   std::optional<OutlineSettings> outline_;
   RasterSnapshot raster_;
   std::uint64_t identity_,revision_,contentRevision_;
-  int width_,height_;bool loop_,complete_=false,showPixelGrid_=false;
+  int width_,height_;bool loop_,complete_=false,showPixelGrid_=false,allowActivePreview_=false;
   bool showCustomGrid_=false;GridSettings customGrid_;
   std::string projectId_,layer_,frame_;
   LayerPanelState panel_;
@@ -24,7 +24,9 @@ class DocumentSnapshot {
   std::size_t brush_=0,part_=0,offset_=0;
 public:
   enum class Progress {SourceChanged,Pending,Complete};
-  explicit DocumentSnapshot(const Document& document,std::string newProjectId={});
+  // Explicit preview capture still validates identity/revisions, metadata and
+  // raster geometry. Save/recovery callers continue rejecting active edits.
+  explicit DocumentSnapshot(const Document& document,std::string newProjectId={},bool allowActivePreview=false);
   bool matches(const Document& document) const;
   bool advance(const Document& document,std::chrono::steady_clock::time_point deadline);
   // Validate once and distinguish an expected source edit from a pending copy.

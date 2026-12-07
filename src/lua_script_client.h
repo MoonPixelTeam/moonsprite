@@ -93,13 +93,16 @@ public:
  // Call for workspace changes and each pump tick. An in-flight callback keeps
  // its own target and will be rejected by result reception if the tab changed.
  void observe(const Document* active){if(session_&&(!active||!session_->target.matches(*active,false)))closeSession();}
- void tick(Document* active,std::chrono::steady_clock::time_point deadline,std::size_t maxPixels=RasterSnapshot::tickPixels){
+ void pollListing(){
   if(listing_.valid()&&listing_.wait_for(std::chrono::seconds(0))==std::future_status::ready){
    try{auto list=winrt::Windows::Data::Json::JsonObject::Parse(winrt::to_hstring(listing_.get()));scriptsJson_=winrt::to_string(list.GetNamedArray(L"scripts").Stringify());extensionsJson_=list.HasKey(L"extensions")?winrt::to_string(list.GetNamedArray(L"extensions").Stringify()):"[]";}
    catch(...){scriptsJson_="[]";extensionsJson_="[]";loadFailed_=true;}
    loading_=false;++listingRevision_;
    if(refreshPending_){refreshPending_=false;refresh();}
   }
+ }
+ void tick(Document* active,std::chrono::steady_clock::time_point deadline,std::size_t maxPixels=RasterSnapshot::tickPixels){
+  pollListing();
   observe(active);if(!running())return;
   // Cache eligibility before reception: an adopter can destroy active.
   const bool suppress=dispatching_&&!session_;
