@@ -2,6 +2,7 @@
 #include "floating_transform_cells.h"
 #include "raster_memory.h"
 #include "basic_brush_stamp.h"
+#include "solid_brush_ink.h"
 #include "geometric_brush_preview.h"
 #include "document_history_storage.h"
 #include "history_label_language.h"
@@ -1724,6 +1725,38 @@ void Document::stamp(int x,int y) {
   const auto anchor=brush_.size/2;
   const bool directStamp=!symmetryHas(symmetryAxes)&&strokeRepeat_==repeat::Mode::Off&&!std::getenv("MOONSPRITE_BRUSH_ORBIT_REFERENCE");
   auto plotSample=[&](int px,int py){if(directStamp)plot(px,py);else for(auto q:strokeSymmetryPoints({px,py}))plot(q.x,q.y);};
+  const bool scanline=directStamp&&!selection_&&!brush_.dither&&!brush_.perfectPixels&&!strokeColors_&&
+    !maskStroke_&&!strokeColorReplacement_&&inheritedStrokeBaseline_.empty()&&
+    colorMode_==color_mode::Mode::Rgba&&pixelFormat_==color_mode::PixelFormat::Rgba32&&
+    !std::getenv("MOONSPRITE_BRUSH_SCANLINE_REFERENCE");
+  const bool uniform=(brush_.ink==InkMode::CopyAlphaColor)||
+    (brush_.ink==InkMode::Simple&&brush_.opacity==100&&((color_>>24)==255||(color_>>24)==0));
+  const Pixel solid=brush_.ink==InkMode::CopyAlphaColor?color_:(color_>>24)?color_:Pixel(0);
+  const SolidBrushInk preparedInk(color_,brush_.opacity,brush_.ink);
+  const bool usePreparedInk=!std::getenv("MOONSPRITE_BRUSH_PREPARED_REFERENCE");
+  auto paintSpan=[&](std::int64_t first,std::int64_t last,std::int64_t row){
+    if(last<first||row<0||row>=height_)return;
+    const int from=int(std::clamp<std::int64_t>(first,0,width_)),to=int(std::clamp<std::int64_t>(last,-1,width_-1)),py=int(row);
+    if(to<from)return;
+    const bool covered=strokeCanvasStorage_||(py>=strokeOffsetY_&&std::int64_t(py)<std::int64_t(strokeOffsetY_)+std::int64_t(strokePixels_->size()/std::max(1,strokeStride_))&&
+      from>=strokeOffsetX_&&std::int64_t(to)<std::int64_t(strokeOffsetX_)+strokeStride_);
+    if(!scanline||!covered){for(int px=from;px<=to;++px)if(brushDitherContains(brush_,px,py))plotSample(px,py);return;}
+    auto index=std::size_t(py)*width_+from;
+    auto* pixel=strokePixels_->data()+(strokeCanvasStorage_?index:std::size_t(py-strokeOffsetY_)*strokeStride_+from-strokeOffsetX_);
+    int changedLeft=to+1,changedRight=from;
+    for(int x=from;x<=to;){
+      int count=to-x+1;auto* slots=pendingLookup_.rowSlots(x,py,count);
+      for(int i=0;i<count;++i,++index,++pixel){
+        if(slots[i]>=0)continue;
+        const auto before=*pixel;const auto value=uniform?solid:usePreparedInk?preparedInk(before):inkBrushComposite(before,color_,brush_.opacity,brush_.ink);
+        if(before==value)continue;
+        pending_.push_back({index,before,value});slots[i]=int(pending_.size()-1);*pixel=value;
+        changedLeft=std::min(changedLeft,x+i);changedRight=x+i;
+      }
+      x+=count;
+    }
+    if(changedRight>=changedLeft){change_.include(changedLeft,py);change_.include(changedRight,py);}
+  };
   const bool symmetric=symmetryMatrices(symmetryAxes).size()>1;
   for(const auto& span:stampSpans_) {
     if(span.right<span.left)continue;
@@ -1742,8 +1775,12 @@ void Document::stamp(int x,int y) {
       if(index>=0&&index<std::int64_t(stampSpans_.size())&&stampSpans_[std::size_t(index)].y==row&&stampSpans_[std::size_t(index)].right>=stampSpans_[std::size_t(index)].left)previous=&stampSpans_[std::size_t(index)];
       if(previous) {previousLeft=std::int64_t(previousStamp_.x)-anchor+previous->left;previousRight=std::int64_t(previousStamp_.x)-anchor+previous->right;}
     }
-    for(auto px=left;px<=std::min(right,previousLeft-1);++px){if(!brushDitherContains(brush_,int(px),int(py)))continue;plotSample(int(px),int(py));}
-    for(auto px=std::max(left,previousRight+1);px<=right;++px){if(!brushDitherContains(brush_,int(px),int(py)))continue;plotSample(int(px),int(py));}
+    // Non-direct paths can contain virtual coordinates outside int range.
+    if(directStamp){paintSpan(left,std::min(right,previousLeft-1),py);paintSpan(std::max(left,previousRight+1),right,py);}
+    else{
+      for(auto px=left;px<=std::min(right,previousLeft-1);++px){if(!brushDitherContains(brush_,int(px),int(py)))continue;plotSample(int(px),int(py));}
+      for(auto px=std::max(left,previousRight+1);px<=right;++px){if(!brushDitherContains(brush_,int(px),int(py)))continue;plotSample(int(px),int(py));}
+    }
   }
   previousStamp_={x,y};hasPreviousStamp_=true;
 }

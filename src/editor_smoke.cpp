@@ -6278,6 +6278,25 @@ void Editor::smokeBrushPreviewPerformance(){
     const auto directory=std::filesystem::path("build")/"test-tmp";std::filesystem::create_directories(directory);
 
     std::ofstream report(directory/"brush-preview-performance.txt");
+    if(std::getenv("MOONSPRITE_BRUSH_HOVER_BATCH_CHECK")){
+      currentTools().eraser=false;currentTools().brushProfiles[0]={64,50,BrushShape::Round};
+      const auto history=currentDocument().historyPosition();const auto pixels=currentDocument().canvasPixels();
+      auto drain=[&]{NativePointerFrame::flush(*this);manager()->flushRedraw();manager()->dispatchMessages();};
+      const auto initial=canvasDocumentToDisplay({100.5,100.5});const auto final=initial+gfx::Point(120,40);
+      for(bool reference:{true,false}){
+        _putenv_s("MOONSPRITE_BRUSH_HOVER_BATCH_REFERENCE",reference?"1":"");updatePaletteMouse(initial);drain();
+        const auto start=std::chrono::steady_clock::now();
+        for(int i=1;i<=200;++i)updatePaletteMouse(initial+gfx::Point(120*i/200,40*i/200));
+        NativePointerFrame::flush(*this);
+        const auto elapsed=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+        if(paletteMousePosition_!=final)throw std::runtime_error("Hover batch lost final pointer");drain();
+        report<<"hover200_reference="<<reference<<" input_ms="<<elapsed<<std::endl;
+      }
+      _putenv_s("MOONSPRITE_BRUSH_HOVER_BATCH_REFERENCE","");
+      if(currentDocument().historyPosition()!=history||currentDocument().canvasPixels()!=pixels)throw std::runtime_error("Hover batch modified artwork");
+      report<<"hover_batch_pointer_and_artwork=pass"<<std::endl;return;
+    }
+
     if(std::getenv("MOONSPRITE_ROTATED_BRUSH_CHECK")){
       brushFeedback_.brushPreviewBatch_=true;
       runtimePreferences_.set("cursor.brushPreviewMode.Select","2");currentTools().eraser=false;currentTools().pencilImageBrush.reset();
@@ -6295,7 +6314,7 @@ void Editor::smokeBrushPreviewPerformance(){
 
     auto point=[&](int x,int y){return canvasDocumentToDisplay({x+.5,y+.5});};
 
-    auto paint=[&](os::SurfaceRef surface,gfx::Rect clip){if(clip.isEmpty())return;ui::Graphics g(surface);g.saveClip();g.clipRect(clip);paintCanvas(g);g.restoreClip();};
+    auto paint=[&](os::SurfaceRef surface,gfx::Rect clip){NativePointerFrame::flush(*this);if(clip.isEmpty())return;ui::Graphics g(surface);g.saveClip();g.clipRect(clip);paintCanvas(g);g.restoreClip();};
 
     auto full=os::instance()->makeRgbaSurface(bounds().w,bounds().h),local=os::instance()->makeRgbaSurface(bounds().w,bounds().h);
 
@@ -6391,7 +6410,7 @@ void Editor::smokeBrushPreviewPerformance(){
     auto drain=[&]{manager()->flushRedraw();manager()->dispatchMessages();};
     drain();updatePaletteMouse(point(100,100));drain();updatePaletteMouse(point(101,100));
 
-    auto hoverDamage=getUpdateRegion();hoverDamage&=gfx::Region(canvasViewport());
+    NativePointerFrame::flush(*this);auto hoverDamage=getUpdateRegion();hoverDamage&=gfx::Region(canvasViewport());
     if(!hoverDamage.contains(point(101,100)) || hoverDamage.bounds().w>=canvasViewport().w || hoverDamage.bounds().h>=canvasViewport().h)throw std::runtime_error("Hover damage is empty or still invalidates full canvas");
 
     updatePaletteMouse({});
@@ -12117,27 +12136,33 @@ void Editor::smokeDrawingPanPerformance(){
       report<<"fixture_original_pixels_restored=pass"<<std::endl;return;
     }
 
+    const int fixtureSize=std::getenv("MOONSPRITE_BRUSH4K_INPUT_CHECK")?4096:512;
     for(bool erase:{false,true}){
 
-      replaceDocumentForSmoke(erase?Document::fromImage(512,512,std::vector<Pixel>(512*512,0xffaabbcc),U"erase fixture"):Document(512,512));
+      replaceDocumentForSmoke(erase?Document::fromImage(fixtureSize,fixtureSize,std::vector<Pixel>(fixtureSize*fixtureSize,0xffaabbcc),U"erase fixture"):Document(fixtureSize,fixtureSize));
 
-      const auto paintedLayer=currentDocument().layer().id;currentDocument().addLayer();currentDocument().selectLayer(paintedLayer);currentTools().eraser=erase;currentTools().brushProfiles[erase?1:0]={std::getenv("MOONSPRITE_BRUSH64_INPUT_CHECK")?64:32,50,BrushShape::Round};fitCanvas();if(std::getenv("MOONSPRITE_ROTATED_DRAWING_CHECK"))currentView().rotation.degrees=33;refresh();drain();invalidate();drain();
+      const auto paintedLayer=currentDocument().layer().id;currentDocument().addLayer();currentDocument().selectLayer(paintedLayer);runToolCommand(erase?"tool.eraser":"tool.pencil");
+      if(std::getenv("MOONSPRITE_BRUSH4K_INPUT_CHECK")){currentTools().brushDynamics={};currentTools().inkProfiles.fill(InkMode::Simple);currentTools().pencilImageBrushAngle=0;currentTools().pencilImageBrushId.clear();currentTools().pencilImageBrush.reset();currentDocument().symmetryAxes={};}
+      if(std::getenv("MOONSPRITE_BRUSH_DYNAMIC_INPUT_CHECK"))dynamics::selectSensor(currentTools().brushDynamics,0,dynamics::Sensor::Pressure);
+      currentTools().brushProfiles[erase?1:0]={std::getenv("MOONSPRITE_BRUSH64_INPUT_CHECK")?64:32,50,BrushShape::Round};fitCanvas();if(std::getenv("MOONSPRITE_BRUSH4K_INPUT_CHECK"))setCanvasZoom(canvasViewport().center(),.33);if(std::getenv("MOONSPRITE_ROTATED_DRAWING_CHECK"))currentView().rotation.degrees=33;refresh();drain();invalidate();drain();
 
       const auto point=canvasViewport().center();const auto before=currentDocument().pixels();const auto history=currentDocument().historySize();const auto chrome=chromePaints_;const auto start=std::chrono::steady_clock::now();
 
       send(ui::kMouseDownMessage,ui::kButtonLeft,point);drain();const auto moveChrome=chromePaints_;
+      report<<"stroke_state dynamics="<<dynamicsStroke_<<" iso="<<isoBrushStroke_<<" ink="<<int(activeStrokeBrush().ink)<<" size="<<activeStrokeBrush().size<<" perfect="<<activeStrokeBrush().perfectPixels<<" image="<<bool(currentTools().pencilImageBrush)<<std::endl;
 
-      auto previewUploaded=previewPanel_->uploadedPixels();
+      auto previewUploaded=previewPanel_->uploadedPixels();double strokeInputMs=0,strokePaintMs=0;
 
-      for(int i=0;i<48;++i){send(ui::kMouseMoveMessage,ui::kButtonLeft,point+gfx::Point(i%2?80:-80,(i%12)*5-30));if(i%4==3){drain();
+      for(int i=0;i<48;++i){const auto inputStart=std::chrono::steady_clock::now();send(ui::kMouseMoveMessage,ui::kButtonLeft,point+gfx::Point(i%2?80:-80,(i%12)*5-30));strokeInputMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-inputStart).count();if(i%4==3){const auto paintStart=std::chrono::steady_clock::now();drain();strokePaintMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-paintStart).count();
 
-        const auto uploaded=previewPanel_->uploadedPixels();require(uploaded-previewUploaded<512*512,"Batched stroke forced full preview upload");
+        const auto uploaded=previewPanel_->uploadedPixels();require(uploaded-previewUploaded<fixtureSize*fixtureSize,"Batched stroke forced full preview upload");
 
         if(i==3)require(uploaded>previewUploaded,"Preview did not upload changed stroke pixels");previewUploaded=uploaded;
         if(std::getenv("MOONSPRITE_STROKE_FRAMEBUFFER_CHECK")){const auto incremental=pixels();invalidateRect(canvasViewport());drain();require(incremental==pixels(),"Active stroke local framebuffer differs from full redraw");}
 
       }}
 
+      report<<"stroke_fixture="<<fixtureSize<<" brush="<<currentTools().brushProfiles[erase?1:0].size<<" zoom="<<currentView().zoom<<" erase="<<erase<<" move_input_mean_ms="<<strokeInputMs/48<<" redraw_batch4_mean_ms="<<strokePaintMs/12<<std::endl;
       const auto movesEnd=std::chrono::steady_clock::now();const auto endChrome=chromePaints_;
 
       auto expected=before;std::unordered_map<std::size_t,Pixel> touched;
@@ -12146,7 +12171,7 @@ void Editor::smokeDrawingPanPerformance(){
 
       // Use pre-stroke pixels for alpha/eraser oracle, retaining every sample.
 
-      auto oracleDoc=Document::fromImage(512,512,before,U"pointer oracle");last=canvasPoint(point);
+      auto oracleDoc=Document::fromImage(fixtureSize,fixtureSize,before,U"pointer oracle");last=canvasPoint(point);
 
       auto segment=[&](gfx::Point target){const auto next=canvasPoint(target);const auto samples=oracleDoc.brushPreview(last,next,color,currentTools().brushProfiles[erase?1:0]);for(const auto& item:samples)touched.emplace(item);last=next;};
 

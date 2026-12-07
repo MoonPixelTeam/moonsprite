@@ -2459,6 +2459,27 @@
   },
   "files": [
     {
+      "file": "src/stroke_coverage_cache.h",
+      "classification": "native-adaptation",
+      "sources": [
+        "legacy/src/renderer/src/core/tools-brush.ts claimBrushCoverage sparse Uint16 chunks and equal-coverage rule",
+        "src/document_dynamics.cpp existing inkStampCoverage_ packed key and original coverage/history semantics"
+      ],
+      "scope": "Bounded input-local coverage memo with the original map updated synchronously;256 entries per page,512 pages maximum, scalar fallback beyond budget.",
+      "adaptation": "Cache only solid non-gradient/non-image/non-perfect stamps; RAII scope belongs to the active Document/input call, clears on unsupported stamps, restores nested owners and never outlives the authoritative map. No new public Document fields or sampling policy."
+    },
+    {
+      "file": "src/solid_brush_ink.h",
+      "classification": "native-adaptation",
+      "sources": [
+        "legacy/src/renderer/src/core/tools-brush.ts uniformCoverage, claimBrushCoverage and paintSpan",
+        "legacy/src/renderer/src/core/ink.ts resolveInkStampColor and applyInkColor",
+        "src/brush.h brushComposite and inkBrushComposite"
+      ],
+      "scope": "Prepare constant source-alpha and coverage per solid stamp; exact integer blending for opaque destinations and direct transparent writes, retaining original partial-alpha math and all three ink semantics.",
+      "adaptation": "User Dec8 requests further drawing performance. Native integer arithmetic preserves round-to-nearest on the odd255 denominator; exhaustive byte-pair comparison and original compositor oracle required. No Aseprite application source copied."
+    },
+    {
       "file": "src/timeline_gif_placement.h",
       "classification": "native-adaptation",
       "sources": [
@@ -70005,6 +70026,26 @@
       "moonpxAccount20261208": "User-requested new community feature; staging-only device flow, Windows PasswordVault refresh credentials, current-frame native PNG export, HTTPS multipart and JSON with idempotency keys. No website consent or publication without explicit final user action. Existing shared form/window host retained; close event cancels polling.",
       "moonpxMinimumSize20261208": "User-requested opt-in community dialog content minimum and regression; actual material, declared content width and laid-out control height, not current enlarged dimensions.",
       "moonpxDescriptionLayout20261208": "User-requested shared text-tool textarea/grip reuse, local editing retained through form resize, natural compact message layout, suffix and tag normalization; no separate skin or interaction state machine."
+    },
+    {
+      "file": "src/mouse_motion_history.h",
+      "classification": "native-adapter",
+      "sources": [
+        "User Dec8 mouse fast-stroke screenshots8a70846e/d6a77d00",
+        "Microsoft GetMouseMovePointsEx documented64-point display history",
+        "MIT laf os/win/window.cpp original mouse event delivery"
+      ],
+      "scope": "Bounded Windows display-point history recovery for captured real mouse brush input; timestamp ordering and no interpolation."
+    },
+    {
+      "file": "tests/mouse_motion_history_test.cpp",
+      "classification": "native-adapter",
+      "sources": [
+        "User Dec8 mouse fast-stroke screenshots8a70846e/d6a77d00",
+        "Microsoft GetMouseMovePointsEx documented64-point display history",
+        "MIT laf os/win/window.cpp original mouse event delivery"
+      ],
+      "scope": "Deterministic history boundary, timestamp-wrap, duplicate and curved-path retention regression."
     }
   ],
   "assetTransfers": [
@@ -72792,6 +72833,91 @@
       "src/editor_input.cpp": "b1da74a1bfda3563e8c213a28aaa4af0a089c1287f315091f1c7e7ec5d2b2545",
       "src/editor_panels.cpp": "92ddfb0509b84dbe2c61716bafb90efd14ba90d6f98d4649f1a5589be288431c",
       "src/editor_canvas.cpp": "2427f1cbfa739e5ee8696038ff68aee1a6e5e66209e291999e80558245a616a5"
+    }
+  },
+  "brushHoverBatch20261208": {
+    "targets": [
+      "src/editor_canvas.cpp",
+      "src/editor_input.cpp",
+      "src/editor_smoke.cpp"
+    ],
+    "sources": [
+      "User Dec8 continue64px end-to-end preview optimization",
+      "legacy renderer requestAnimationFrame draw scheduling; native NativePointerFrame end-of-OS-batch SetCursor flush",
+      "Aseprite MIT ui/manager.cpp lastMouseMoveEvent queues one final SetCursor per OS input batch"
+    ],
+    "adaptation": "Queue ordinary uncaptured canvas hover feedback at final SetCursor instead of repeatedly updating intermediate invisible pointer states. Flush before button/key transitions and pointer boundary crossings. Captured stroke sample rasterization unchanged. Fallback existing8ms timer for synthetic inputs. Flush on button/key transitions only when brush-hover owns pending work, so pan/selection batching is not prematurely flushed. Preview test painter explicitly flushes the synthetic batch as real Manager SetCursor does.",
+    "validation": "Official Release built. MOONSPRITE_BRUSH_HOVER_BATCH_CHECK --brush-preview-performance-check exit0: 200 hover samples reference63.2813ms versus batched7.8697ms, latest pointer and artwork/history unchanged. This measures synchronous feedback input work, not end-to-end display latency. Full --brush-preview-performance-check exit0 for sizes1/16/64,pencil/eraser,rotated/fractional/shift pixel equivalence. Final MOONSPRITE_BRUSH64_INPUT_CHECK --drawing-pan-performance-check exit0: every stroke sample/alpha/Undo/Redo,200-move pan coalescing,duplicate pan and floating-column pixels passed after narrowing transition flush to hover-owned pending work. --timeline-selection-keyboard-check exit0. Optional MOONSPRITE_STROKE_FRAMEBUFFER_CHECK remains failing Active stroke local framebuffer differs from full redraw even with MOONSPRITE_BRUSH_HOVER_BATCH_REFERENCE=1; not claimed passing or caused/fixed by this optimization. Layer/timeline/panels source hashes unchanged. Provenance/whitespace pass. Evidence build/test-tmp/brush-hover-20261208. No manual frame-latency acceptance or Aseprite parity claim.",
+    "timelineHashes": {
+      "src/editor_timeline.cpp": "0d5985a9995369dc0b85ad7f2875e3b0a257ccd6d1cb3f8196d9b2a617b86b28",
+      "src/timeline_button.cpp": "239556bc6cdb94f9dc677aa4469c018ebf8a05980358a29ab8c4371f151453dd",
+      "src/editor_panels.cpp": "92ddfb0509b84dbe2c61716bafb90efd14ba90d6f98d4649f1a5589be288431c"
+    }
+  },
+  "mouseHistory20261208": {
+    "targets": [
+      "CMakeLists.txt",
+      "src/mouse_motion_history.h",
+      "src/editor_input.cpp",
+      "tests/mouse_motion_history_test.cpp",
+      "tests/canvas_performance_test.cpp"
+    ],
+    "sources": [
+      "User Dec8 screenshots8a70846e/d6a77d00: 4K33percent mouse fast strokes become polygonal compared with Aseprite",
+      "MIT laf os/win/window.cpp WM_MOUSEMOVE mouseEvent/handleMouseMove; generated adapter preserves pinned dependency",
+      "Microsoft Windows GetMouseMovePointsEx display-point history, timestamp and 64-entry buffer contract",
+      "Aseprite drawing_state.cpp/DelayedMouseMove inspected for behavior only, no EULA source copied; original raster interpolation remains unchanged"
+    ],
+    "adaptation": "WITHDRAWN after user reported severe slow-stroke lag. Remove Windows backend history replay injection and Editor arming hook entirely; return backend to original MIT laf FIFO event delivery. Retain isolated history utility/tests as diagnostic evidence only; no application reference or generated backend call remains. Aseprite DrawingState get_delay_interval_for_tool_loop uses0ms for freehand and5ms only for last-position shape tools; restore immediate original freehand processing without synthetic event amplification.",
+    "validation": "WITHDRAWN. Deterministic trajectory replay did not validate live mouse responsiveness; user reports severe slow drawing lag. Remove generated backend history replay and Editor target-arming hook completely. Official Release rollback built. Generated moonsprite_laf_window.cpp and editor_input.cpp contain no mouse_motion_history include or mouse_history calls. 64px actual synthetic input drawing-pan-performance-check exit0: alpha/sample/Undo/Redo and main/floating pan pixels pass. brush-preview-performance-check exit0 including sizes1/16/64,rotated/fractional preview and sparse shift pixels. Timeline selection keyboard check exit0. Timeline, button, panels and core document unchanged. Original hardware spiral issue is not claimed fixed; no actual hardware responsiveness comparison or Aseprite parity claimed. Aseprite inspected code confirms immediate0ms freehand and delayed5ms last-position shapes; retain original immediate input and dirty-pixel rendering. Evidence build/test-tmp/mouse-history-rollback-20261208.",
+    "unchangedHashes": {
+      "src/editor_timeline.cpp": "0d5985a9995369dc0b85ad7f2875e3b0a257ccd6d1cb3f8196d9b2a617b86b28",
+      "src/timeline_button.cpp": "239556bc6cdb94f9dc677aa4469c018ebf8a05980358a29ab8c4371f151453dd",
+      "src/editor_panels.cpp": "92ddfb0509b84dbe2c61716bafb90efd14ba90d6f98d4649f1a5589be288431c",
+      "src/document.cpp": "890af69c99c95097bc75b81c530fa794d7d65dfb476a8fcd21ba4028c9d36d33"
+    }
+  },
+  "brushCoverageCache20261208": {
+    "targets": ["src/stroke_coverage_cache.h", "src/document_dynamics.cpp", "tests/canvas_performance_test.cpp"],
+    "sources": ["User Dec8 requests further drawing performance", "legacy/src/renderer/src/core/tools-brush.ts claimBrushCoverage Uint16 chunks per ink key", "Existing native inkStampCoverage_, dynamicStamp, paintAlignedStrokePath and updateDynamicStroke"],
+    "adaptation": "Memoize coverage in bounded input-local256-entry pages for solid round/square dynamic stamps of at least16px during moves of at least16image pixels. Keep the original authoritative map synchronized on every changed coverage, preserve equal replay for LockAlpha, and skip cached lookup for image/gradient/perfect/replacement/line stamps. Clear the memo when unsupported stamps can mutate its source. RAII thread-local routing carries only an owned stack scope during the Document call, checks owner identity, invalidates earlier scopes for the same owner and restores nested scopes on all exits. Optional cache construction avoids map allocation on short ordinary pointer moves. Allocation occurs inside the existing stroke exception/rollback boundary. Cache exhaustion retains scalar behavior; page data is at most256KiB plus bounded map metadata per call. No public Document header, event stream or layer/timeline UI changes.",
+    "validation": "Official Release and architecture checks passed. --coverage-cache passed288000 reference-map claims with immediate publication, equal/less/greater coverage, page edges, clearing, packed-index alias and budgets0/1/8/512 including scalar exhaustion fallback. --dynamic-cache passed exact pixels and Undo/Redo against this iteration disabled, varying size/angle/opacity, gradient and erase; aligned mixed gradient transitions, selection/dither, round/square, all three inks, cancel/restart/live/commit/Undo/Redo passed. brush-dynamics-tests passed including reversible perfect tail, pressure/speed and gradient fixtures. Official GUI4096x4096/33percent/64px dynamic mouse dispatch (unavailable pressure retains full size) with only MOONSPRITE_DYNAMIC_CACHE_REFERENCE toggled: pencil input15.6661ms reference versus8.81604ms optimized, eraser12.4224ms versus7.3137ms. Four-input-plus-refresh batches67.7277ms versus39.6339ms pencil and53.2558ms versus32.7018ms eraser. Every sample/alpha/Undo/Redo, pan batching and floating-column pixels passed. --brush-preview-performance-check exit0 for rotated/fractional/sparse-shift equivalence; --timeline-selection-keyboard-check exit0. Timeline/button/panels/input/canvas hashes unchanged this turn. Evidence build/test-tmp/brush-coverage-20261208. Prior optional active-stroke framebuffer gap remains unclaimed as in brushScanline20261208. No whole-UI, hardware latency or Aseprite parity claim."
+  },
+  "brushPreparedInk20261208": {
+    "targets": ["src/solid_brush_ink.h", "src/document.cpp", "src/document_dynamics.cpp", "src/editor_smoke.cpp", "tests/canvas_performance_test.cpp"],
+    "sources": [
+      "User Dec8 requests further drawing performance toward exceeding Aseprite",
+      "legacy/src/renderer/src/core/tools-brush.ts claimBrushCoverage before per-pixel baseline/compositing, paintSpan and uniformCoverage",
+      "legacy/src/renderer/src/core/ink.ts resolveInkStampColor and applyInkColor",
+      "src/brush.h original native brushComposite and inkBrushComposite oracle",
+      "Aseprite app/tools/point_shape.cpp doInkHline and app/tools/ink_processing.h inspected for row/ink setup behavior only; EULA code not copied"
+    ],
+    "adaptation": "Precompute fixed source and coverage once per solid brush stamp; specialize transparent and opaque destinations with exact odd-denominator integer rounding while retaining original partial-alpha math. Dynamic overlap coverage rejects unchanged samples before sparse/history reads, preserves perfect-tail capture and updates existing coverage iterators without a second hash lookup. Reference switches preserve prior arithmetic/order for same-binary comparison. GUI4K fixture enters actual pencil/eraser commands before setting64px so tool-profile reconciliation no longer restores26px eraser; optional pressure-mapping mouse fixture exercises dynamic dispatch at unchanged64px. No event sampling, layer/timeline/panel interaction or production canvas rendering changes.",
+    "validation": "Official Release build and architecture checks passed. --prepared-ink passed17330944 exact comparisons: exhaustive256 source alpha x256 source-channel x256 destination-channel combinations on opaque destinations, plus all103 opacity boundary/interior values, three inks and seven destination alphas. --prepared-stroke same-process reference/optimized/optimized/reference1024px raster traversal passed exact pixels/Undo/Redo: transparent background warm reference149.113ms versus optimized110.818/105.163ms; opaque background warm reference144.429ms versus98.9214/96.8749ms. --brush-scanline and --dynamic-orbit exact reference comparisons and brush-dynamics-tests passed, including gradient/erase, variable size/angle/opacity, cancellation and reversible perfect tail. Official GUI4096x4096/33percent/64px actual pencil and eraser fixtures passed every sample/alpha/Undo/Redo and pan/floating-column pixels. Dynamic dispatch mouse fixture (pressure unavailable retains full64px) compared only this iteration's switches: pencil input17.7982ms to13.9306ms and eraser20.4023ms to12.4059ms; four-input-plus-refresh batches76.9145 to60.392ms and87.5068 to53.2375ms. Ordinary GUI timing varied: first reference2.58213/2.10863ms versus optimized2.86376/4.14242ms pencil/eraser; reverse-order optimized1.52925/1.60432ms versus reference1.79409/1.78469ms. Therefore no stable ordinary GUI speedup claimed; isolated complete stroke computation gain is the narrower verified result. --brush-preview-performance-check passed rotated/fractional/sparse-shift pixel equivalence; --timeline-selection-keyboard-check exit0. Timeline/button/panels/input/canvas production hashes unchanged. Evidence build/test-tmp/brush-prepared-20261208. Prior optional active-stroke framebuffer gap remains unclaimed, as in brushScanline20261208. No hardware latency or Aseprite parity claim."
+  },
+  "brushScanline20261208": {
+    "targets": [
+      "src/document.cpp",
+      "src/stroke_pixel_lookup.h",
+      "src/editor_smoke.cpp",
+      "tests/canvas_performance_test.cpp",
+      "tests/stroke_pixel_lookup_test.cpp",
+      "src/document_dynamics.cpp"
+    ],
+    "sources": [
+      "User Dec8 request Aseprite-like painting performance and4K33percent64px validation",
+      "Aseprite app/tools/ink_processing.h InkProcessing::processScanline and initIterators inspected for algorithmic behavior only, EULA source not copied",
+      "legacy/src/renderer/src/core/tools-brush.ts paintSpan clips once per row and records per touched pixel; symmetricSpanPainter",
+      "Existing native64x64 paged StrokePixelLookup and first-touch PixelEdit history semantics"
+    ],
+    "adaptation": "Ordinary no-symmetry/no-repeat RGBA32 span processing resolves pixel/history page pointers per row chunk, advances both, hoists common brush decisions, accumulates dirty endpoints per row. Complex masks/selection/dither/perfect pixels/indexed/image and noncovered sparse rows retain original painter. No extra mouse events or stroke sampling changes. Dynamic brush stamps also avoid per-pixel identity symmetry vectors when no symmetry/repeat; variable size/angle/opacity/gradient coverage paths remain identical.",
+    "validation": "Official Release build passed. --brush-scanline exact reference comparison passed sizes1/16/64, opacity37/100, Simple/CopyAlphaColor/LockAlpha, pencil/erase, clipping/repeated overlap and Undo/Redo. Paged lookup and raster-history tests passed. --dynamic-orbit passed exact pixels and Undo/Redo for variable size/angle/opacity with/without gradient and erase; 20-update64px core fixture reference76.8-87.3ms versus optimized13.6-26.0ms. brush-dynamics-tests passed including perfect-pixel tail, cancel and gradient interpolation. Actual GUI --drawing-pan-performance-check passed every sample/alpha/Undo/Redo, pan batching and floating-column pixels. Controlled4096x4096/33percent/ordinary64px pencil latest paired input mean4.33631ms reference versus3.34888ms optimized; batch-of-four including refresh25.3718ms versus20.6625ms. Earlier paired run3.19183ms versus2.11586ms; absolute timings vary with machine load. Actual512x512/64px inherited dynamic pencil input24.9059ms reference versus7.08115ms optimized; this dynamic GUI measurement is not4K. Eraser fixture resolves26px and has no claimed64px gain. --brush-preview-performance-check passed sizes1/16/64, rotated/fractional/sparse-shift pixel equivalence; --timeline-selection-keyboard-check exit0. Layer/timeline/panels/input/canvas production hashes unchanged this turn. No mouse-history event injection present in input or generated window code. Optional active-stroke framebuffer check remains a previously known failure even on reference and is not claimed passing. Evidence build/test-tmp/brush-scanline-20261208. No end-to-end hardware latency or Aseprite parity claim.",
+    "unchangedUiHashes": {
+      "src/editor_timeline.cpp": "0d5985a9995369dc0b85ad7f2875e3b0a257ccd6d1cb3f8196d9b2a617b86b28",
+      "src/timeline_button.cpp": "239556bc6cdb94f9dc677aa4469c018ebf8a05980358a29ab8c4371f151453dd",
+      "src/editor_panels.cpp": "92ddfb0509b84dbe2c61716bafb90efd14ba90d6f98d4649f1a5589be288431c",
+      "src/editor_input.cpp": "c47c96b27445d5ce8c5d7f1572d50480ccc1064cb8da3b4c8b0b7726ce8153e8",
+      "src/editor_canvas.cpp": "3d127791a05d0310dbefb3f9a88df2e42195ff421e068e891a0014d5fd93bf91"
     }
   }
 }

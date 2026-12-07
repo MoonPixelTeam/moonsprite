@@ -53,6 +53,16 @@ public:
     }
     (*page)[a.second]=value;
   }
+  // A brush scanline crosses at most one64-pixel page per chunk. Resolve
+  // the page once, then advance history slots alongside the pixel pointer.
+  int* rowSlots(int x,int y,int& count){
+    assert(x>=0&&x<width_&&y>=0&&y<height_);
+    const auto pageIndex=(std::size_t(y)/side)*columns_+std::size_t(x)/side;
+    auto& page=pages_[pageIndex];
+    if(!page){auto next=std::make_unique<Page>();next->fill(-1);used_.push_back(pageIndex);page=std::move(next);}
+    count=std::min(count,int(side-std::size_t(x)%side));
+    return page->data()+(std::size_t(y)%side)*side+std::size_t(x)%side;
+  }
   std::size_t allocatedPages()const{return used_.size();}
   std::size_t payloadBytes()const{return used_.size()*sizeof(Page);}
   std::size_t directoryBytes()const{return pages_.capacity()*sizeof(std::unique_ptr<Page>);}

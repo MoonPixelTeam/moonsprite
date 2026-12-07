@@ -1,3 +1,6 @@
+#include "mouse_motion_history.h"
+#include "solid_brush_ink.h"
+#include "stroke_coverage_cache.h"
 #include "canvas_renderer.h"
 #include "layer_style_sampler.h"
 #include "canvas_feedback_composite.h"
@@ -441,6 +444,112 @@ static void brush64OrbitOracle(){
  }
  _putenv_s("MOONSPRITE_BRUSH_ORBIT_REFERENCE","");std::cout<<"brush64_preview_stroke_undo_redo=pass\n";
 }
+static void mouseCurve4kOracle(){
+ auto sparse=std::make_unique<Document>(4096,4096),dense=std::make_unique<Document>(4096,4096);
+ const BrushOptions brush{64,100,BrushShape::Round};
+ const mouse_history::Point history[]={{300,100,110},{290,160,109},{260,210,108},{210,250,107},{150,270,106},{90,250,105},{40,210,104},{10,160,103},{0,100,102}};
+ const auto recovered=mouse_history::between(history,9,{0,100,102},{300,100,110});
+ // Default2x display at33percent gives0.66 device pixels per image pixel.
+ auto map=[](mouse_history::Point p){return Point{1000+int(std::floor(p.x/.66)),1000+int(std::floor(p.y/.66))};};
+ sparse->beginStroke(map(history[8]),0xff123456,brush);sparse->updateStroke(map(history[0]));sparse->commitStroke();
+ dense->beginStroke(map(history[8]),0xff123456,brush);for(auto p:recovered)dense->updateStroke(map(p));dense->updateStroke(map(history[0]));dense->commitStroke();
+ const auto detailed=dense->canvasPixels();require(detailed!=sparse->canvasPixels(),"Recovered curve collapsed to sparse endpoint chord");
+ const auto turn=map(history[4]);require(detailed[std::size_t(turn.y)*4096+turn.x]==0xff123456,"4K33percent turn sample missing");
+ dense->undo();const auto undone=dense->canvasPixels();require(std::none_of(undone.begin(),undone.end(),[](Pixel p){return p!=0;}),"Recovered curve Undo left pixels");dense->redo();require(dense->canvasPixels()==detailed,"Recovered curve Redo changed pixels");
+ std::cout<<"mouse_history_4k_33percent_curve_undo_redo=pass\n";
+}
+static void brushScanlineOracle(){
+ for(int size:{1,16,64})for(int opacity:{37,100})for(auto ink:{InkMode::Simple,InkMode::CopyAlphaColor,InkMode::LockAlpha})for(bool erase:{false,true}){
+  auto doc=std::make_unique<Document>(fixture(256,1,1));const auto before=doc->canvasPixels();BrushOptions brush{size,opacity,BrushShape::Round};brush.ink=ink;
+  std::vector<Pixel> expected;
+  for(bool reference:{true,false}){_putenv_s("MOONSPRITE_BRUSH_SCANLINE_REFERENCE",reference?"1":"");const auto start=Clock::now();
+   doc->beginStroke({-12,3},erase?0:(opacity==100?0xff77aa33:0x8077aa33),brush);for(int i=0;i<80;++i)doc->updateStroke({i%2?180:24,20+i*2});doc->updateStroke({255,255});doc->commitStroke();
+   const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();const auto result=doc->canvasPixels();
+   if(reference)expected=result;else require(result==expected,"Scanline64 coverage differs from original pixel painter");
+   doc->undo();require(doc->canvasPixels()==before,"Scanline Undo mismatch");doc->redo();require(doc->canvasPixels()==expected,"Scanline Redo mismatch");doc->undo();
+   if(size==64)std::cout<<"scanline64 ink="<<int(ink)<<" opacity="<<opacity<<" erase="<<erase<<" reference="<<reference<<" ms="<<ms<<"\n";
+  }
+ }
+ _putenv_s("MOONSPRITE_BRUSH_SCANLINE_REFERENCE","");std::cout<<"scanline_sizes_inks_edges_undo_redo=pass\n";
+}
+static void preparedInkOracle(){
+ std::uint64_t checked=0;std::uint32_t random=19;
+ auto compare=[&](const SolidBrushInk& ink,Pixel base,Pixel color,int opacity,InkMode mode){
+  if(ink(base)!=inkBrushComposite(base,color,opacity,mode))throw std::runtime_error("Prepared brush ink differs: base="+std::to_string(base)+" color="+std::to_string(color)+" opacity="+std::to_string(opacity)+" ink="+std::to_string(int(mode)));++checked;};
+ // Exhaust all source-alpha/source-channel/destination-channel combinations
+ // on the integer opaque-destination path; each RGB channel covers all pairs.
+ for(int alpha=0;alpha<256;++alpha)for(int src=0;src<256;++src){
+  const Pixel color=(Pixel(alpha)<<24)|Pixel(src)|Pixel(src^85)<<8|Pixel(src^170)<<16;
+  const SolidBrushInk ink(color,100,InkMode::Simple);
+  for(int dst=0;dst<256;++dst)compare(ink,0xff000000u|Pixel(dst)|Pixel(dst^51)<<8|Pixel(dst^204)<<16,color,100,InkMode::Simple);
+ }
+ for(auto mode:{InkMode::Simple,InkMode::CopyAlphaColor,InkMode::LockAlpha})for(int opacity=-1;opacity<=101;++opacity)for(int alpha:{0,1,63,127,128,254,255})for(int i=0;i<256;++i){
+  random=random*1664525u+1013904223u;const Pixel color=(random&0xffffff)|(Pixel(i)<<24);const SolidBrushInk ink(color,opacity,mode);
+  random=random*1664525u+1013904223u;compare(ink,(random&0xffffff)|(Pixel(alpha)<<24),color,opacity,mode);
+ }
+ std::cout<<"prepared_ink_exact_comparisons="<<checked<<" pass\n";
+}
+static void preparedStrokeOracle(){
+ for(Pixel background:{Pixel(0),Pixel(0xffabcdef)}){
+  auto doc=std::make_unique<Document>(Document::fromImage(1024,1024,std::vector<Pixel>(1024*1024,background),U"Prepared ink"));
+  const auto before=doc->canvasPixels();std::vector<Pixel> expected;
+  for(int iteration=0;iteration<4;++iteration){const bool reference=iteration==0||iteration==3;
+   _putenv_s("MOONSPRITE_BRUSH_PREPARED_REFERENCE",reference?"1":"");const auto start=Clock::now();
+   BrushOptions brush{64,50,BrushShape::Round};doc->beginStroke({0,0},0xff123456,brush);
+   for(int y=0;y<1024;y+=32){doc->updateStroke({(y/32)%2?1023:0,y});doc->updateStroke({(y/32)%2?0:1023,y});}doc->commitStroke();
+   const auto elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();const auto actual=doc->canvasPixels();if(iteration==0)expected=actual;else require(actual==expected,"Prepared whole stroke pixels mismatch");
+   doc->undo();require(doc->canvasPixels()==before,"Prepared whole stroke Undo mismatch");doc->redo();require(doc->canvasPixels()==actual,"Prepared whole stroke Redo mismatch");doc->undo();
+   std::cout<<"prepared_stroke background="<<(background>>24)<<" reference="<<reference<<" ms="<<elapsed<<"\n";
+  }
+ }
+ _putenv_s("MOONSPRITE_BRUSH_PREPARED_REFERENCE","");std::cout<<"prepared_whole_stroke_pixels_undo_redo=pass\n";
+}
+static void coverageCacheOracle(){
+ std::uint32_t random=177;std::size_t checked=0;
+ for(std::size_t budget:{0,1,8,512})for(Pixel source:{Pixel(0),Pixel(0x80123456),Pixel(0xff123456)}){
+  std::unordered_map<std::uint64_t,int> actual,expected;StrokeCoverageCache cache(actual,source,budget);
+  for(int i=0;i<24000;++i){
+   random=random*1664525u+1013904223u;const std::uint64_t index=i%3?random%2048:(std::uint64_t(random%3000)<<8)|(random&255);
+   random=random*1664525u+1013904223u;const int amount=(random>>16)&255;const bool replaceEqual=i%5==0;
+   const auto key=(index<<32)|source;const auto prior=expected.find(key);const bool wanted=prior==expected.end()||prior->second<amount||(replaceEqual&&prior->second==amount);
+   if(wanted)expected[key]=amount;
+   require(cache.claim(index,amount,replaceEqual)==wanted,"Cached coverage acceptance differs");require(cache.allocatedPages()<=budget,"Coverage cache exceeded page budget");
+   if(i%257==0){require(actual==expected,"Coverage was not published immediately");cache.clear();}
+   ++checked;
+  }
+  require(actual==expected,"Coverage cache final state differs");
+  // Existing packed keys alias index+2^32; the memo must preserve that rule.
+  cache.clear();require(cache.claim(0,255,false)==(expected.find(source)==expected.end()||expected.at(source)<255),"Coverage packed index seed");
+  require(!cache.claim(std::uint64_t(1)<<32,255,false),"Coverage packed index alias differs");
+ }
+ std::cout<<"coverage_cache_claims="<<checked<<" bounded_reference_equivalence=pass\n";
+}
+static void dynamicOrbitOracle(bool cacheOnly=false){
+ for(bool gradient:{false,true})for(bool erase:{false,true}){
+  auto doc=std::make_unique<Document>(fixture(256,1,1));const auto before=doc->canvasPixels();std::vector<Pixel> expected;
+  for(bool reference:{true,false}){_putenv_s("MOONSPRITE_DYNAMIC_CACHE_REFERENCE",reference?"1":"");_putenv_s("MOONSPRITE_DYNAMIC_ORBIT_REFERENCE",reference&&!cacheOnly?"1":"");_putenv_s("MOONSPRITE_BRUSH_PREPARED_REFERENCE",reference&&!cacheOnly?"1":"");_putenv_s("MOONSPRITE_DYNAMIC_COVERAGE_REFERENCE",reference&&!cacheOnly?"1":"");const auto start=Clock::now();
+   BrushOptions brush{64,50,BrushShape::Round};doc->beginStroke({64,80},erase?0:0xff123456,brush,nullptr,0,nullptr,false);doc->configureStrokeDynamics(brush,nullptr,0x80123456,0xffabcdef,0);
+   for(int i=0;i<20;++i){const Point p=cacheOnly?Point{i%2?212:32,30+i*8}:Point{64+i*4,80+i*2};doc->updateDynamicStroke(p,{p.x,p.y,64-i%3,30+i%5,double(i),gradient?std::optional<double>{double(i)/20}:std::nullopt},i==0);}doc->commitStroke();
+   const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();auto actual=doc->canvasPixels();if(reference)expected=actual;else require(actual==expected,"Dynamic identity orbit changed pixels");doc->undo();require(doc->canvasPixels()==before,"Dynamic orbit Undo mismatch");doc->redo();require(doc->canvasPixels()==expected,"Dynamic orbit Redo mismatch");doc->undo();
+   std::cout<<"dynamic64 gradient="<<gradient<<" erase="<<erase<<" reference="<<reference<<" ms="<<ms<<"\n";
+  }
+ }
+ _putenv_s("MOONSPRITE_DYNAMIC_CACHE_REFERENCE","");_putenv_s("MOONSPRITE_DYNAMIC_ORBIT_REFERENCE","");_putenv_s("MOONSPRITE_BRUSH_PREPARED_REFERENCE","");_putenv_s("MOONSPRITE_DYNAMIC_COVERAGE_REFERENCE","");std::cout<<"dynamic64_pixels_undo_redo=pass\n";
+}
+static void dynamicCacheMixedOracle(){
+ for(auto ink:{InkMode::Simple,InkMode::CopyAlphaColor,InkMode::LockAlpha})for(bool erase:{false,true}){
+  auto doc=std::make_unique<Document>(fixture(128,1,1));doc->previewSelection(SelectionMask{3,4,119,117,{}});const auto before=doc->canvasPixels();std::vector<Pixel> expected;
+  BrushOptions brush{64,50,ink==InkMode::CopyAlphaColor?BrushShape::Square:BrushShape::Round};brush.ink=ink;brush.dither=true;brush.ditherStage=8;
+  const std::vector<BrushPathPoint> path{{-12,2,64,30,0,{}},{116,16,60,70,33,.2},{8,80,64,70,90,{}},{132,112,48,20,17,{}},{4,4,32,90,0,.8},{96,64,64,50,0,{}}};
+  for(bool reference:{true,false}){
+   _putenv_s("MOONSPRITE_DYNAMIC_CACHE_REFERENCE",reference?"1":"");
+   auto draw=[&]{doc->beginStroke({path[0].x,path[0].y},erase?0:0x80123456,brush,nullptr,0,nullptr,false);doc->configureStrokeDynamics(brush,nullptr,0x00123456,0xffabcdef,0);doc->paintAlignedStrokePath(path,false);};
+   draw();const auto live=doc->canvasPixels();if(reference)expected=live;else require(live==expected,"Mixed dynamic cache live pixels differ");doc->cancelStroke();require(doc->canvasPixels()==before&&doc->historyPosition()==0,"Dynamic cache cancel retained state");
+   draw();doc->commitStroke();require(doc->canvasPixels()==expected,"Dynamic cache restart/commit differs");doc->undo();require(doc->canvasPixels()==before,"Mixed cache Undo differs");doc->redo();require(doc->canvasPixels()==expected,"Mixed cache Redo differs");doc->undo();
+  }
+ }
+ _putenv_s("MOONSPRITE_DYNAMIC_CACHE_REFERENCE","");std::cout<<"dynamic_cache_mixed_gradient_dither_selection_inks_cancel_undo_redo=pass\n";
+}
 static void blendPerformanceOracle(){std::vector<Pixel> source(8192),destination(8192);std::uint32_t random=123;for(std::size_t i=0;i<source.size();++i){random=random*1664525+1013904223;source[i]=i%4?random:random&0xffffff;destination[i]=random^0x79abcdef;}const auto start=Clock::now();std::uint64_t hash=0;for(int mode=0;mode<24;++mode)for(int iteration=0;iteration<16;++iteration){auto row=destination;blendLayerRow(row.data(),source.data(),row.size(),iteration%2?.37:1,LayerBlendMode(mode));for(auto p:row)hash=(hash*1099511628211ull)^p;}std::cout<<"blend24_hash="<<hash<<" elapsed_ms="<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()<<"\n";}
 static void stylePerformanceOracle(){
  constexpr int size=96;std::vector<Pixel> pixels(size*size);std::uint32_t random=17;for(int y=0;y<size;++y)for(int x=0;x<size;++x){random=random*1664525+1013904223;pixels[y*size+x]=(x>20&&x<76&&y>20&&y<76)?random:0;}
@@ -463,9 +572,16 @@ static void styledBrushFeedbackOracle(){
 }
 int main(int argc,char* argv[]){try{
   auto system=os::System::make();system->setAppMode(os::AppMode::GUI);
+  if(argc>1&&std::string(argv[1])=="--prepared-ink"){preparedInkOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--prepared-stroke"){preparedStrokeOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--coverage-cache"){coverageCacheOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--dynamic-cache"){dynamicOrbitOracle(true);dynamicCacheMixedOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--styled-brush"){styledBrushFeedbackOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--styled-dirty"){disjointStyledDirtyOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--ui-repair"){strokeScreenDamageOracle();spatialDirtyOracle();disjointStyledDirtyOracle();absentGradientRenderOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--dynamic-orbit"){dynamicOrbitOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--brush-scanline"){brushScanlineOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--mouse-history"){mouseCurve4kOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--brush64"){brush64OrbitOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--local-brush"){localBrushCompositeOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--integer-rows"){integerRowsOracle();return 0;}

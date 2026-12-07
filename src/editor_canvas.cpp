@@ -846,6 +846,25 @@ gfx::Rect Editor::brushPreviewDamage(std::optional<gfx::Point> position) {
 
 void Editor::updatePaletteMouse(std::optional<gfx::Point> position) {InteractionScope interactionScope(5,"pointer");
 
+    struct HoverBatch final:ui::Property{bool delivering=false,queued=false;HoverBatch():ui::Property("moonsprite.brush-hover-batch"){};};
+    auto hover=std::dynamic_pointer_cast<HoverBatch>(getProperty("moonsprite.brush-hover-batch"));
+    if(!hover){hover=std::make_shared<HoverBatch>();setProperty(hover);}
+    const bool plainHover=!hover->delivering&&!std::getenv("MOONSPRITE_BRUSH_HOVER_BATCH_REFERENCE")&&
+      position&&paletteMousePosition_&&documentOpen_&&!homeOpen_&&pending_==Pending::None&&!hasCapture()&&
+      !currentDocument().active()&&ordinaryBrushTool()&&!spaceHeld_&&!samplingPointerActive()&&
+      !navigation_.pan_.active&&!navigation_.zoomDragging_&&!rotationDragging_&&!panelGesture_.moved&&
+      !projectTabDragging_&&!documentPaneResize_&&canvasOwnsPointer(*position)&&canvasOwnsPointer(*paletteMousePosition_);
+    if(plainHover){
+      hover->queued=true;
+      if(!hasProperty("moonsprite.brush-hover-pending"))setProperty(std::make_shared<ui::Property>("moonsprite.brush-hover-pending"));
+      NativePointerFrame::queue(*this,[this,position,hover]{removeProperty("moonsprite.brush-hover-pending");hover->queued=false;hover->delivering=true;
+        struct Reset{bool& value;~Reset(){value=false;}} reset{hover->delivering};updatePaletteMouse(position);
+      });return;
+    }
+    // A boundary crossing/leave must restore the last shown brush before the
+    // next owner paints. Captured strokes never enter this hover-only queue.
+    if(!hover->delivering&&hover->queued&&!navigation_.pan_.active&&!hasCapture())NativePointerFrame::flush(*this);
+
     const auto previous=paletteMousePosition_;
 
     if(previous==position)return;

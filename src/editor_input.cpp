@@ -171,6 +171,8 @@ bool Editor::onProcessMessage(ui::Message* msg) {
       return ui::Widget::onProcessMessage(msg);
     if(msg->type()==ui::kMouseDownMessage)selectionCommandOverride_=false;
     if(msg->fromFilter()&&parameterRangeFilters_)return processParameterRangeMessage(msg);
+    if(hasProperty("moonsprite.brush-hover-pending")&&(msg->type()==ui::kMouseDownMessage||msg->type()==ui::kMouseUpMessage||
+       msg->type()==ui::kKeyDownMessage||msg->type()==ui::kKeyUpMessage))NativePointerFrame::flush(*this);
     observeDynamicsInput(msg);
 
     // Aseprite menus are separate UI windows, often sharing the native display.
