@@ -43,7 +43,7 @@ public:
  DeleteExtensionDialog(const PixelFont& f,const Skin& s,const Skin& icons,const ExtensionRow& row,ui::Widget& language,bool scripts=false):PixelDialog(s,"",ClickBehavior::DoNothingOnClick,EnterBehavior::DoNothingOnEnter),font_(f),skin_(s),scripts_(scripts){attachModalShade(*this);setAutoRemap(false);title_=extensionMessage(language,scripts?U"preferences.scripts.deleteTitle":U"preferences.extensions.uninstallTitle");std::u32string line;int width=0;for(auto c:(extensionMessage(language,scripts?U"preferences.scripts.deleteMessage":U"preferences.extensions.uninstallMessage",row.name)+(scripts?U"":U"\n"+unicodeText(row.id)))){int advance=f.measure(std::u32string(1,c));if(c==U'\n'||(!line.empty()&&width+advance>288)){lines_.push_back(line);line.clear();width=0;if(c==U'\n')continue;}line+=c;width+=advance;}lines_.push_back(line);no_=new PixelButton(f,s,preferenceMessage(language,U"common.cancel"),[this]{choose(false);});yes_=new PixelButton(f,s,preferenceMessage(language,scripts?U"common.delete":U"preferences.extensions.uninstall"),[this]{choose(true);});yes_->icon="delete";yes_->iconSkin=&icons;yes_->iconWithCaption=true;close_=new PixelButton(f,s,U"",[this]{choose(false);});close_->icon="close";close_->iconSkin=&icons;close_->skinStyle="icon_button";for(auto b:{no_,yes_,close_})addChild(b);cancelWidth_=std::max(70,f.measure(no_->caption)+16);acceptWidth_=std::max(70,f.measure(yes_->caption)+32);}
  void choose(bool yes){accepted_=yes;closeWindow(nullptr);}bool accepted()const{return accepted_;}
  gfx::Size minimumDialogSize(int)const override{return {std::max(300,cancelWidth_+acceptWidth_+18)*uiScale,(DialogLayout::bodyTop+int(lines_.size())*12+6+textControlHeight+6)*uiScale};}
- void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());auto r=bounds();int y=r.y2()-26*uiScale;no_->setBounds({r.x2()-(cancelWidth_+acceptWidth_+12)*uiScale,y,cancelWidth_*uiScale,20*uiScale});yes_->setBounds({r.x2()-(acceptWidth_+6)*uiScale,y,acceptWidth_*uiScale,20*uiScale});layoutHeaderButton(close_);}
+ void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());auto r=bounds();int y=r.y+DialogLayout::footer(r.h/uiScale)*uiScale;no_->setBounds({r.x2()-(cancelWidth_+acceptWidth_+12)*uiScale,y,cancelWidth_*uiScale,20*uiScale});yes_->setBounds({r.x2()-(acceptWidth_+6)*uiScale,y,acceptWidth_*uiScale,20*uiScale});layoutHeaderButton(close_);}
  void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();UiPaintScale scale(g);auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,title_);int y=r.y+DialogLayout::bodyTop;for(auto& line:lines_){font_.draw(g,line,r.x+6,y,skin_["text"]);y+=12;}}
  bool onProcessMessage(ui::Message* msg)override{if(msg->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(msg)->scancode()==ui::kKeyEsc){choose(false);return true;}return PixelDialog::onProcessMessage(msg);}
 };
@@ -91,7 +91,7 @@ struct ExtensionPreferences::Impl {
   for(const auto& row:entries)if(row.index==selected){
    const int page=listBounds.h/uiScale;
    if(row.top<scroll)scroll=row.top;
-   else if(row.top+textControlHeight>scroll+page)scroll=row.top+textControlHeight-page;
+   else if(row.top+menuPopupRowHeight()>scroll+page)scroll=row.top+menuPopupRowHeight()-page;
    break;
   }
   layout();owner.invalidate();
@@ -125,11 +125,12 @@ struct ExtensionPreferences::Impl {
     auto state=local?std::u32string{}:preferenceMessage(owner,row.enabled?U"preferences.extensions.enabled":U"preferences.extensions.disabled");
     auto* button=new extension::PixelChoiceButton(font,skin,std::move(title),std::move(state),[this,i]{select(i);owner.requestFocus();});
     button->skinStyle="menu-row";
+    button->setTransparent(false);
     button->setFocusStop(false);
     button->paletteViewport=[this]{return rowViewport;};
     owner.addChild(button);
     entries.push_back({y,i,{},button});
-    y+=textControlHeight;
+    y+=menuPopupRowHeight();
    }
   }
   total=std::max(y,20);controls();
@@ -150,10 +151,10 @@ struct ExtensionPreferences::Impl {
   scrollbar->setDockBounds(PixelScrollBar::edgeBounds(listBounds,true));
   scrollbar->configure(total*uiScale,listBounds.h,scroll*uiScale);scrollbar->setVisible(overflow);scrollbar->setEnabled(true);
   auto rowArea=listBounds;
-  if(overflow)rowArea.w=std::max(0,scrollbar->bounds().x-listBounds.x-UiSpacing::related*uiScale);
+  if(overflow)rowArea.w=std::max(0,scrollbar->bounds().x-listBounds.x);
   rowViewport=rowArea.createIntersection(clip);
   for(auto& entry:entries)if(auto* button=entry.button){
-   const gfx::Rect box(rowArea.x,listBounds.y+(entry.top-scroll)*uiScale,rowArea.w,textControlHeight*uiScale);
+   const gfx::Rect box(rowArea.x,listBounds.y+(entry.top-scroll)*uiScale,rowArea.w,menuPopupRowHeight()*uiScale);
    const bool active=entry.index==selected;
    if(button->active!=active){button->active=active;button->invalidate();}
    if(button->bounds()!=box)button->setBounds(box);
@@ -167,6 +168,11 @@ ExtensionPreferences::~ExtensionPreferences()=default;
 int ExtensionPreferences::contentHeight(int width){return impl_->total+impl_->toolbarHeight(width)+8;}
 void ExtensionPreferences::actions(std::function<void()> add,std::function<void(const std::filesystem::path&)> folder){impl_->add=std::move(add);impl_->openFolder=std::move(folder);impl_->controls();}
 void ExtensionPreferences::viewport(gfx::Rect clip){impl_->clip=clip;impl_->layout();}
+void ExtensionPreferences::translateViewport(gfx::Point movement){
+ impl_->clip.offset(movement);
+ impl_->listBounds.offset(movement);
+ impl_->rowViewport.offset(movement);
+}
 void ExtensionPreferences::refresh(){if(impl_->loading||impl_->confirmation){impl_->refreshPending=true;return;}impl_->launch();}
 void ExtensionPreferences::setLanguage(int locale){if(!configurePreferencesLanguage(*this,script::executableDirectory()/"assets",locale))return;impl_->locale=std::clamp(locale,0,8);impl_->rebuild();impl_->notify();}
 bool ExtensionPreferences::busy()const{return impl_->loading||impl_->confirmation;}
@@ -191,12 +197,12 @@ void ExtensionPreferences::onPaint(ui::PaintEvent& ev){
 void checkExtensionPreferences(const PixelFont& font,const Skin& skin,const Skin& icons,ui::Display* display,gfx::Rect area,const std::filesystem::path& directory){
  auto root=directory/"extensions";std::filesystem::create_directories(root/"managed");std::filesystem::create_directories(directory/"scripts");std::ofstream(directory/"test-owned.marker")<<"extension list UI fixture";
  std::ofstream(root/"managed/manifest.json")<<R"({"schemaVersion":1,"id":"managed","name":"Managed extension","version":"1","author":"MoonSprite","entry":"main.lua"})";std::ofstream(root/"managed/main.lua")<<"return 1";std::ofstream(directory/"scripts/.moonsprite-script-examples.v1")<<"1";std::ofstream(directory/"scripts/local.lua")<<"return 2";extension::RuntimeDirectory::setEnabled(root,"managed",true);
- class Host final:public PixelDialog{public:Host(const Skin& s):PixelDialog(s,"",ClickBehavior::DoNothingOnClick,EnterBehavior::DoNothingOnEnter){setAutoRemap(false);}gfx::Size minimumDialogSize(int)const override{return {280*uiScale,180*uiScale};}void paintDialogContents(ui::PaintEvent&)override{}}host(skin);
+ class Host final:public PixelDialog{public:Host(const Skin& s):PixelDialog(s,"",ClickBehavior::DoNothingOnClick,EnterBehavior::DoNothingOnEnter){setAutoRemap(false);}gfx::Size minimumDialogSize(int)const override{return {280*uiScale,180*uiScale};}void onResize(ui::ResizeEvent& event)override{setBoundsQuietly(event.bounds());for(auto child:children())if(auto panel=dynamic_cast<ExtensionPreferences*>(child)){const auto body=uiPhysical(DialogLayout::body(uiLogical(clientBounds()))).offset(bounds().origin());panel->setBounds(body);panel->viewport(body);}}void paintDialogContents(ui::PaintEvent&)override{}}host(skin);
  host.setDisplay(display,false);host.setBounds({area.x+30,area.y+30,380*uiScale,240*uiScale});
  int notifications=0;auto panel=new ExtensionPreferences(font,skin,icons,root,{},[&]{++notifications;});host.addChild(panel);panel->setBounds({host.bounds().x+6*uiScale,host.bounds().y+27*uiScale,368*uiScale,207*uiScale});panel->viewport(panel->bounds());panel->actions([]{},[](const auto&){});
  auto require=[](bool value,const char* text){if(!value)throw std::runtime_error(text);};int phase=0,ticks=0;bool accept=false;ui::Timer driver(30,&host),confirm(20,&host);confirm.Tick.connect([&]{if(auto prompt=panel->impl_->prompt)prompt->choose(accept);});confirm.start();
  driver.Tick.connect([&]{if(++ticks>1000)throw std::runtime_error("Extension list timeout");if(panel->busy())return;auto& state=*panel->impl_;
-  if(phase==0){require(state.rows.size()==2,"Extensions and local scripts must share list");require(!state.toggleButton->isEnabled(),"No selection enabled action");auto row=std::find_if(state.entries.begin(),state.entries.end(),[](const auto& entry){return entry.index==0;});require(row!=state.entries.end()&&row->button->isVisible()&&row->button->skinStyle=="menu-row","Shared extension option missing");row->button->Click();require(row->button->active&&state.toggleButton->isEnabled()&&state.deleteButton->isEnabled(),"Selected extension actions missing");require(state.listBounds.y2()<state.toggleButton->bounds().y,"Bottom actions overlap list");ui::Manager::getDefault()->flushRedraw();ui::Manager::getDefault()->dispatchMessages();ui::Manager::getDefault()->flipAllDisplays();writeSmokeFrame(display->backLayer()->surface().get(),directory/"list.bmp");++phase;state.toggleButton->Click();return;}
+  if(phase==0){require(state.rows.size()==2,"Extensions and local scripts must share list");require(!state.toggleButton->isEnabled(),"No selection enabled action");auto row=std::find_if(state.entries.begin(),state.entries.end(),[](const auto& entry){return entry.index==0;});require(row!=state.entries.end()&&row->button->isVisible()&&row->button->skinStyle=="menu-row","Shared extension option missing");require(row->button->bounds().x==state.listBounds.x&&row->button->bounds().x2()==state.listBounds.x2(),"Extension option does not reach both inner edges");{auto surface=os::instance()->makeRgbaSurface(area.w,area.h);ui::Graphics g(surface);const auto clip=g.getClipBounds();ui::PaintEvent paint(row->button,&g);row->button->onPaint(paint);require(g.getClipBounds()==clip,"Extension choice leaked its text clip to sibling rows");auto titleInk=[&]{int count=0;for(int y=0;y<menuPopupRowHeight()*uiScale;++y)for(int x=0;x<std::min(surface->width()/2,180*uiScale);++x)count+=surface->getPixel(x,y)==skin["text"];return count;};const int beforeTitle=titleInk();writeSmokeFrame(surface.get(),directory/"row-before.bmp");const auto box=row->button->bounds(),view=row->button->paletteViewport();std::ofstream(directory/"row-debug.txt")<<"caption="<<utf8Text(row->button->caption)<<" enabled="<<row->button->isEnabled()<<" row="<<box.x<<","<<box.y<<","<<box.w<<","<<box.h<<" viewport="<<view.x<<","<<view.y<<","<<view.w<<","<<view.h<<" text="<<skin["text"]<<" matches="<<beforeTitle;require(beforeTitle>0,"Extension title not painted");surface->clear();auto label=row->button->caption;row->button->caption.clear();ui::ResizeEvent resize(row->button,row->button->bounds());row->button->onResize(resize);row->button->caption=label;row->button->onPaint(paint);require(g.getClipBounds()==clip,"Extension choice repaint leaked its text clip");require(titleInk()==beforeTitle,"Extension title vanished during transient caption relayout");}row->button->Click();require(row->button->active&&state.toggleButton->isEnabled()&&state.deleteButton->isEnabled(),"Selected extension actions missing");require(state.listBounds.y2()<state.toggleButton->bounds().y,"Bottom actions overlap list");ui::Manager::getDefault()->flushRedraw();ui::Manager::getDefault()->dispatchMessages();ui::Manager::getDefault()->flipAllDisplays();writeSmokeFrame(host.display()->nativeSurface().get(),directory/"list.bmp");++phase;state.toggleButton->Click();return;}
   if(phase==1){require(!state.rows[0].enabled&&state.selectedId=="managed","Disable/preserve selection failed");require(state.toggleButton->caption==preferenceMessage(*panel,U"preferences.extensions.enable"),"Enable label failed");++phase;state.toggleButton->Click();return;}
   if(phase==2){require(state.rows[0].enabled&&notifications==2,"Enable persistence failed");++phase;accept=false;driver.stop();state.deleteButton->Click();driver.start();return;}
   if(phase==3){require(std::filesystem::exists(root/"managed"),"Cancel uninstalled extension");for(int i=0;i<int(state.rows.size());++i)if(state.rows[i].local)state.select(i);require(!state.toggleButton->isEnabled()&&state.deleteButton->isEnabled(),"Local script actions incorrect");++phase;accept=true;driver.stop();state.deleteButton->Click();driver.start();return;}

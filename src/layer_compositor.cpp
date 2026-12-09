@@ -132,8 +132,10 @@ std::vector<Pixel> compositeNormalRegion(const timeline::Timeline& timeline,cons
      }
    }
    std::shared_ptr<const StyleCoverage> coverage;
-   if(hasStyle&&!staged&&!(mask&&mask->visible)&&s.format==timeline::RasterFormat::Rgba&&!colors.indexed()&&!std::getenv("MOONSPRITE_STYLE_COVERAGE_REFERENCE"))coverage=prepareStyleCoverage(s,r.x,r.y,r.width,r.height,*layer.layerStyles,styleRead);
-   styleRows(y0,y1,x1-x0,[&](int top,int bottom){for(int y=top;y<bottom;++y)for(int x=x0;x<x1;++x){const int wx=r.x+x,wy=r.y+y;const auto p=(sampling||(!staged&&colors.indexed()))&&!compositeContains(outputBounds,wx,wy)?Pixel(0):inCanvas(wx,wy)?sampler.sample(read(wx,wy),wx,wy,s.offsetX,s.offsetY,s.width,s.height,styleRead,nullptr,styleCoverageAt(coverage.get(),std::size_t(y)*r.width+x)):read(wx,wy);auto& d=out[std::size_t(y)*r.width+x];d=mode==LayerBlendMode::Normal?over(d,p,opacity):blendLayerPixel(d,p,opacity,mode);}});return;
+   const bool coverageRegion=!std::getenv("MOONSPRITE_STYLE_COVERAGE_REGION_REFERENCE");
+   const int coverageX=coverageRegion?x0:0,coverageY=coverageRegion?y0:0,coverageW=coverageRegion?x1-x0:r.width,coverageH=coverageRegion?y1-y0:r.height;
+   if(hasStyle&&!staged&&!(mask&&mask->visible)&&s.format==timeline::RasterFormat::Rgba&&!colors.indexed()&&!std::getenv("MOONSPRITE_STYLE_COVERAGE_REFERENCE"))coverage=prepareStyleCoverage(s,r.x+coverageX,r.y+coverageY,coverageW,coverageH,*layer.layerStyles,styleRead);
+   styleRows(y0,y1,x1-x0,[&](int top,int bottom){for(int y=top;y<bottom;++y)for(int x=x0;x<x1;++x){const int wx=r.x+x,wy=r.y+y;const auto p=(sampling||(!staged&&colors.indexed()))&&!compositeContains(outputBounds,wx,wy)?Pixel(0):inCanvas(wx,wy)?sampler.sample(read(wx,wy),wx,wy,s.offsetX,s.offsetY,s.width,s.height,styleRead,nullptr,styleCoverageAt(coverage.get(),std::size_t(y-coverageY)*coverageW+x-coverageX)):read(wx,wy);auto& d=out[std::size_t(y)*r.width+x];d=mode==LayerBlendMode::Normal?over(d,p,opacity):blendLayerPixel(d,p,opacity,mode);}});return;
   }
   const auto mappedStyle=colors.mappedStyle(layer.layerStyles);
   const bool fastStyle=hasStyle&&!std::getenv("MOONSPRITE_STYLE_RENDER_REFERENCE");

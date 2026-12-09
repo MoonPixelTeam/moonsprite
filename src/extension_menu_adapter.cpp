@@ -126,6 +126,17 @@ void checkExtensionMenus(const PixelFont& font,const Skin& skin,const Skin& supp
  Skin icons=suppliedIcons;for(auto name:{"check","right","properties","properties-disabled"})icons.assets.patches[name]=importSkinPng(directory.parent_path()/"assets"/"utility-icons"/(std::string(name)+".png"),32);
  using namespace winrt::Windows::Data::Json;std::filesystem::create_directories(directory);std::ofstream(directory/"test-owned.marker")<<"extension menu fixture";
  auto check=[](bool condition,const char* error){if(!condition)throw std::runtime_error(error);};
+ // Raster-check both builtin-style CJK and extension Latin titles against
+ // the same ten-pixel font cell, independently of their visible glyph height.
+ {ui::MenuBar baselineBar(ui::MenuBar::ProcessTopLevelShortcuts::kNo);auto* baselineMenu=new PixelMenu(skin);baselineBar.setMenu(baselineMenu);
+  for(const auto* title:{U"文件",U"帮助",U"moonpx",U"Agjp"}){
+   auto* item=new PixelMenuItem(font,skin,title);baselineMenu->addChild(item);const int width=item->topMenuSizeHint(0).w;item->setBounds({0,0,width,15*uiScale});
+   auto actual=os::instance()->makeRgbaSurface(width,15*uiScale),expected=os::instance()->makeRgbaSurface(width,15*uiScale);actual->clear();expected->clear();
+   {ui::Graphics graphics(actual);ui::PaintEvent event(item,&graphics);item->onPaint(event);}
+   {ui::Graphics graphics(expected);UiPaintScale scale(graphics);graphics.fillRect(skin["background"],{0,0,width/uiScale,15});const auto ink=font.inkBounds(title);font.draw(graphics,title,4-ink.x,2,skin["muted"]);}
+   {os::SurfaceLock first(actual.get()),second(expected.get());for(int y=0;y<15*uiScale;++y)for(int x=0;x<width;++x)check(actual->getPixel(x,y)==expected->getPixel(x,y),"Top menu Latin/CJK font baseline differs");}
+  }
+ }
  extension::Storage initial(directory/"storage.json");initial.setEncoded(u"menu-test",u"preferences",R"({"enabled":true})");
  auto bar=std::make_unique<ui::MenuBar>(ui::MenuBar::ProcessTopLevelShortcuts::kNo);auto root=new PixelMenu(skin);bar->setMenu(root);owner->addChild(bar.get());
  std::map<std::string,PixelMenu*> builtins;auto home=new PixelMenuItem(font,skin,U"Home");root->addChild(home);

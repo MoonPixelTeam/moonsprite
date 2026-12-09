@@ -16,9 +16,9 @@
 #pragma pop_macro("far")
 #pragma pop_macro("near")
 namespace moon {
-// One retained alpha layer per display, independently composited over workspace
-// pixels. Dialog windows remain on the UI back layer, so only their exclusion
-// region changes when they move; the black surface is never moved or rebuilt.
+// One retained alpha layer per display. The visible window stack supplies its
+// clip, so a window below the owner is shaded even though both paint on the
+// same UI back layer.
 struct ModalShade final:ui::Property {
  static constexpr auto key="moonsprite.embedded-dialog-shade";
  struct Composite {ui::UILayerRef layer;gfx::Region clip;};
@@ -38,12 +38,30 @@ struct ModalShade final:ui::Property {
  static void syncDisplay(ui::Display* display){
   if(!display)return;
   gfx::Region next;
+  const auto& windows=display->getWindows();
   for(auto* shade:active())if(shade->owner.display()==display&&shade->owner.isVisible()){
-   shade->attached=display;auto area=shade->wholeDisplay?display->bounds():shade->owner.bounds();area&=display->bounds();next|=gfx::Region(area);
+   auto* host=shade->foreground?shade->foreground:shade->owner.window();
+   if(!host)continue;
+   const auto position=std::find(windows.begin(),windows.end(),host);
+   if(position==windows.end()||!host->isVisible())continue;
+   shade->attached=display;
+   auto area=shade->wholeDisplay?display->bounds():shade->owner.bounds();
+   area&=display->bounds();
+   gfx::Region clip(area);
+   // Display windows are ordered front to back. An embedded dialog shares
+   // its host with the workspace and only excludes its own frame there.
+   for(auto it=windows.begin();it!=position;++it)if((*it)->isVisible()){
+    gfx::Region windowRegion;
+    (*it)->getRegion(windowRegion);
+    clip-=windowRegion;
+   }
+   if(shade->foreground){
+    gfx::Region windowRegion;
+    host->getRegion(windowRegion);
+    clip-=windowRegion;
+   }else clip-=gfx::Region(shade->dialog);
+   next|=clip;
   }
-  // Every window above the workspace is excluded once, including nested dialogs.
-  for(auto window:display->getWindows())if(!window->isDesktop()&&window->isVisible())next-=gfx::Region(window->bounds());
-  for(auto* shade:active())if(shade->owner.display()==display&&shade->owner.isVisible())next-=gfx::Region(shade->foreground?shade->foreground->bounds():shade->dialog);
   auto& states=composites();auto found=states.find(display);
   if(next.isEmpty()){if(found!=states.end()){display->removeLayer(found->second.layer);states.erase(found);}return;}
   // Allocate only on first use or display resize; dragging reuses this surface.

@@ -1,4 +1,5 @@
 #include "pattern_brush_library.h"
+#include "atomic_write.h"
 #include <fstream>
 #include <chrono>
 #include <iostream>
@@ -59,14 +60,14 @@ int wmain(int argc,wchar_t** argv){try{using namespace moon;CHECK(argc==2);auto 
  HANDLE held=CreateFileW(orderPath.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);CHECK(held!=INVALID_HANDLE_VALUE);
  try{
   auto unchanged=[&]{CHECK(read(orderPath)==originalOrder);CHECK(read(std::filesystem::u8path(a.filePath))==originalPixels);CHECK(read(meta)==originalMeta);CHECK(files()==originalFiles);CHECK(PatternBrushLibrary(root).list().brushes.front().id==a.id);};
-  bool failed=false;try{committed.reorder({b.id,a.id});}catch(const std::runtime_error& error){failed=std::string(error.what()).find("Cannot replace brush file")!=std::string::npos;}CHECK(failed);unchanged();
+  bool failed=false;try{committed.reorder({b.id,a.id});}catch(const io::AtomicWriteError& error){failed=error.stage==io::AtomicWriteStage::Replace;}CHECK(failed);unchanged();
   failed=false;try{committed.save("must-rollback",bytes,true,3,5);}catch(const std::runtime_error&){failed=true;}CHECK(failed);unchanged();
   failed=false;try{committed.remove(a.id);}catch(const std::runtime_error&){failed=true;}CHECK(failed);unchanged();
  }catch(...){CloseHandle(held);throw;}CloseHandle(held);
  committed.reorder({b.id,a.id});CHECK(PatternBrushLibrary(root).list().brushes.front().id==b.id);
  const auto recovered=committed.save("recovered",bytes,true,-7,11);CHECK(importPatternBrush(std::filesystem::u8path(recovered.filePath)).brush.colors==createPatternBrushFromRgba(2,1,{1,2,3,0,4,5,6,128}).colors);
  committed.remove(a.id);const auto final=PatternBrushLibrary(root).list();CHECK(final.brushes.size()==2&&final.brushes.front().id==b.id);CHECK(!std::filesystem::exists(std::filesystem::u8path(a.filePath))&&!std::filesystem::exists(meta));
- for(const auto& entry:std::filesystem::directory_iterator(root))CHECK(entry.path().filename().wstring().find(L".tmp.")==std::wstring::npos);
+ for(const auto& entry:std::filesystem::directory_iterator(root))CHECK(entry.path().extension()!=L".tmp");
 }
 // A background listing may overlap repeated atomic order replacement.
 std::atomic<bool> reading{true};std::exception_ptr readerFailure;

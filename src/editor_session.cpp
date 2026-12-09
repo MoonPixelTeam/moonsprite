@@ -48,7 +48,6 @@
 #include "native_ui_motion_layers.h"
 #include "native_column_clip.h"
 #include "native_repaint_profile.h"
-#include "ui/move_region.h"
 
 namespace moon::editor {
 void closeTemporaryColumn(Editor&);
@@ -936,15 +935,15 @@ bool Editor::processDocumentPanes(ui::Message* msg){
        }
        return result;
       };
-      const auto before=visible();gfx::Region reusable;
-      if(display()&&!display()->nativeWindow()->gpuAcceleration()){
-       reusable=before;reusable-=getUpdateRegion();reusable-=display()->getInvalidRegion();
-       // The skin's translucent corner/bevel pixels include the stationary
-       // backdrop. Repaint that thin rim against the new background.
-       auto opaqueInterior=previous;opaqueInterior.shrink(2*uiScale);reusable&=gfx::Region(opaqueInterior);
-       const auto excludeDirty=[&](const auto& self,ui::Widget* widget)->void{reusable-=widget->getUpdateRegion();for(auto child:widget->children())self(self,child);};
-       for(auto child:moving)excludeDirty(excludeDirty,child);
-      }
+      const auto before=visible();
+      // The translucent frame rim includes the stationary backdrop.
+      auto opaqueInterior=previous;
+      opaqueInterior.shrink(2*uiScale);
+      auto reusable=before;
+      reusable&=gfx::Region(opaqueInterior);
+      SurfaceTranslation translation(display(),std::move(reusable));
+      translation.exclude(getUpdateRegion());
+      for(auto child:moving)translation.excludeDirty(*child);
       const auto coverage=previous|next;const ScopedGeometryDamage geometryDamage(coverage);
       floating->initial=paneRect(next);
       for(const auto& owner:projects_)if(std::to_string(owner->value->identity())==drag->document){owner->view.canvas.offset(delta);documentPaneViews_[owner->value->identity()].bounds.offset(delta);break;}
@@ -953,9 +952,11 @@ bool Editor::processDocumentPanes(ui::Message* msg){
       struct ClearTranslation{Editor& editor;~ClearTranslation(){editor.removeProperty("moonsprite.document-translation");}} clear{*this};
       for(auto child:moving)if(!dynamic_cast<QuickCommandBar*>(child))child->offsetWidgets(delta.x,delta.y);
       syncQuickCommands();
-      const auto after=visible();auto source=after;source.offset(-delta.x,-delta.y);reusable&=source;
-      if(!reusable.isEmpty()){ui::move_region(display(),reusable,delta.x,delta.y);++panelBlitMoves_;}
-      gfx::Region damage;damage.createSubtraction(before,after);source-=reusable;source.offset(delta.x,delta.y);damage|=source;
+      const auto after=visible();
+      bool copied=false;
+      auto damage=translation.repaint(after,delta,&copied);
+      if(copied)++panelBlitMoves_;
+      gfx::Region exposed;exposed.createSubtraction(before,after);damage|=exposed;
       invalidateRegion(damage);
       // Translucent toolbars above this window have a composited edge. Their
       // tiny fringe must be repaired after the backing pixels underneath move.
@@ -1633,7 +1634,7 @@ void Editor::showSaveAs(){
  },preferencesLanguage(*this));
  // Opening the form does not settle floating pixels or a pending gradient.
  const bool previousGradientDialog=gradientIoDialogOpen_;gradientIoDialogOpen_=true;struct RestoreGradientDialog{bool& flag;bool previous;~RestoreGradientDialog(){flag=previous;}}restoreGradientDialog{gradientIoDialogOpen_,previousGradientDialog};
- popup.setDisplay(display(),false);const auto size=popup.minimumDialogSize(520*uiScale);const auto center=bounds().center();const int width=std::max(520*uiScale,size.w);ui::fit_bounds(display(),&popup,{center.x-width/2,center.y-size.h/2,width,size.h});popup.openWindowInForeground();requestFocus();refresh();if(scriptSaveClose_){scriptSaveClose_=false;auto close=new ui::CallbackMessage([this]{requestClose();});close->setRecipient(manager());manager()->enqueueMessage(close);}
+ popup.setDisplay(display(),false);const auto size=popup.minimumDialogSize(0);const auto center=bounds().center();const int width=size.w;ui::fit_bounds(display(),&popup,{center.x-width/2,center.y-size.h/2,width,size.h});popup.openWindowInForeground();requestFocus();refresh();if(scriptSaveClose_){scriptSaveClose_=false;auto close=new ui::CallbackMessage([this]{requestClose();});close->setRecipient(manager());manager()->enqueueMessage(close);}
 }
 
 bool Editor::saveProject(bool saveAs,std::uint64_t identity,std::optional<std::string> optionsJson) {
@@ -1800,7 +1801,11 @@ void Editor::runScriptExport(const std::string& optionsJson){
    else if(format=="svg")bytes=encodeStaticImageSvg(copy,image).bytes;
    else if(format=="ico")bytes=encodeStaticImageIco(copy,image).bytes;
    else if(format=="bmp")bytes=encodeStaticImageBmp(copy,image).bytes;
-   else bytes=encodeStaticImagePng(copy,image).png;
+   else {
+    if(!writeStaticImagePngAtomic(paths->front(),copy,image,cancelled))return std::size_t(0);
+    job.report(1);
+    return std::size_t(1);
+   }
    if(cancelled())return std::size_t(0);writeExportBytesAtomic(paths->front(),bytes);job.report(1);return std::size_t(1);
   });
   // Await encoding without consuming a UI core. Keep pumping between bounded
@@ -2044,6 +2049,7 @@ void Editor::showNewDocument(bool verify) {
 
       }
 
+      if(geometryPhase==18&&std::wstring(GetCommandLineW()).find(L"--footer-layout-only")!=std::wstring::npos){popup.smokeLanguages([&](int locale){popup.manager()->invalidate();popup.manager()->flushRedraw();popup.manager()->dispatchMessages();popup.manager()->flipAllDisplays();if(locale==0||locale==1||locale==4)writeSmokeFrame(surface.get(),assets_.parent_path()/("new-document-footer-language-"+std::to_string(locale)+".bmp"));});timer->stop();popup.closeWindow(nullptr);return;}
       if(geometryPhase==18){writeSmokeFrame(surface.get(),assets_.parent_path()/"new-document-dialog.bmp");popup.smokeClipboard();popup.smoke(false);popup.smokeLanguages([&](int locale){if(locale==1||locale==4){popup.manager()->invalidate();popup.manager()->flushRedraw();popup.manager()->dispatchMessages();popup.manager()->flipAllDisplays();writeSmokeFrame(surface.get(),assets_.parent_path()/("new-document-language-"+std::to_string(locale)+".bmp"));}});popup.smokeLarge(0);++geometryPhase;return;}
       if(geometryPhase==19){writeSmokeFrame(surface.get(),assets_.parent_path()/"new-document-large-invalid.bmp");popup.smokeLarge(1);++geometryPhase;return;}
       if(geometryPhase==20){writeSmokeFrame(surface.get(),assets_.parent_path()/"new-document-large.bmp");popup.smokeLarge(2);++geometryPhase;timer->stop();}

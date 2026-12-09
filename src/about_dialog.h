@@ -49,7 +49,7 @@ public:
  }
  void onResize(ui::ResizeEvent& ev)override{
   setBoundsQuietly(ev.bounds());const auto r=bounds();
-  const int dw=font_.measure(done_->caption)+16;done_->setBounds({r.x2()-(dw+6)*uiScale,r.y2()-(textControlHeight+6)*uiScale,dw*uiScale,textControlHeight*uiScale});
+  const int dw=font_.measure(done_->caption)+16;done_->setBounds({r.x2()-(dw+6)*uiScale,r.y+DialogLayout::footer(r.h/uiScale)*uiScale,dw*uiScale,textControlHeight*uiScale});
   layoutHeaderButton(headerClose_);
   repository_->setBounds({r.x+6*uiScale,r.y2()-52*uiScale,r.w-12*uiScale,textControlHeight*uiScale});
  }

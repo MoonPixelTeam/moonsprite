@@ -290,6 +290,8 @@ void ThemeController::smoke(Editor& e){
  require(fontSelect&&fontSelect->isEnabled(),"Interface font preference missing");
  fontSelect->setSelectedIndex(1,true);
  const auto systemFont=fontSamples();
+ require(e.font_.measure(U"iiiiiiii")<e.font_.measure(U"WWWWWWWW"),"System font still uses fixed Fusion advances");
+ require(e.font_.inkBounds(U"64 x 64").h<=8,"System font dimensions text exceeds compact size");
  require(systemFont!=pixelFont&&std::any_of(systemFont.begin(),systemFont.end(),[](gfx::Color pixel){const auto alpha=gfx::geta(pixel);return alpha>0&&alpha<255;}),"System font preview did not paint grayscale antialiasing");
  capture("system-font-preferences");
  e.resolve(false);require(fontSamples()==pixelFont,"Cancelling font preview did not restore the pixel font");

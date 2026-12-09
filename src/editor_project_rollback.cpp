@@ -3,6 +3,7 @@
 #include "project_rollback_dialog.h"
 #include "project_backup.h"
 #include "project_file.h"
+#include "ui_frame_capture.h"
 #include <cmath>
 #include <cwctype>
 #include <algorithm>
@@ -22,8 +23,8 @@ void Editor::showProjectRollback(){
  if(!documentOpen_||homeOpen_||pending_!=Pending::None||historyGestureBusy())return;
  const auto backupSourcePath=currentPath();const auto identity=currentDocument().identity();const auto policy=projectBackupPolicy();if(backupSourcePath.empty()||!policy.enabled)return;
  configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
- if(smokeRequested){auto language=preferencesLanguage(*this);const auto previous=language->locale;for(int locale=0;locale<9;++locale){language->locale=locale;ProjectRollbackDialog probe(font_,skin_,toolIcons_,language);probe.setDisplay(display(),false);const auto size=probe.minimumDialogSize(0);probe.setBounds({bounds().x,bounds().y,size.w,size.h});probe.showRows({{L"sample",1700000000000ULL,1024},{L"sample2",1700000000000ULL,1048576}});ui::Timer close(20,&probe);close.Tick.connect([&]{close.stop();probe.smokeLanguage();});close.start();probe.openWindowInForeground();}language->locale=previous;if(rollbackBytes(1023)!=U"1023 B"||rollbackBytes(1024)!=U"1.0 KB"||rollbackBytes(1048576)!=U"1.0 MB"||rollbackBytes(10752)!=U"11 KB")throw std::runtime_error("Rollback legacy byte formatting");}
- ProjectRollbackDialog popup(font_,skin_,toolIcons_,preferencesLanguage(*this));popup.setDisplay(display(),false);const auto area=bounds();const auto minimum=popup.minimumDialogSize(0);const int width=std::max(520*uiScale,minimum.w),height=std::max(430*uiScale,minimum.h);popup.setBounds({area.center().x-width/2,area.center().y-height/2,width,height});
+ if(smokeRequested){auto language=preferencesLanguage(*this);const auto previous=language->locale;for(int locale=0;locale<9;++locale){language->locale=locale;ProjectRollbackDialog probe(font_,skin_,toolIcons_,language);probe.setDisplay(display(),false);const auto size=probe.minimumDialogSize(0);probe.setBounds({bounds().x,bounds().y,size.w,size.h});probe.showRows({{L"sample",1700000000000ULL,1024},{L"sample2",1700000000000ULL,1048576}});ui::Timer close(20,&probe);close.Tick.connect([&]{close.stop();probe.setState(false,U"");if(locale==0){auto frame=probe.smokeFrame();writeSmokeFrame(frame.get(),assets_.parent_path()/"rollback-compact-minimum.bmp");const auto preferred=probe.preferredSize();probe.setBounds({bounds().x,bounds().y,preferred.w,preferred.h});frame=probe.smokeFrame();writeSmokeFrame(frame.get(),assets_.parent_path()/"rollback-compact-default.bmp");}probe.smokeLanguage();});close.start();probe.openWindowInForeground();}language->locale=previous;if(rollbackBytes(1023)!=U"1023 B"||rollbackBytes(1024)!=U"1.0 KB"||rollbackBytes(1048576)!=U"1.0 MB"||rollbackBytes(10752)!=U"11 KB")throw std::runtime_error("Rollback legacy byte formatting");}
+ ProjectRollbackDialog popup(font_,skin_,toolIcons_,preferencesLanguage(*this));popup.setDisplay(display(),false);const auto area=bounds();const auto preferred=popup.preferredSize();const int width=preferred.w,height=preferred.h;popup.setBounds({area.center().x-width/2,area.center().y-height/2,width,height});
  const bool verify=smokeRequested;int smokeStage=0;const auto smokeRevision=currentDocument().revision();const auto smokePixels=currentDocument().pixels();
  std::vector<std::uint8_t> smokeBackupBytes;std::size_t smokeHistory=currentDocument().historyPosition();
  std::vector<project::BackupRecord> records;std::future<std::vector<project::BackupRecord>> listing;std::future<Document> restoring;bool busy=false;ui::Timer poll(16,&popup);

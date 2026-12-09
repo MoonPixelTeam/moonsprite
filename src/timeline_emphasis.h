@@ -7,6 +7,6 @@ inline gfx::Color timelineEmphasisInk(const Skin& skin,bool focused){
  const bool light=.2126*gfx::getr(background)+.7152*gfx::getg(background)+.0722*gfx::getb(background)>128;
  if(light)return skin[focused?"text":"muted"];
  if(focused)return gfx::rgba(255,255,255);
- return gfx::rgba(112,119,133);
+ return gfx::rgba(124,130,143);
 }
 }

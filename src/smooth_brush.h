@@ -1,4 +1,5 @@
 #pragma once
+#include "raster_geometry.h"
 #include "selection_tools.h"
 #include <array>
 #include <set>
@@ -6,18 +7,86 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 namespace moon {
 struct SmoothBrushArea {
- std::vector<std::size_t> visited;std::unordered_set<std::size_t> membership;std::set<std::pair<int,int>> outsidePreview;
- void collect(int width,int height,SelectionPoint from,SelectionPoint to,BrushOptions brush,double angle,const std::optional<SelectionMask>& selection,bool outside=false){
-  brush.size=std::clamp(brush.size,1,64);const auto footprint=selectionBrushFootprint(brush,angle);const int ax=footprint.width/2,ay=footprint.height/2;
-  auto stamp=[&](SelectionPoint c){for(auto row:footprint.spans){const int y=c.y-ay+row.y;if(!outside&&(y<0||y>=height))continue;const int left=c.x-ax+row.left,right=c.x-ax+row.right;for(int x=outside?left:std::max(0,left);x<=(outside?right:std::min(width-1,right));++x){if(x<0||y<0||x>=width||y>=height){outsidePreview.insert({x,y});continue;}const auto key=std::size_t(y)*width+x;if((!selection||selectionContains(selection,x,y))&&membership.insert(key).second)visited.push_back(key);}}};
-  if(brush.shape==BrushShape::Line&&brush.size>1&&std::abs(std::fmod(angle,180.))>=.0001){for(auto p:selectionContinuousLine(from,to,true))stamp(p);return;}
-  const double radius=std::max(.5,std::min(64.0,brush.size/2.0)),step=brush.shape==BrushShape::Line?1:std::max(1.0,radius/4);const int n=std::max(1,int(std::ceil(std::hypot(double(to.x)-from.x,double(to.y)-from.y)/step)));for(int i=0;i<=n;++i)stamp({int(std::floor(from.x+(double(to.x)-from.x)*i/n+.5)),int(std::floor(from.y+(double(to.y)-from.y)*i/n+.5))});
+ std::vector<std::size_t> visited;
+ std::set<std::pair<int,int>> outsidePreview;
+private:
+ struct Span {int left,right;}; // Half-open.
+ std::map<int,std::vector<Span>> rows_;
+ raster::Rect64 bounds_{};
+ static void include(raster::Rect64& box,int y,int left,int right){
+  if(box.left==box.right){box={left,y,right,y+1};return;}
+  box={std::min(box.left,std::int64_t(left)),std::min(box.top,std::int64_t(y)),
+       std::max(box.right,std::int64_t(right)),std::max(box.bottom,std::int64_t(y)+1)};
+ }
+public:
+ const raster::Rect64& bounds()const{return bounds_;}
+ template<class Draw> void visit(raster::Rect64 clip,const Draw& draw)const{
+  for(auto row=rows_.lower_bound(int(clip.top));row!=rows_.end()&&row->first<clip.bottom;++row){
+   const auto& spans=row->second;
+   auto span=std::lower_bound(spans.begin(),spans.end(),clip.left,[](const Span& item,std::int64_t x){return item.right<=x;});
+   for(;span!=spans.end()&&span->left<clip.right;++span)
+    draw(row->first,int(std::max<std::int64_t>(span->left,clip.left)),int(std::min<std::int64_t>(span->right,clip.right)));
+  }
+ }
+ raster::Rect64 collect(int width,int height,SelectionPoint from,SelectionPoint to,BrushOptions brush,double angle,const std::optional<SelectionMask>& selection,bool outside=false){
+  brush.size=std::clamp(brush.size,1,64);
+  const auto footprint=selectionBrushFootprint(brush,angle);
+  raster::Rect64 damage{};
+  const auto add=[&](int y,int left,int right){
+   auto& spans=rows_[y];
+   auto first=std::lower_bound(spans.begin(),spans.end(),left,[](const Span& span,int x){return span.right<x;});
+   if(first!=spans.end()&&first->left<=left&&first->right>=right)return;
+   auto end=first;
+   int next=left;
+   const auto append=[&](int begin,int finish){
+    if(begin>=finish)return;
+    const auto base=std::size_t(y)*width;
+    for(int x=begin;x<finish;++x)visited.push_back(base+x);
+    include(damage,y,begin,finish);
+    include(bounds_,y,begin,finish);
+   };
+   while(end!=spans.end()&&end->left<=right){
+    append(next,std::min(right,end->left));
+    next=std::max(next,end->right);
+    ++end;
+   }
+   append(next,right);
+   if(first==end)spans.insert(first,{left,right});
+   else {
+    first->left=std::min(first->left,left);
+    first->right=std::max((end-1)->right,right);
+    spans.erase(first+1,end);
+   }
+  };
+  visitCoverageBrushLine(from,to,brush,angle,[&](SelectionPoint center){
+   for(const auto row:footprint.spans){
+    const int y=center.y-footprint.height/2+row.y;
+    const int first=center.x-footprint.width/2+row.left,end=center.x-footprint.width/2+row.right+1;
+    if(outside)for(int x=first;x<end;++x)
+     if(x<0||x>=width||y<0||y>=height)outsidePreview.emplace(x,y);
+    if(y<0||y>=height||(selection&&(y<selection->y||y>=selection->y+selection->height)))continue;
+    const int left=std::max({0,first,selection?selection->x:0});
+    const int right=std::min({width,end,selection?selection->x+selection->width:width});
+    if(left>=right)continue;
+    if(!selection||selection->mask.empty()){add(y,left,right);continue;}
+    int start=left;
+    while(start<right){
+     while(start<right&&!selectionContains(*selection,start,y))++start;
+     int finish=start;
+     while(finish<right&&selectionContains(*selection,finish,y))++finish;
+     if(start<finish)add(y,start,finish);
+     start=finish;
+    }
+   }
+  });
+  return damage;
  }
 };
 // Direct port of legacy core/smooth-brush.ts applySmoothBrush. Read is the immutable

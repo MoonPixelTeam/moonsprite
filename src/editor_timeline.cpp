@@ -81,7 +81,7 @@ private:
 };
 
 constexpr int timelinePanelInset=3;
-constexpr int loopLaneHeight=14,loopToolbarTop=19;
+constexpr int loopLaneHeight=14,loopToolbarTop=20;
 struct TimelineCellMaterial final : ui::Property {
  static constexpr const char* key="moonsprite.timeline-cell-material";
  explicit TimelineCellMaterial(gfx::Rect bounds):ui::Property(key),bounds(bounds){}
@@ -1047,6 +1047,50 @@ bool Editor::celHasContent(const timeline::Cel* cel) {
       const auto target=timeline.resolveSurface(cel->id);
       cache=!active.source||!target.source||active.source->id!=target.source->id;
     }
+    if(!cache&&!std::getenv("MOONSPRITE_LIVE_CONTENT_REFERENCE")){
+      // The core's persistent summary cannot cache borrowed writable storage.
+      // UI paint can reuse an exact query within one published content revision;
+      // every live stroke update/cancel publishes before the next paint.
+      struct LiveContent final:ui::Property {
+        std::uint64_t identity=0,revision=0,documentRevision=0;
+        std::string owner;const void* storage=nullptr;bool value=false,valid=false;
+        std::optional<Point> visiblePoint;
+        LiveContent():ui::Property("moonsprite.live-cel-content"){}
+      };
+      const auto target=timeline.resolveSurface(cel->id);
+      if(!target.source||!target.surface)return false;
+      auto memo=std::dynamic_pointer_cast<LiveContent>(getProperty("moonsprite.live-cel-content"));
+      if(!memo){memo=std::make_shared<LiveContent>();setProperty(memo);}
+      const auto storage=target.surface->pixels.identity();
+      if(memo->valid&&memo->identity==document.identity()&&memo->revision==document.contentRevision()&&
+         memo->documentRevision==document.revision()&&memo->owner==target.source->id&&memo->storage==storage)return memo->value;
+      std::optional<Point> visiblePoint;
+      const auto& surface=*target.surface;
+      if(surface.format==timeline::RasterFormat::Rgba&&surface.width>0&&surface.height>0&&
+         std::uint64_t(surface.width)*surface.height==surface.pixels.size()&&
+         !std::getenv("MOONSPRITE_LIVE_WITNESS_REFERENCE")){
+        // A real alpha-bearing pixel is a sufficient proof of presence. Check
+        // the previous proof in current world coordinates before searching the
+        // latest dirty patch. Neither a missed proof nor an empty patch proves
+        // absence; those cases retain the original complete storage scan.
+        if(memo->identity==document.identity()&&memo->owner==target.source->id&&memo->visiblePoint&&
+           (raster::readWorld(surface,memo->visiblePoint->x,memo->visiblePoint->y)>>24))visiblePoint=memo->visiblePoint;
+        if(!visiblePoint){const auto dirty=document.lastContentChange();
+          const auto left=std::max({std::int64_t(dirty.x),std::int64_t(surface.offsetX),std::int64_t(0)}),top=std::max({std::int64_t(dirty.y),std::int64_t(surface.offsetY),std::int64_t(0)});
+          const auto right=std::min({std::int64_t(dirty.x)+dirty.w,std::int64_t(surface.offsetX)+surface.width,std::int64_t(document.width())}),bottom=std::min({std::int64_t(dirty.y)+dirty.h,std::int64_t(surface.offsetY)+surface.height,std::int64_t(document.height())});
+          int budget=4096;
+          for(auto y=top;y<bottom&&budget&&!visiblePoint;++y){
+            if(right<=left)break;
+            const auto* pixels=surface.pixels.data()+std::size_t(y-surface.offsetY)*surface.width+std::size_t(left-surface.offsetX);
+            for(auto x=left;x<right&&budget;--budget,++x,++pixels)if(*pixels>>24){visiblePoint=Point{int(x),int(y)};break;}
+          }
+        }
+      }
+      const bool value=visiblePoint.has_value()||timeline.hasVisiblePixels(cel->id,false);
+      memo->identity=document.identity();memo->revision=document.contentRevision();memo->documentRevision=document.revision();
+      memo->owner=target.source->id;memo->storage=storage;memo->value=value;memo->visiblePoint=visiblePoint;memo->valid=true;
+      return value;
+    }
     return timeline.hasVisiblePixels(cel->id,cache);
 
   }
@@ -1130,7 +1174,7 @@ int Editor::loopTrackHeight() const {
  return lanes?std::max(18,lanes*loopLaneHeight):0;
 }
 
-int Editor::timelineHeaderOffset() const {return std::max(33,loopToolbarTop+loopTrackHeight());}
+int Editor::timelineHeaderOffset() const {return std::max(34,loopToolbarTop+loopTrackHeight());}
 
 int Editor::timelineRowHeight() const {return timelineHidden_?44:std::array<int,6>{12,21,27,36,48,64}[timelineDensity_];}
 
@@ -1142,7 +1186,7 @@ int Editor::timelineThumbnailSize() const {return std::array<int,6>{0,0,23,32,44
 
 void Editor::setTimelineDensity(int density){density=std::clamp(density,0,5);if(density==timelineDensity_)return;timelineDensity_=density;currentView().frameRemainder=currentView().layerRemainder=0;if(!smoke_)try{const auto path=palettePreferencePath().parent_path()/"layer-display-density.txt";std::filesystem::create_directories(path.parent_path());const std::string value=timelineDensityKeys_[density];writeExportBytesAtomic(path,{value.begin(),value.end()});}catch(const std::exception&){status_=U"图层密度保存失败";}layoutLayers();invalidateTimelineGrid();}
 
-int Editor::timelineRowsOffset() const {return timelineHidden_?37:timelineHeaderOffset()+timelineHeaderHeight();}
+int Editor::timelineRowsOffset() const {return timelineHidden_?38:timelineHeaderOffset()+timelineHeaderHeight();}
 
 gfx::Rect Editor::loopTrackViewport() const {const auto l=columnLayout(uiLogical(clientBounds()),2);return toDisplay(gfx::Rect(l.workX+timelinePanelInset+timelineLabelWidth(),l.layerTop+loopToolbarTop,timelineScrollMetrics(l).width/uiScale,loopTrackHeight()));}
 
@@ -1858,6 +1902,7 @@ void Editor::layoutLayers() {InteractionScope interactionScope(1,"timeline-layou
 double Editor::canvasScale() const {return currentView().zoom*canvasBackingScale;}
 
 bool Editor::modalControl(ui::Widget* w) const {
+    if(w&&w->id()=="extension-export-option")return pending_==Pending::StaticExport||pending_==Pending::GifExport;
     if(w&&w->id()=="curve-channel-tab")return pending_==Pending::ColorAdjustment;
     if(w&&w->id()=="anti-alias-control")return pending_==Pending::AntiAlias;
     if(w&&w->id()=="replace-color-value")return pending_==Pending::ReplaceColor;
@@ -1876,7 +1921,7 @@ bool Editor::modalControl(ui::Widget* w) const {
 
     if(w==convolutionScroll_ || w==convolutionTiled_ || w==convolutionLive_ || w==convolutionApply_ || std::find(convolutionPresets_.begin(),convolutionPresets_.end(),w)!=convolutionPresets_.end() || std::find(convolutionChannels_.begin(),convolutionChannels_.end(),w)!=convolutionChannels_.end())return true;
 
-    if(w==preferenceNavBar_ || w==preferenceContentBar_ || w==errorScrollBar_ || w==dialogClose_ || w==saveBeforeClose_ || w==discard_ || w==keep_ || w==paletteInput_ || w==layerOpacityRange_ || w==layerBlendMode_ || w==layerDescription_ || w==layerDisplayColor_ || w==layerNoColor_ || w==loopDirection_ || w==loopRepeat_ || w==replaceScopeButton_ || w==replacePreviewButton_ || w==replaceRememberButton_ || w==importSheetPreview_ || w==importSheetChoose_ || w==importSheetFit_ || w==importSheetLayout_ || w==importSheetPartial_ || w==importSheetPadding_ || w==gifRange_ || w==gifDirection_ || w==gifTrim_ || w==exportFormatButton_ || w==exportOpenFolderButton_ || w==sheetName_ || w==sheetSplitLayers_ || w==sheetSplitLoops_ || w==sheetFile_ || w==sheetOpenAfter_ || w==sheetLocation_ || w==sheetLivePreview_ || w==sheetValue_ || w==sheetPreview_ || w==exportScaleInput_ || w==exportTrimButton_ || w==exportSelectionButton_ || w==resizeDetect_ || w==resizeLock_ || w==resizeMethod_ || w==adjustmentPreview_ || w==adjustmentColorize_ || std::find(adjustmentToneButtons_.begin(),adjustmentToneButtons_.end(),w)!=adjustmentToneButtons_.end() || w==curveEditor_ || w==curveChannelButton_ || w==curveResetButton_ || w==curveDeleteButton_ || w==extractNameInput_ || w==extractModeButton_)return true;
+    if(w==preferenceNavBar_ || w==preferenceContentBar_ || w==errorScrollBar_ || w==dialogClose_ || w==saveBeforeClose_ || w==discard_ || w==keep_ || w==paletteInput_ || w==layerOpacityRange_ || w==layerBlendMode_ || w==layerDescription_ || w==layerDisplayColor_ || w==layerNoColor_ || w==loopDirection_ || w==loopRepeat_ || w==replaceScopeButton_ || w==replacePreviewButton_ || w==replaceRememberButton_ || w==importSheetPreview_ || w==importSheetChoose_ || w==importSheetFit_ || w==importSheetLayout_ || w==importSheetPartial_ || w==importSheetPadding_ || w==gifRange_ || w==gifDirection_ || w==gifTrim_ || w==exportFormatButton_ || w==exportOpenFolderButton_ || w==sheetName_ || w==sheetSplitLayers_ || w==sheetSplitLoops_ || w==sheetFile_ || w==sheetOpenAfter_ || w==sheetLocation_ || w==sheetLivePreview_ || w==sheetValue_ || w==sheetPreview_ || w==exportScaleInput_ || w==exportTrimButton_ || w==exportSelectionButton_ || w==resizeDetect_ || w==resizeLock_ || w==resizeMethod_ || w==adjustmentPreview_ || w==adjustmentColorize_ || std::find(adjustmentToneButtons_.begin(),adjustmentToneButtons_.end(),w)!=adjustmentToneButtons_.end() || w==curveEditor_ || w==curveChannelButton_ || w==curveResetButton_ || w==curveDeleteButton_ || w==extractNameInput_ || std::find(extractModeButtons_.begin(),extractModeButtons_.end(),w)!=extractModeButtons_.end())return true;
 
     if(std::find(paletteSavePreview_.begin(),paletteSavePreview_.end(),w)!=paletteSavePreview_.end())return true;
 

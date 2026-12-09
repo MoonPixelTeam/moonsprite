@@ -57,10 +57,11 @@ public:
   RuntimeEvent value;value.type="files-dropped";value.files.push_back({name,bytes});return dispatch(id,value);
  }
 };
+struct ExportDialogOption {std::string owner,id,label;bool value=true;std::vector<std::string> formats;std::string tooltip;};
 struct MethodPermission {const char* method;const char* permission;};
 inline constexpr MethodPermission methodPermissions[]={
  {"runtime.getCapabilities","runtime"},{"runtime.getLocale","runtime"},{"runtime.setFileDropTypes","io"},
- {"commands.execute","commands"},{"menus.setItems","menus"},{"ui.notify","ui"},{"ui.openSettings","ui"},
+ {"commands.execute","commands"},{"menus.setItems","menus"},{"ui.notify","ui"},{"ui.openSettings","ui"},{"ui.openExternal","ui"},{"exports.setOptions","ui"},
  {"windows.open","windows"},{"windows.close","windows"},{"windows.setVisible","windows"},{"windows.postMessage","windows"},
  {"workspace.listProjects","workspace.read"},{"workspace.getActiveProject","workspace.read"},{"workspace.activateProject","workspace.write"},{"workspace.openImage","workspace.write"},
  {"document.exportImage","document.read"},{"credentials.get","credentials"},{"credentials.set","credentials"},{"credentials.remove","credentials"},{"document.getSummary","document.read"},{"document.getLayers","document.read"},{"document.getFrames","document.read"},

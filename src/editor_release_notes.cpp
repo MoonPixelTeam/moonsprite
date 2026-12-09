@@ -36,9 +36,9 @@ void Editor::smokeHomeAnnouncements(int phase){
  if(!homeAnnouncements_)throw std::runtime_error("Missing home resource viewport");
  const auto revision=currentDocument().revision();
  for(auto child:homeAnnouncements_->children())if(auto card=dynamic_cast<HomeAnnouncementButton*>(child);card&&card->isVisible())throw std::runtime_error("Removed home announcement remains visible");
- if(homeActions_[3]->isVisible()||homeActions_[4]->isVisible())throw std::runtime_error("Removed home guide/tips remain visible");
+
  homeAnnouncements_->scrollEnd();layoutHome();
- if(!homeAnnouncements_->bounds().contains(homeActions_[5]->bounds()))throw std::runtime_error("Steam action unreachable after home news removal");
+ if(!homeAnnouncements_->bounds().contains(homeActions_[3]->bounds()))throw std::runtime_error("Steam action unreachable after home news removal");
  if(currentDocument().revision()!=revision)throw std::runtime_error("Home resource scroll altered project");
  invalidate();
 }

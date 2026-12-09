@@ -8,7 +8,9 @@
 #include "include/core/SkStream.h"
 #include "include/encode/SkJpegEncoder.h"
 #include <zlib.h>
+#include <cstring>
 #include <fstream>
+#include <limits>
 #include <unordered_map>
 namespace moon {namespace {
 void be(std::vector<std::uint8_t>& out,std::uint32_t n){for(int i=3;i>=0;--i)out.push_back(std::uint8_t(n>>(i*8)));}
@@ -22,7 +24,7 @@ std::u32string staticLayerExportStem(const Document& d,const std::string& layerI
  if(it==layers.end())return sanitize(d.name(),U"MoonSprite-export");auto index=std::to_string(it-layers.begin()+1);
  return sanitize(d.name(),U"MoonSprite-export")+U"-"+sanitize(it->name,U"layer-"+std::u32string(index.begin(),index.end()));
 }
-StaticImageExport prepareStaticImage(const Document& d,StaticImageExportOptions options,bool bmp){
+static StaticImageExport compositeStaticImage(const Document& d,StaticImageExportOptions options,bool bmp){
  if(d.active())throw std::runtime_error("Commit or cancel the active operation before exporting");
  CompositeRegion r{0,0,d.width(),d.height()};if(options.selection){if(!d.selection())throw std::runtime_error("No pixel selection to export");const auto& s=*d.selection();r={s.x,s.y,s.width,s.height};}
  if(!options.sliceId.empty()){if(options.selection||!options.layerId.empty())throw std::invalid_argument("Slice and other export targets are exclusive");const auto it=std::find_if(d.slices().begin(),d.slices().end(),[&](const auto& s){return s.id==options.sliceId;});if(it==d.slices().end())throw std::invalid_argument("Slice export target unavailable");const auto s=clampSliceRect(it->rect,d.width(),d.height());r={s.x,s.y,s.width,s.height};}
@@ -38,10 +40,25 @@ StaticImageExport prepareStaticImage(const Document& d,StaticImageExportOptions 
  if((!bmp||layerTarget)&&options.trim){int l=r.width,t=r.height,right=-1,bottom=-1;for(int y=0;y<r.height;++y)for(int x=0;x<r.width;++x)if(pixels[std::size_t(y)*r.width+x]>>24){l=std::min(l,x);t=std::min(t,y);right=std::max(right,x);bottom=std::max(bottom,y);}if(right>=0){const int w=right-l+1,h=bottom-t+1;std::vector<Pixel> crop(std::size_t(w)*h);for(int y=0;y<h;++y)std::copy_n(pixels.begin()+std::size_t(y+t)*r.width+l,w,crop.begin()+std::size_t(y)*w);pixels=std::move(crop);r.x+=l;r.y+=t;r.width=w;r.height=h;}}
  }
  if(options.selection)for(int y=0;y<r.height;++y)for(int x=0;x<r.width;++x)if(!selectionContains(d.selection(),r.x+x,r.y+y))pixels[std::size_t(y)*r.width+x]=(bmp||options.trimCommon)?0:(pixels[std::size_t(y)*r.width+x]&0xffffff);
- const int percent=std::clamp(options.scalePercent,1,6400);StaticImageExport out;out.width=std::max(1,int(std::floor(r.width*percent/100.0+.5)));out.height=std::max(1,int(std::floor(r.height*percent/100.0+.5)));
- if(std::uint64_t(out.width)*out.height>64*1024*1024)throw std::runtime_error("PNG exceeds native export memory budget");
+ return {r.width,r.height,std::move(pixels)};
+}
+
+static int scaledPngDimension(int length,int percent){
+ const auto scaled=(std::int64_t(length)*percent+50)/100;
+ if(length<1||scaled>std::numeric_limits<int>::max())throw std::length_error("Invalid export dimensions");
+ return int(std::max<std::int64_t>(1,scaled));
+}
+
+StaticImageExport prepareStaticImage(const Document& d,StaticImageExportOptions options,bool bmp){
+ auto source=compositeStaticImage(d,options,bmp);
+ const auto& pixels=source.pixels;
+ const int percent=std::clamp(options.scalePercent,1,6400);
+ StaticImageExport out;
+ out.width=scaledPngDimension(source.width,percent);
+ out.height=scaledPngDimension(source.height,percent);
+ if(std::uint64_t(out.width)*out.height>64*1024*1024)throw std::runtime_error("Image exceeds native export memory budget");
  out.pixels.resize(std::size_t(out.width)*out.height);
- for(int y=0;y<out.height;++y){const int sy=int(std::uint64_t(y)*r.height/out.height);for(int x=0;x<out.width;++x){const int sx=int(std::uint64_t(x)*r.width/out.width);const auto value=pixels[std::size_t(sy)*r.width+sx];out.pixels[std::size_t(y)*out.width+x]=value;}}
+ for(int y=0;y<out.height;++y){const int sy=int(std::uint64_t(y)*source.height/out.height);for(int x=0;x<out.width;++x){const int sx=int(std::uint64_t(x)*source.width/out.width);const auto value=pixels[std::size_t(sy)*source.width+sx];out.pixels[std::size_t(y)*out.width+x]=value;}}
  protectExportPixels(out.pixels,out.width,out.height,percent,options.protection);return out;
 }
 // Legacy core/png.ts encodeScaledPixels: putImageData replaces its earlier white fill.
@@ -55,6 +72,231 @@ JpegImageExport encodeStaticImageJpeg(const Document& document,StaticImageExport
 // Actual legacy core/palette.ts encodePalettePng default16px tiles and at most8 columns.
 StaticImageExport encodePaletteImagePng(const std::vector<Pixel>& colors){if(colors.empty())throw std::runtime_error("No palette colors to save");const int columns=std::min(8,int(colors.size())),rows=int((colors.size()+columns-1)/columns),width=columns*16,height=rows*16;std::vector<Pixel> pixels(std::size_t(width)*height);for(std::size_t i=0;i<colors.size();++i){const int left=int(i%columns)*16,top=int(i/columns)*16;for(int y=top;y<top+16;++y)std::fill_n(pixels.begin()+std::size_t(y)*width+left,16,colors[i]);}return encodeImagePng(width,height,std::move(pixels),true);}
 StaticImageExport encodeStaticImagePng(const Document& d,StaticImageExportOptions options){auto raster=prepareStaticImage(d,options);return encodeImagePng(raster.width,raster.height,std::move(raster.pixels),options.automatic);}
+
+namespace {
+struct PngExportCancelled {};
+
+// Native adaptation of legacy write_scaled_png_with_source. Cache the scaled
+// source row and, with export protection enabled, the neighboring blur rows.
+class ScaledPngRows {
+ const Pixel* source_;
+ int sourceWidth_,sourceHeight_,stride_,width_,height_;
+ ExportProtection protection_;
+ int radius_;
+ std::vector<int> columns_;
+ std::vector<Pixel> scaled_,protected_;
+ int scaledY_=-1;
+ std::array<std::vector<Pixel>,5> horizontal_;
+ std::array<int,5> horizontalY_{-1,-1,-1,-1,-1};
+
+ int sourceY(int y)const {return int(std::uint64_t(y)*sourceHeight_/height_);}
+ static unsigned roundedByte(unsigned n,unsigned d){
+  const auto q=n/d,r=n%d;
+  return q+(2*r>d||(2*r==d&&(q&1)));
+ }
+ template<class Sample> Pixel blur(Sample sample)const {
+  static constexpr int narrow[]{0,1,6,1,0},wide[]{1,6,18,6,1};
+  const auto* weights=radius_==1?narrow:wide;
+  unsigned red=0,green=0,blue=0,alpha=0;
+  for(int tap=-radius_;tap<=radius_;++tap){
+   const auto pixel=sample(tap);
+   const unsigned a=(pixel>>24)*weights[tap+2];
+   red+=(pixel&255)*a;
+   green+=((pixel>>8)&255)*a;
+   blue+=((pixel>>16)&255)*a;
+   alpha+=a;
+  }
+  if(!alpha)return 0;
+  return roundedByte(red,alpha)|(roundedByte(green,alpha)<<8)|
+         (roundedByte(blue,alpha)<<16)|(roundedByte(alpha,radius_==1?8:32)<<24);
+ }
+ const Pixel* scaledRow(int y){
+  const int sy=sourceY(y);
+  const auto* row=source_+std::size_t(sy)*stride_;
+  if(width_==sourceWidth_)return row;
+  if(scaledY_!=sy){
+   for(int x=0;x<width_;++x)scaled_[x]=row[columns_[x]];
+   scaledY_=sy;
+  }
+  return scaled_.data();
+ }
+ const Pixel* blurredRow(int y){
+  const int slot=y%int(horizontal_.size());
+  auto& row=horizontal_[slot];
+  if(horizontalY_[slot]!=y){
+   const auto* input=scaledRow(y);
+   row.resize(width_);
+   for(int x=0;x<width_;++x)row[x]=blur([&](int tap){return input[std::clamp(x+tap,0,width_-1)];});
+   horizontalY_[slot]=y;
+  }
+  return row.data();
+ }
+public:
+ ScaledPngRows(const Pixel* source,int sw,int sh,int stride,int width,int height,
+               int percent,ExportProtection protection)
+  :source_(source),sourceWidth_(sw),sourceHeight_(sh),stride_(stride),width_(width),
+   height_(height),protection_(percent>100?protection:ExportProtection::Off),
+   radius_(percent<400?1:2){
+  if(width_!=sourceWidth_){
+   columns_.resize(width_);
+   scaled_.resize(width_);
+   for(int x=0;x<width_;++x)columns_[x]=int(std::uint64_t(x)*sourceWidth_/width_);
+  }
+  if(protection_!=ExportProtection::Off)protected_.resize(width_);
+ }
+ int rowKey(int y)const {return protection_==ExportProtection::Off?sourceY(y):y;}
+ bool canAnalyzeSource()const {
+  return protection_==ExportProtection::Off&&width_>=sourceWidth_&&height_>=sourceHeight_;
+ }
+ const Pixel* row(int y){
+  if(protection_==ExportProtection::Off)return scaledRow(y);
+  std::array<const Pixel*,5> taps{};
+  for(int tap=-radius_;tap<=radius_;++tap)taps[tap+2]=blurredRow(std::clamp(y+tap,0,height_-1));
+  for(int x=0;x<width_;++x){
+   const auto pixel=blur([&](int tap){return taps[tap+2][x];});
+   const auto alpha=pixel>>24;
+   Pixel result=alpha<<24;
+   if(alpha){
+    const auto i=std::uint32_t(std::uint64_t(y)*width_+x);
+    const int noise=protection_==ExportProtection::BlurNoise?int(((i^0x45d9f3bu)*0x45d9f3bu>>16)%3)-1:0;
+    for(int c=0;c<3;++c)result|=Pixel(std::clamp(int((pixel>>(c*8))&255)+noise,0,255))<<(c*8);
+   }
+   protected_[x]=result;
+  }
+  return protected_.data();
+ }
+};
+
+void streamScaledPng(const BinaryChunkWriter& write,const Pixel* source,int sw,int sh,
+                     int stride,int percent,ExportProtection protection,bool automatic,
+                     const std::function<bool()>& cancelled){
+ auto checkCancel=[&]{if(cancelled&&cancelled())throw PngExportCancelled{};};
+ checkCancel();
+ percent=std::clamp(percent,1,6400);
+ const int width=scaledPngDimension(sw,percent),height=scaledPngDimension(sh,percent);
+ // zlib accepts at most uInt bytes per input call. Bound row working memory
+ // independently of the number of output pixels.
+ const auto rowBytes=std::uint64_t(width)*sizeof(Pixel)+1;
+ const auto workingBytes=rowBytes*(protection!=ExportProtection::Off&&percent>100?9:3);
+ if(stride<sw||rowBytes>std::numeric_limits<uInt>::max()||workingBytes>raster_memory::byteLimit())
+  throw std::length_error("PNG row exceeds available export memory");
+ ScaledPngRows rows(source,sw,sh,stride,width,height,percent,protection);
+ std::vector<Pixel> colors;
+ std::unordered_map<Pixel,unsigned> ids;
+ if(automatic){
+  const bool useSource=rows.canAnalyzeSource();
+  const int scanWidth=useSource?sw:width,scanHeight=useSource?sh:height;
+  int last=-1;
+  for(int y=0;y<scanHeight&&colors.size()<=256;++y){
+   checkCancel();
+   const int key=useSource?y:rows.rowKey(y);
+   if(key==last)continue;
+   last=key;
+   const auto* row=useSource?source+std::size_t(y)*stride:rows.row(y);
+   for(int x=0;x<scanWidth;++x){
+    const auto pixel=row[x];
+    if(ids.emplace(pixel,unsigned(colors.size())).second)colors.push_back(pixel);
+    if(colors.size()>256)break;
+   }
+  }
+ }
+ const bool indexed=automatic&&colors.size()<=256;
+ const unsigned depth=!indexed?8:colors.size()<=2?1:colors.size()<=4?2:colors.size()<=16?4:8;
+ std::vector<std::uint8_t> chunkBuffer;
+ chunkBuffer.reserve(64*1024+12);
+ auto emit=[&](const char* type,const std::uint8_t* data,std::size_t size){
+  chunkBuffer.clear();
+  be(chunkBuffer,std::uint32_t(size));
+  chunkBuffer.insert(chunkBuffer.end(),type,type+4);
+  if(size)chunkBuffer.insert(chunkBuffer.end(),data,data+size);
+  be(chunkBuffer,std::uint32_t(crc32(0,chunkBuffer.data()+4,uInt(size+4))));
+  write(chunkBuffer.data(),chunkBuffer.size());
+ };
+ const std::uint8_t signature[]{137,80,78,71,13,10,26,10};
+ write(signature,sizeof(signature));
+ std::vector<std::uint8_t> header;
+ be(header,width);
+ be(header,height);
+ header.insert(header.end(),{std::uint8_t(depth),std::uint8_t(indexed?3:6),0,0,0});
+ emit("IHDR",header.data(),header.size());
+ if(indexed){
+  std::vector<std::uint8_t> palette,alpha;
+  for(auto pixel:colors){
+   for(int c=0;c<3;++c)palette.push_back(std::uint8_t(pixel>>(8*c)));
+   alpha.push_back(std::uint8_t(pixel>>24));
+  }
+  emit("PLTE",palette.data(),palette.size());
+  emit("tRNS",alpha.data(),alpha.size());
+ }
+
+ z_stream stream{};
+ if(deflateInit(&stream,6)!=Z_OK)throw std::runtime_error("Cannot initialize PNG compression");
+ struct EndDeflate {z_stream& stream;~EndDeflate(){deflateEnd(&stream);}} cleanup{stream};
+ std::vector<std::uint8_t> compressed(64*1024);
+ stream.next_out=compressed.data();
+ stream.avail_out=uInt(compressed.size());
+ auto compress=[&](int flush){
+  const int result=deflate(&stream,flush);
+  if(result!=Z_OK&&result!=Z_STREAM_END)throw std::runtime_error("Cannot encode PNG");
+  if(!stream.avail_out||result==Z_STREAM_END){
+   const auto size=compressed.size()-stream.avail_out;
+   if(size)emit("IDAT",compressed.data(),size);
+   stream.next_out=compressed.data();
+   stream.avail_out=uInt(compressed.size());
+  }
+  return result;
+ };
+ const auto pixelBytes=indexed?(std::uint64_t(width)*depth+7)/8:rowBytes-1;
+ std::vector<std::uint8_t> scan(std::size_t(pixelBytes+1),0);
+ int previousRow=-1;
+ for(int y=0;y<height;++y){
+  checkCancel();
+  const int key=rows.rowKey(y);
+  if(key!=previousRow){
+   const auto* row=rows.row(y);
+   if(indexed){
+    std::fill(scan.begin()+1,scan.end(),0);
+    for(int x=0;x<width;++x){
+     const auto bit=std::size_t(x)*depth;
+     scan[1+bit/8]|=std::uint8_t(ids.at(row[x])<<(8-depth-bit%8));
+    }
+   }else{
+    // The native Windows pixel word stores straight RGBA in byte order.
+    std::memcpy(scan.data()+1,row,std::size_t(pixelBytes));
+   }
+   previousRow=key;
+  }
+  stream.next_in=scan.data();
+  stream.avail_in=uInt(scan.size());
+  while(stream.avail_in)compress(Z_NO_FLUSH);
+ }
+ while(compress(Z_FINISH)!=Z_STREAM_END)checkCancel();
+ checkCancel();
+ emit("IEND",nullptr,0);
+}
+}
+
+bool writeScaledPngAtomic(const std::filesystem::path& path,const Pixel* source,
+                          int width,int height,int stride,int percent,
+                          ExportProtection protection,bool automatic,
+                          const std::function<bool()>& cancelled){
+ try{
+  if(cancelled&&cancelled())return false;
+  writeGeneratedBinaryFileAtomic(path,[&](const BinaryChunkWriter& write){
+   streamScaledPng(write,source,width,height,stride,percent,protection,automatic,cancelled);
+   if(cancelled&&cancelled())throw PngExportCancelled{};
+  });
+  return true;
+ }catch(const PngExportCancelled&){return false;}
+}
+
+bool writeStaticImagePngAtomic(const std::filesystem::path& path,const Document& d,
+                               StaticImageExportOptions options,const std::function<bool()>& cancelled){
+ if(cancelled&&cancelled())return false;
+ auto image=compositeStaticImage(d,options,false);
+ return writeScaledPngAtomic(path,image.pixels.data(),image.width,image.height,image.width,
+                             options.scalePercent,options.protection,options.automatic,cancelled);
+}
 // Exact legacy core/bmp.ts BITMAPV4HEADER and bottom-up BGRA storage.
 std::vector<std::uint8_t> encodeImageBmp(int width,int height,const std::vector<Pixel>& pixels){
  if(width<1||height<1||std::uint64_t(width)*height!=pixels.size())throw std::invalid_argument("Invalid BMP image data");

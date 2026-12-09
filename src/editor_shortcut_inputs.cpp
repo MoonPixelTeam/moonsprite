@@ -32,6 +32,7 @@ const bool blockedEye=quick=="tool.eyedropper.quick"&&sizingTool.rfind("move.",0
 const auto direct=blockedEye||(quick=="tool.move.quick"&&(sourceSelection||sourceShape||sizingTool=="move.move"||currentView().freeTransform))?std::string{}:quick;
 if(shortcutTemporaryRestore_&&shortcutTemporaryIdentity_!=currentDocument().identity()){shortcutTemporaryRestore_();shortcutTemporaryRestore_={};shortcutTemporaryId_.clear();}
 if(direct==shortcutTemporaryId_)return;if(historyGestureBusy()||moveDragging_||currentDocument().active())return;
+flushBrushSizePreferences();
 if(shortcutTemporaryRestore_){shortcutTemporaryRestore_();shortcutTemporaryRestore_={};shortcutTemporaryId_.clear();}
 if(!direct.empty()){
 source->tool=activeRailTool();
@@ -70,7 +71,88 @@ void Editor::smokeShortcutInputs(){
   replaceDocumentForSmoke(Document(48,32));fitCanvas();refresh();
   runToolCommand("tool.pencil");
   setProperty(std::make_shared<ui::Property>("moonsprite.verify-brush-shape"));brushShapeMenu();
+  {
+    ToolPropertyPopup popup(skin_,font_,U"");
+    popup.setDisplay(display(),false);
+    auto anchor=canvasViewport();
+    const bool nativeMenuCheck=std::wstring(GetCommandLineW()).find(L"--native-menu-pointer")!=std::wstring::npos;
+    if(nativeMenuCheck){
+      popup.useMenuFrame();
+      popup.setProperty(std::make_shared<ui::Property>("moonsprite.dialog.fixed-size"));
+      for(int y:{2,16}){
+        auto* row=new PixelButton(font_,skin_,U"Menu row",[]{});
+        row->skinStyle="menu-row";
+        popup.place(row,{2,y,68,12});
+      }
+    }
+    popup.setBounds({anchor.x+8,anchor.y+8,72*uiScale,30*uiScale});
+    popup.openWindow();
+    auto* native=popup.display()->nativeWindow();
+    const auto inside=native->pointToScreen(popup.bounds().center());
+    const auto outside=native->pointToScreen({popup.bounds().x2()+1,popup.bounds().y});
+    bool owns=true;
+    for(int y=popup.bounds().y;y<popup.bounds().y2();++y){
+      for(int x:{popup.bounds().x,popup.bounds().center().x,popup.bounds().x2()-1}){
+        const gfx::Point point(x,y);
+        owns=owns&&canvasCursorPopup(*manager(),native->pointToScreen(point))==&popup&&!canvasOwnsPointer(point);
+      }
+    }
+    if(nativeMenuCheck){
+      auto hwnd=static_cast<HWND>(native->nativeHandle());
+      POINT saved{};
+      if(!GetCursorPos(&saved))throw std::runtime_error("Cannot read the native pointer");
+      struct RestorePointer {
+        POINT point;
+        ~RestorePointer(){SetCursorPos(point.x,point.y);}
+      } restore{saved};
+      const auto canvas=canvasViewport();
+      const auto stale=gfx::Point(canvas.x+canvas.w*2/3,canvas.y+canvas.h*2/3);
+      const auto staleScreen=native->pointToScreen(stale);
+      if(!canvasOwnsPointer(stale))throw std::runtime_error("Native menu cursor check needs an exposed canvas");
+      const auto sendMove=[&](gfx::Point screen){
+        POINT client{screen.x,screen.y};
+        if(!ScreenToClient(hwnd,&client))throw std::runtime_error("Cannot map native test input");
+        SendMessageW(hwnd,WM_MOUSEMOVE,0,MAKELPARAM(client.x,client.y));
+      };
+      const auto frame=popup.bounds();
+      HCURSOR menuCursor=nullptr;
+      for(const auto point:{gfx::Point(frame.center().x,frame.y+8*uiScale),frame.center(),
+                            gfx::Point(frame.center().x,frame.y+20*uiScale),frame.origin(),
+                            gfx::Point(frame.x+1,frame.y2()-1),gfx::Point(frame.x2()-1,frame.center().y)}){
+        const auto screen=native->pointToScreen(point);
+        if(!SetCursorPos(screen.x,screen.y))throw std::runtime_error("Cannot move the native pointer");
+        sendMove(screen);
+        SendMessageW(hwnd,WM_SETCURSOR,reinterpret_cast<WPARAM>(hwnd),MAKELPARAM(HTCLIENT,WM_MOUSEMOVE));
+        if(!menuCursor)menuCursor=GetCursor();
+        if(!menuCursor||GetCursor()!=menuCursor)throw std::runtime_error("Native menu edge lost its cursor");
+        // The cursor request sees the new position first. A queued older canvas
+        // move then updates the LAF position before the application refresh.
+        sendMove(staleScreen);
+        if(ui::get_mouse_position()!=staleScreen)throw std::runtime_error("Did not place stale canvas input in the native queue");
+        refreshCursor_();
+        if(GetCursor()!=menuCursor)throw std::runtime_error("Queued canvas movement replaced the visible menu cursor");
+      }
+      if(!SetCursorPos(staleScreen.x,staleScreen.y))throw std::runtime_error("Cannot leave the menu");
+      sendMove(inside);
+      if(ui::get_mouse_position()!=inside)throw std::runtime_error("Did not place stale menu input in the native queue");
+      refreshCursor_();
+      if(GetCursor()==menuCursor)throw std::runtime_error("Queued menu movement hid the canvas cursor after exit");
+    }
+    const bool clipped=canvasCursorPopup(*manager(),outside)!=&popup;
+    ui::MouseMessage click(ui::kMouseUpMessage,os::PointerType::Mouse,ui::kButtonLeft,
+                           ui::kKeyNoneModifier,popup.bounds().center());
+    click.setDisplay(popup.display());
+    click.setFromFilter(true);
+    manager()->sendMessage(&click);
+    popup.closeWindow(nullptr);
+    const auto expected=display()->nativeWindow()->pointFromScreen(inside);
+    const bool held=popupClickCursorPoint==expected&&!paintingPointerPlan(expected,"pencil-black").visible;
+    popupClickCursorPoint.reset();
+    if(!owns||!clipped||!held||canvasCursorPopup(*manager(),inside)==&popup)
+      throw std::runtime_error("Tool popup cursor bounds/ownership");
+  }
   showInkMenu(-2);showSymmetryMenu();
+  if(std::wstring(GetCommandLineW()).find(L"--menus-only")!=std::wstring::npos)return;
   runToolCommand("tool.pencil");
   const auto width=lineStepInput_->bounds().w;
   showPropertyRange(lineStepInput_,1,16);

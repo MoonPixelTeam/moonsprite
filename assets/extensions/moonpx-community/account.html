@@ -7,7 +7,11 @@ const text=(id,label,gapAfter=2)=>({id,type:'text',compact:true,label,gapAfter,t
 const actions=children=>({id:'actions',type:'row',compact:true,align:'end',children});
 async function accountRender(requestId){
  const nodes=[],close=()=>button('close','关闭','account-close');let footer=[];
- if(account.page==='login-required'){
+ if(account.page==='settings'){
+  nodes.push({id:'community-account',type:'row',compact:true,gapAfter:6,children:[text('account-name',account.user?'当前账号：'+account.user.nickname:'社区账号：未登录',6),{...button('account-action',account.user?'退出账号登录':'登录社区账号','settings-account'),gapAfter:6}]},
+   {id:'auto-push',type:'toggle',style:'switch',label:'自动推送昨日最佳作品',value:account.autoPush!==false,tooltip:false,gapAfter:6,action:{type:'set-auto-push'}});
+  footer=[button('website','MoonPx官网','open-website'),button('done','完成','account-close')];
+ }else if(account.page==='login-required'){
   nodes.push({id:'notice',type:'message',label:'账号未登录，请登陆后重试',tooltip:false});
   footer=[button('login','登录社区账号','open-login'),close()];
  }else if(account.page==='logout-confirm'){
@@ -28,7 +32,7 @@ async function accountRender(requestId){
  }
  if(account.status)nodes.push({id:'status',type:'message',compact:true,label:account.status,tooltip:false});
  nodes.push(actions(footer));
- await moonsprite.window.postMessage({type:'ui-state',customFooter:true,fitContent:true,minimumContentSize:true,layoutKey:account.page,autoContentWidth:account.page!=='publish',contentWidth:account.page==='publish'?304:256,padding:6,nodes,...(requestId?{result:{requestId}}:{})});
+ await moonsprite.window.postMessage({type:'ui-state',centerOnOpen:true,customFooter:true,fitContent:true,minimumContentSize:true,layoutKey:account.page,autoContentWidth:account.page!=='publish',contentWidth:account.page==='publish'?304:256,padding:6,nodes,...(requestId?{result:{requestId}}:{})});
 }
 moonsprite.window.onMessage(async message=>{
  if(message.type==='account-ping'){await moonsprite.window.postMessage({type:'account-ready'});return;}
@@ -37,6 +41,7 @@ moonsprite.window.onMessage(async message=>{
   if(message.login?.url&&message.login.url!==lastLoginUrl){lastLoginUrl=message.login.url;await moonsprite.window.openExternal(lastLoginUrl);}
   return;
  }
+ if(message.type==='open-website'){await moonsprite.window.openExternal('https://moonpx.art');await accountRender(message.requestId);return;}
  if(message.type==='open-browser'){if(account.login?.url)await moonsprite.window.openExternal(account.login.url);await accountRender(message.requestId);return;}
  if(message.type==='open-result'){if(account.result?.url?.startsWith('https://staging.moonpx.art/artwork/'))await moonsprite.window.openExternal(account.result.url);await accountRender(message.requestId);return;}
  draft={...draft,...message.values};

@@ -70,7 +70,7 @@ public:
   folder_->setBounds({r.x2()-48*uiScale,r.y+y*uiScale,20*uiScale,20*uiScale});refresh_->setBounds({r.x2()-26*uiScale,r.y+y*uiScale,20*uiScale,20*uiScale});
   const int top=y+26,bottom=r.h/uiScale-32-stateHeight(r.w/uiScale);choices_->setBounds({r.x+6*uiScale,r.y+top*uiScale,r.w-12*uiScale,std::max(1,bottom-top)*uiScale});
   const int createWidth=font_.measure(create_->caption)+28,cancelWidth=font_.measure(cancel_->caption)+16;
-  create_->setBounds({r.x2()-(createWidth+6)*uiScale,r.y2()-26*uiScale,createWidth*uiScale,20*uiScale});cancel_->setBounds({create_->bounds().x-(cancelWidth+2)*uiScale,r.y2()-26*uiScale,cancelWidth*uiScale,20*uiScale});layoutHeaderButton(close_);
+  create_->setBounds({r.x2()-(createWidth+6)*uiScale,r.y+DialogLayout::footer(r.h/uiScale)*uiScale,createWidth*uiScale,20*uiScale});cancel_->setBounds({create_->bounds().x-(cancelWidth+2)*uiScale,r.y+DialogLayout::footer(r.h/uiScale)*uiScale,cancelWidth*uiScale,20*uiScale});layoutHeaderButton(close_);
  }
  void paintDialogContents(ui::PaintEvent& ev)override{
   auto& g=*ev.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,text(U"layers.newBackground"));

@@ -10,4 +10,6 @@ const context=vm.createContext({...tools,translateSourceText:(locale,text)=>{con
 vm.runInContext(stripTypeScriptTypes(source).replace(/^import .*$/gm,'').replace(/^export /gm,'')+';globalThis.labels={commands:shortcutLabelsByLocale,groups:shortcutGroupLabelsByLocale};',context);
 const result={locales,translations:locales.map(locale=>({keys:catalogs[locale],commands:context.labels.commands[locale],groups:context.labels.groups[locale]})),legacyInputs:[...loader.inputs,'locales/shortcuts.ts','core/localization.ts']};
 if(result.translations.some(v=>!v.commands||!v.groups))throw Error('Missing shortcut translations');
+const {paletteCopy}=require('./native-palette-copy.cjs');
+for(let i=0;i<result.translations.length;i++)for(const group of ['keys','commands','groups'])for(const key of Object.keys(result.translations[i][group]))result.translations[i][group][key]=paletteCopy(result.translations[i][group][key],i);
 const out=path.resolve(process.argv[2]||path.join(root,'build/shortcut-language.json'));fs.mkdirSync(path.dirname(out),{recursive:true});fs.writeFileSync(out,JSON.stringify(result));console.log('Actual legacy shortcut labels and UI messages generated for nine locales');

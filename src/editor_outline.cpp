@@ -3,6 +3,7 @@
 #include "ui_frame_capture.h"
 #include "outline_dialog.h"
 #include "outline_settings_json.h"
+#include "brush_preference_write.h"
 namespace moon::editor {
 OutlineSettings Editor::savedOutlineSettings()const{
  if(currentDocument().outlineSettings())return *currentDocument().outlineSettings();
@@ -19,6 +20,27 @@ void Editor::quickOutline(bool boundary){
  try{currentPlayback().playing=false;if(currentDocument().applyOutline(settings,currentView().maskSlots,boundary)){if(!boundary)saveOutlineDefaults(settings);}else status_=U"当前选区或图层内没有可描边的内容。";}
  catch(const std::exception& e){status_=U"无法应用描边："+unicodeText(e.what());}refresh();
 }
+void Editor::openUniversalOutlineSettings(int verify){
+ if(!documentOpen_||homeOpen_||pending_!=Pending::None||smoothDragging_||currentDocument().active())return;
+ closeParameterRange();currentPlayback().playing=false;
+ const auto before=currentTools().universalBrush;auto settings=before.outline.value_or(OutlineSettings{});const auto foreground=currentDocument().palette().primary;if(!before.rememberOutlineColor)settings.color=foreground;
+ for(auto name:{"outline-kernel-round","outline-kernel-square","outline-kernel-horizontal","outline-kernel-vertical","outline-direction-on","outline-direction-off"})if(!toolIcons_.assets.patches.count(name))toolIcons_.assets.patches[name]=importSkinPng(assets_/"utility-icons"/(std::string(name)+".png"),32);
+ bool remember=before.rememberOutlineColor,applied=false;std::optional<bool> completed;
+ std::vector<Pixel> palette;for(const auto& c:currentDocument().palette().entries)if(c.id)palette.push_back(c.color);
+ const auto revision=currentDocument().revision(),history=currentDocument().historySize();
+ configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
+ OutlineDialog popup(font_,skin_,toolIcons_,settings,remember,foreground,palettePreferencePath().parent_path()/"universal-outline-color-size.txt",palette,[](Pixel c){return paletteHex(c);},[](const std::string& text,Pixel& c){return parsePaletteHex(text,c);},[&](bool keep,Pixel){remember=keep;},[](std::optional<OutlineSettings>){},[&](OutlineSettings value){
+  currentTools().universalBrush.outline=value;currentTools().universalBrush.rememberOutlineColor=remember;
+  if(!smoke_||workspacePresetTestDirectory_){auto object=encodeOutlineSettings(value);object.SetNamedValue(L"rememberColor",winrt::Windows::Data::Json::JsonValue::CreateBooleanValue(remember));const auto path=(smoke_?*workspacePresetTestDirectory_:palettePreferencePath().parent_path())/"universal-outline-v1.json";writeBrushPreferenceText(path,winrt::to_string(object.Stringify()));}
+  applied=true;completed=true;
+ },[&]{auto result=completed;completed.reset();return result;},preferencesLanguage(*this));
+ popup.configureForBrush();popup.setDisplay(display(),false);const auto area=canvasViewport();const auto size=popup.minimumDialogSize(0);popup.setBounds(initialDialogBounds(display()->bounds(),area,size,true,12*uiScale));
+ ui::Timer driver(40,&popup);int step=0;if(verify){driver.Tick.connect([&]{if(step++==0)popup.smokeStep(0);else{driver.stop();popup.smokeStep(verify==1?2:3);}});driver.start();}
+ popup.openWindowInForeground();driver.stop();
+ if(verify){if(currentDocument().revision()!=revision||currentDocument().historySize()!=history)throw std::runtime_error("Outline brush settings modified artwork");if(applied!=(verify!=1))throw std::runtime_error("Outline brush settings apply/cancel");if(applied&&(!currentTools().universalBrush.outline||currentTools().universalBrush.outline->sampling.thickness!=2))throw std::runtime_error("Outline brush width not retained");}
+ requestFocus();layoutToolOptions();invalidateRect(canvasViewport());
+}
+
 void Editor::openOutline(int verify){
  if(!documentOpen_||homeOpen_||pending_!=Pending::None||(currentDocument().active()&&!currentDocument().floating()))return;
  currentDocument().commitFloatingPaste();cancelStroke();currentPlayback().playing=false;auto settings=savedOutlineSettings();settings.color=currentDocument().palette().primary;

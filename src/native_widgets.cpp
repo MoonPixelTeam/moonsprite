@@ -67,34 +67,76 @@ struct ControlPaintTimer {
  ~ControlPaintTimer(){if(sample){++sample->calls;sample->ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();}}
 };
 }
-void PixelPopupWindow::setBounds(const gfx::Rect& requested) {
-  // Repaint the host behind transparent material corners before compositing.
+PixelViewport::PixelViewport():ui::Widget(ui::kGenericWidget){
   setTransparent(true);
+  setProperty(std::make_shared<ui::Property>(ui_motion::backdropPassthroughKey));
+}
+void PixelViewport::onResize(ui::ResizeEvent& event){
+  if(bounds()!=event.bounds())setBoundsQuietly(event.bounds());
+}
+SurfaceTranslation::SurfaceTranslation(ui::Display* display,gfx::Region before,bool reuse)
+ :display_(display){
+ if(reuse&&display_&&!display_->nativeWindow()->gpuAcceleration()){
+  reusable_=std::move(before);
+  reusable_-=display_->getInvalidRegion();
+ }
+}
+void SurfaceTranslation::excludeDirty(ui::Widget& widget){
+ if(reusable_.isEmpty()||widget.hasFlags(ui::HIDDEN)||!widget.bounds().intersects(reusable_.bounds()))return;
+ reusable_-=widget.getUpdateRegion();
+ for(auto* child:widget.children())excludeDirty(*child);
+}
+gfx::Region SurfaceTranslation::repaint(const gfx::Region& after,gfx::Point movement,bool* copied){
+ auto source=after;
+ source.offset(-movement.x,-movement.y);
+ source&=reusable_;
+ const bool reused=!source.isEmpty()&&(movement.x||movement.y);
+ if(reused){
+  ui::move_region(display_,source,movement.x,movement.y);
+  source.offset(movement.x,movement.y);
+ }
+ if(copied)*copied=reused;
+ auto damage=after;
+ if(reused)damage-=source;
+ return damage;
+}
+void PixelPopupWindow::setBounds(const gfx::Rect& requested) {
   const bool moving=requested.origin()!=bounds().origin() && requested.size()==bounds().size() && !bounds().isEmpty();
   auto rect=requested;
-  if(!moving){const auto floor=minimumDialogSize(rect.w);rect.w=std::max(rect.w,floor.w);rect.h=std::max(rect.h,minimumDialogSize(rect.w).h);}
+  if(!moving&&rect!=bounds()){
+    const auto floor=minimumDialogSize(rect.w);
+    rect.w=std::max(rect.w,floor.w);
+    rect.h=std::max(rect.h,rect.w==requested.w?floor.h:minimumDialogSize(rect.w).h);
+  }
+  applyGeometry(rect);
+}
+void PixelPopupWindow::applyGeometry(const gfx::Rect& rect) {
   if(rect==bounds())return;
+  // Repaint the host behind transparent material corners before compositing.
+  setTransparent(true);
+  const bool moving=rect.size()==bounds().size()&&!bounds().isEmpty();
   // Aseprite Window::moveWindow(false): retain the old drawable region before
   // layout changes, repaint the new window, and expose old-minus-new below it.
   // moveWindow itself is private; custom native layouts need this small adapter.
   auto* mgr=parent()?manager():nullptr;
   gfx::Region before,after,exposed;
   if(mgr)getDrawableRegion(before,ui::Widget::kCutTopWindowsAndUseChildArea);
-  auto reusable=before;
   static const bool repaintReference=std::getenv("MOONSPRITE_POPUP_MOVE_REFERENCE")!=nullptr;
   const bool blit=!repaintReference && !getProperty("moonsprite.dialog.repaint-on-move") && moving && mgr && display() && !display()->nativeWindow()->gpuAcceleration() && !ui_motion::paintsToGroup(*this);
+  SurfaceTranslation translation(display(),before,blit);
   if(blit){
     // Child animations/edits and queued display damage cannot be copied as
     // though already painted. Keep the repaint fallback for those pixels.
-    std::function<void(ui::Widget&)> subtractDirty=[&](ui::Widget& widget){reusable-=widget.getUpdateRegion();for(auto child:widget.children())subtractDirty(*child);};
-    subtractDirty(*this);reusable-=display()->getInvalidRegion();
+    translation.excludeDirty(*this);
     // Translucent frame pixels depend on the backdrop at the new location.
     const auto mask=std::dynamic_pointer_cast<WindowUnderlay>(getProperty(WindowUnderlay::key));
-    if(mask)reusable-=mask->damage(bounds(),reusable);
+    if(mask)translation.exclude(mask->damage(bounds(),before));
     else {
       auto interior=bounds();
       interior.shrink(3*uiScale);
-      reusable&=gfx::Region(interior);
+      auto border=before;
+      border-=gfx::Region(interior);
+      translation.exclude(border);
     }
   }
   const auto movement=rect.origin()-bounds().origin();
@@ -108,11 +150,7 @@ void PixelPopupWindow::setBounds(const gfx::Rect& requested) {
   if(mgr){
     getDrawableRegion(after,ui::Widget::kCutTopWindowsAndUseChildArea);
     exposed.createSubtraction(before,after);
-    if(blit){
-      auto source=after;source.offset(-movement.x,-movement.y);source&=reusable;
-      if(!source.isEmpty())ui::move_region(display(),source,movement.x,movement.y);
-      source.offset(movement.x,movement.y);auto damage=after;damage-=source;invalidateRegion(damage);
-    }else invalidateRegion(after);
+    invalidateRegion(translation.repaint(after,movement));
     mgr->invalidateRegion(exposed);
     if(!hasCapture()||!geometryDrag_)mgr->_updateMouseWidgets();
   }
@@ -124,19 +162,23 @@ int PixelPopupWindow::geometryEdges(gfx::Point p) const {
   auto r=bounds();if(!r.contains(p))return 0;const int edge=3*uiScale;
   return (p.x<r.x+edge?1:p.x>=r.x2()-edge?2:0)|(p.y<r.y+edge?4:p.y>=r.y2()-edge?8:0);
 }
+bool nativeActionOwnsPoint(ui::Widget* hit,gfx::Point point){
+ for(auto* widget=hit;widget;widget=widget->parent())if(auto button=dynamic_cast<PixelButton*>(widget);button&&button->isVisible()&&button->bounds().contains(point)&&!button->labelOnly&&!button->tab)return true;
+ return false;
+}
 namespace {
 bool popupMoveHandle(const PixelPopupWindow& popup,gfx::Point point){
   if(popup.getProperty("moonsprite.popup.anchored-menu"))return false;
   const auto frame=popup.bounds();
   if(!frame.contains(point)||point.y>=frame.y+FloatingColumnChrome::headerHeight*uiScale)return false;
   // Header actions still own their hit area, even inside a compound control.
-  for(auto* widget=popup.pick(point);widget&&widget!=&popup;widget=widget->parent())
-    if(dynamic_cast<PixelButton*>(widget))return false;
+  if(nativeActionOwnsPoint(popup.pick(point),point))return false;
   return true;
 }
 }
 const char* PixelPopupWindow::geometryCursor(gfx::Point p) const {
   if(hasCapture()&&geometryDrag_==1)return "move";
+  if(!hasCapture()&&!geometryEdges(p)&&nativeActionOwnsPoint(pick(p),p))return "default";
   const int e=hasCapture()&&geometryDrag_>1?geometryDrag_-1:geometryEdges(p);
   if((e&1&&e&4)||(e&2&&e&8))return "nwse-resize";
   if((e&1&&e&8)||(e&2&&e&4))return "nesw-resize";
@@ -147,7 +189,7 @@ bool PixelPopupWindow::processDialogGeometry(ui::Message* msg) {
   if(msg->type()==ui::kCloseMessage || (msg->type()==ui::kFocusLeaveMessage &&
       (!static_cast<ui::FocusMessage*>(msg)->newFocus() || static_cast<ui::FocusMessage*>(msg)->newFocus()->window()!=this))){NativePointerFrame::flush(*this);geometryDrag_=0;if(hasCapture())releaseMouse();}
   if(msg->type()==ui::kMouseDownMessage){
-    auto m=static_cast<ui::MouseMessage*>(msg);const int edges=geometryEdges(m->position());
+    auto m=static_cast<ui::MouseMessage*>(msg);const int edges=geometryEdges(m->position());if(!edges&&nativeActionOwnsPoint(pick(m->position()),m->position()))return false;
     // Manager gives visible resize edges first refusal before child controls.
     // Interior/header controls retain their normal click handling.
     if(msg->fromFilter() && !edges)return false;
@@ -164,14 +206,18 @@ bool PixelPopupWindow::processDialogGeometry(ui::Message* msg) {
     if(!geometryDrag_||!hasCapture())return;
     auto r=geometryBefore_;
     if(geometryDrag_==1)r.offset(delta);
-    else {const int e=geometryDrag_-1;const auto floor=minimumDialogSize(r.w);
-      if(e&1){r.w=std::max(floor.w,r.w-delta.x);r.x=geometryBefore_.x2()-r.w;}
-      if(e&2)r.w=std::max(floor.w,r.w+delta.x);
-      const int h=minimumDialogSize(r.w).h;
+    else {const int e=geometryDrag_-1;
+      if(e&1)r.w=std::max(1,r.w-delta.x);
+      if(e&2)r.w=std::max(1,r.w+delta.x);
+      const int proposedWidth=r.w;
+      const auto floor=minimumDialogSize(proposedWidth);
+      r.w=std::max(floor.w,r.w);
+      if(e&1)r.x=geometryBefore_.x2()-r.w;
+      const int h=r.w==proposedWidth?floor.h:minimumDialogSize(r.w).h;
       if(e&4){r.h=std::max(h,r.h-delta.y);r.y=geometryBefore_.y2()-r.h;}
       else if(e&8)r.h=std::max(h,r.h+delta.y);else r.h=std::max(h,r.h);
     }
-    if(r!=bounds())setBounds(r);
+    applyGeometry(r);
     });
     return true;
   }
@@ -234,11 +280,42 @@ void PixelDialog::useMenuFrame(){
   setProperty(std::make_shared<ui::Property>("moonsprite.popup.anchored-menu"));
 }
 
+PixelPopupWindow::PixelPopupWindow(const Skin& skin,const char* material,const std::string& text,ClickBehavior click,EnterBehavior enter)
+ :ui::PopupWindow(text,click,enter){
+  useSurfaceBackdrop(skin,[name=std::string(material)]{return name.c_str();});
+}
+
+void PixelPopupWindow::useSurfaceBackdrop(const Skin& skin,std::function<const char*()> material){
+  auto underlay=std::make_shared<WindowUnderlay>([&skin,material=std::move(material)](const gfx::Rect& frame,const gfx::Region& damage){
+    return dialogFrameUnderlay(skin,frame,damage,material());
+  });
+  setProperty(underlay);
+  auto backdrop=std::make_shared<ui_motion::HostControlBackdrop>();
+  backdrop->paint=[this,underlay](ui::Widget& child,ui::Graphics& target,const gfx::Rect& damage){
+    if(damage.isEmpty()||!bounds().contains(damage))return false;
+    for(auto* sibling:children()){
+      if(sibling!=&child&&sibling->bounds().intersects(damage)&&sibling->isVisible()&&
+         !ui_motion::parentPainted(*sibling))return false;
+    }
+    if(!underlay->damage(bounds(),gfx::Region(damage)).isEmpty())return false;
+    ui::Graphics graphics(target.display(),base::AddRef(target.getInternalSurface()),bounds().x,bounds().y);
+    graphics.saveClip();
+    graphics.clipRect(gfx::Rect(damage).offset(-bounds().origin()));
+    ui::PaintEvent event(this,&graphics);
+    event.setTransparentBg(true);
+    onPaint(event);
+    graphics.restoreClip();
+    return true;
+  };
+  setProperty(backdrop);
+}
+
+PixelDialog::PixelDialog(const Skin& skin,const std::string& text,ClickBehavior click,EnterBehavior enter)
+ :PixelPopupWindow(text,click,enter),dialogSkin_(skin){
+  useSurfaceBackdrop(skin,[this]{return menuFrame_?"menu_frame":"dialog_frame";});
+}
+
 void PixelDialog::onPaint(ui::PaintEvent& ev) {
-  if(!getProperty(WindowUnderlay::key))
-    setProperty(std::make_shared<WindowUnderlay>([this](const gfx::Rect& frame,const gfx::Region& damage){
-      return dialogFrameUnderlay(dialogSkin_,frame,damage,menuFrame_?"menu_frame":"dialog_frame");
-    }));
   {
     auto& g=*ev.graphics();UiPaintScale scale(g);const auto frame=uiLogical(clientBounds());
     if(menuFrame_)dialogSkin_.draw(g,"menu_popup",frame);
@@ -292,6 +369,11 @@ void checkDialogGeometry(const PixelFont& font,const Skin& skin,
     void onResize(ui::ResizeEvent& ev)override{++layouts;PixelPopupWindow::onResize(ev);}
   } popup("",ui::PopupWindow::ClickBehavior::DoNothingOnClick,
                          ui::PopupWindow::EnterBehavior::DoNothingOnEnter);
+  ui::PopupWindow below("",ui::PopupWindow::ClickBehavior::DoNothingOnClick,
+                       ui::PopupWindow::EnterBehavior::DoNothingOnEnter);
+  below.setAutoRemap(false);
+  below.setBounds({30,95,90,100});
+  below.openWindow();
   popup.setAutoRemap(false);popup.setWantFocus(true);
   int clicks=0;
   auto child=new PixelButton(font,skin,U"edge child",[&]{++clicks;});popup.addChild(child);
@@ -300,6 +382,36 @@ void checkDialogGeometry(const PixelFont& font,const Skin& skin,
   const auto retainedShadeLayer=ModalShade::composites().at(popup.display()).layer;
   {ModalShade nested(popup,true);nested.foreground=&popup;nested.sync();if(ModalShade::composites().at(popup.display()).layer!=retainedShadeLayer)throw std::runtime_error("Nested modal allocated a second shade layer");}
   try {
+    auto* display=popup.display();
+    const gfx::Point backgroundPoint(50,120),parentPoint(110,240),childPoint(170,110),menuPoint(260,110);
+    const auto shaded=[&](gfx::Point point){
+      const auto& composite=ModalShade::composites().at(display);
+      if(composite.layer!=retainedShadeLayer)throw std::runtime_error("Window stacking replaced the shared modal shade");
+      return composite.clip.contains(point);
+    };
+    if(!shaded(backgroundPoint)||shaded(parentPoint))throw std::runtime_error("Shade must cover the lower window and spare its owning modal");
+    {
+      ui::PopupWindow nested("",ui::PopupWindow::ClickBehavior::DoNothingOnClick,
+                            ui::PopupWindow::EnterBehavior::DoNothingOnEnter);
+      nested.setAutoRemap(false);
+      nested.setBounds({150,95,150,100});
+      attachModalShade(nested);
+      nested.openWindow();
+      popup.manager()->flipAllDisplays();
+      if(!shaded(parentPoint)||shaded(childPoint))throw std::runtime_error("Nested modal must dim its parent and spare its own surface");
+      ui::PopupWindow menu("",ui::PopupWindow::ClickBehavior::DoNothingOnClick,
+                          ui::PopupWindow::EnterBehavior::DoNothingOnEnter);
+      menu.setAutoRemap(false);
+      menu.setBounds({240,95,175,80});
+      menu.openWindow();
+      popup.manager()->flipAllDisplays();
+      if(shaded(menuPoint)||shaded({400,110})||!shaded(parentPoint))throw std::runtime_error("Foreground menu must remain above the modal shade");
+      menu.closeWindow(nullptr);
+      nested.closeWindow(nullptr);
+    }
+    popup.manager()->flipAllDisplays();
+    if(shaded(parentPoint)||!shaded(backgroundPoint))throw std::runtime_error("Closing a nested modal did not restore the parent shade");
+    below.closeWindow(nullptr);
     PixelEntry entry(font,skin);entry.setBounds({71,93,160*uiScale,textControlHeight*uiScale});entry.suffix=U"%";
     const auto text=entry.getEntryTextBounds();
     if(text.x!=fieldHorizontalInset() || text.x2()>entry.clientBounds().x2()-fieldHorizontalInset())throw std::runtime_error("Shared input text/caret padding");
@@ -307,7 +419,7 @@ void checkDialogGeometry(const PixelFont& font,const Skin& skin,
     const auto knob=toggle.switchToggleBounds();const auto frame=toggle.bounds();
     if(std::abs((knob.y-frame.y)-(frame.y2()-knob.y2()))>1 || frame.x2()-knob.x2()!=text.x || knob.y-frame.y!=text.x)throw std::runtime_error("Switch knob unequal outer padding");
     child->setBounds({80,100,80,40});
-    const auto childBefore=child->bounds();const auto layouts=popup.layouts,measurements=popup.measurements;
+    const auto childBefore=child->bounds();editor::LocalWidgetRect cachedChild;cachedChild.assign(childBefore,popup.bounds().origin());const auto layouts=popup.layouts,measurements=popup.measurements;
     auto pointer=[&](ui::MessageType type,gfx::Point point,decltype(ui::kButtonLeft) button=ui::kButtonLeft){
       ui::MouseMessage message(type,os::PointerType::Mouse,button,ui::kKeyNoneModifier,point);
       message.setDisplay(popup.display());
@@ -339,10 +451,14 @@ void checkDialogGeometry(const PixelFont& font,const Skin& skin,
     child->doubleClick={};
     if(clicks!=8||doubleClicks!=1||child->hasCapture())throw std::runtime_error("Rapid button clicks or release ownership regressed");
     for(int i=1;i<=200;++i){popup.setBounds({70+i,90+i,300,220});
-      auto expected=gfx::Region(popup.display()->bounds());for(auto* window:popup.display()->getWindows())if(!window->isDesktop()&&window->isVisible())expected-=gfx::Region(window->bounds());
+      gfx::Region popupRegion;
+      popup.getRegion(popupRegion);
+      auto expected=gfx::Region(popup.display()->bounds());
+      expected-=popupRegion;
       const auto& composite=ModalShade::composites().at(popup.display());
       if(composite.layer!=retainedShadeLayer||!std::equal(composite.clip.begin(),composite.clip.end(),expected.begin(),expected.end())||!std::equal(composite.layer->clipRegion().begin(),composite.layer->clipRegion().end(),expected.begin(),expected.end()))throw std::runtime_error("Modal shade clip lagged behind dialog move before timer tick");
     }
+    if(cachedChild.at(popup.bounds().origin())!=child->bounds())throw std::runtime_error("Shared local geometry lost popup translation");
     if(popup.layouts!=layouts || popup.measurements!=measurements || child->bounds()!=gfx::Rect(childBefore).offset(200,200))throw std::runtime_error("Dialog translation reflowed content or lost child coordinates");
     // Run a native pointer burst with the button still held. The first
     // dispatch must paint the endpoint, before the fallback timer can fire.
@@ -418,8 +534,31 @@ void checkDialogGeometry(const PixelFont& font,const Skin& skin,
     {ui::Graphics g(shell);ui::PaintEvent ev(&content,&g);content.onPaint(ev);}
     {ui::Graphics g(expected);UiPaintScale scale(g);skin.drawDialogBackground(g,uiLogical(content.clientBounds()));}
     {os::SurfaceLock a(shell.get()),b(expected.get());for(int y=0;y<shell->height();++y)for(int x=0;x<shell->width();++x)if(shell->getPixel(x,y)!=expected->getPixel(x,y))throw std::runtime_error("Dialog component shell material differs");}
+    content.setBounds(gfx::Rect(content.bounds().size()));
+    auto* viewport=new PixelViewport;
+    content.addChild(viewport);
+    viewport->setBounds(gfx::Rect(content.bounds()).shrink(12*uiScale));
+    auto* nestedEntry=new PixelEntry(font,skin);
+    viewport->addChild(nestedEntry);
+    nestedEntry->setBounds({viewport->bounds().x,viewport->bounds().y,120*uiScale,textControlHeight*uiScale});
+    auto partial=os::instance()->makeRgbaSurface(content.bounds().w,content.bounds().h);
+    partial->clear();
+    const auto placement=gfx::Rect(nestedEntry->bounds()).offset(-content.bounds().origin());
+    {
+      ui::Graphics g(nullptr,partial,placement.x,placement.y);
+      g.clipRect(nestedEntry->clientBounds());
+      if(!ui_motion::paintControlBackdrop(*nestedEntry,g))
+        throw std::runtime_error("Nested transparent field skipped the shared backdrop");
+    }
+    {os::SurfaceLock a(partial.get()),b(expected.get());for(int y=placement.y;y<placement.y2();++y)for(int x=placement.x;x<placement.x2();++x)
+      if(partial->getPixel(x,y)!=expected->getPixel(x,y))throw std::runtime_error("Nested field backdrop differs from full dialog paint");}
+    {const auto& material=skin.assets.patches.at("dialog_frame");for(int scale:{1,2}){
+      const int side=(DialogLayout::inset-material.left)*scale;
+      const int bottom=(DialogLayout::footerInset-material.bottom)*scale;
+      if(side!=4*scale||bottom!=side)throw std::runtime_error("Dialog visible footer gap differs from material-relative sides");
+    }}
     for(int width:{146,260,400}){const gfx::Rect frame(0,0,width,DialogLayout::fit(DialogLayout::field(2)+textControlHeight));const auto body=DialogLayout::body(frame);
-      if(body.x!=6||frame.x2()-body.x2()!=6||body.y-FloatingColumnChrome::headerHeight!=6||DialogLayout::field()-DialogLayout::label()-PixelFont::cell!=2||DialogLayout::label(1)-DialogLayout::field()-textControlHeight!=6||frame.h-DialogLayout::footer(frame.h)-textControlHeight!=6||DialogLayout::footer(frame.h)-body.y2()!=6)throw std::runtime_error("Shared spacing relationships failed");
+      if(body.x!=6||frame.x2()-body.x2()!=6||body.y-FloatingColumnChrome::headerHeight!=6||DialogLayout::field()-DialogLayout::label()-PixelFont::cell!=2||DialogLayout::label(1)-DialogLayout::field()-textControlHeight!=6||frame.h-DialogLayout::footer(frame.h)-textControlHeight-4!=4||DialogLayout::footer(frame.h)-body.y2()!=6)throw std::runtime_error("Shared spacing relationships failed");
     }
     for(auto size:{gfx::Size(100,64),gfx::Size(260,160)}){
       const gfx::Rect r(0,0,size.w,size.h);auto floating=os::instance()->makeRgbaSurface(size.w,size.h);floating->clear();{ui::Graphics g(floating);FloatingColumnChrome::paint(skin,g,r);}
@@ -710,6 +849,11 @@ struct ScrollDelivery final:ui::Property {
  ScrollDelivery():ui::Property("moonsprite.scroll-delivery"){}
 };
 thread_local PixelScrollBar* inputScroll=nullptr;
+struct ScrollInputScope {
+ PixelScrollBar* previous;
+ explicit ScrollInputScope(PixelScrollBar* input):previous(inputScroll){inputScroll=input;}
+ ~ScrollInputScope(){inputScroll=previous;}
+};
 void flushScroll(PixelScrollBar& bar){
  auto state=std::dynamic_pointer_cast<ScrollDelivery>(bar.getProperty("moonsprite.scroll-delivery"));
  if(state&&state->queued){state->queued=false;if(bar.changed)bar.changed(state->value);}
@@ -751,13 +895,19 @@ void PixelScrollBar::onPaint(ui::PaintEvent& ev) {
   ui::Paint opacity;opacity.blendMode(os::BlendMode::SrcOver);opacity.skPaint().setAlpha(alpha);
   g.drawSurface(materialSurface_.get(),rc,rc,os::Sampling(),&opacity);
 }
+void PixelScrollBar::scrollWheelBy(int steps) {
+  static const bool eagerScroll=std::getenv("MOONSPRITE_SCROLL_EAGER_REFERENCE")!=nullptr;
+  if(!isEnabled()||!steps)return;
+  const ScrollInputScope scope(eagerScroll?nullptr:this);
+  const int next=int(std::clamp<long long>(value_+1LL*steps*wheelStep,0,std::max(0,total_-page_)));
+  setViewScroll({next,next});
+}
 bool PixelScrollBar::onProcessMessage(ui::Message* msg) {
   static const bool eagerScroll=std::getenv("MOONSPRITE_SCROLL_EAGER_REFERENCE")!=nullptr;
   // Defer expensive content layout until the OS input batch has settled.
   // The thumb value stays immediate; release/blur always delivers the endpoint.
   if(msg->type()==ui::kSetCursorMessage||msg->type()==ui::kMouseUpMessage||msg->type()==ui::kFocusLeaveMessage)flushScroll(*this);
-  struct InputScope {PixelScrollBar* previous;InputScope(PixelScrollBar* value):previous(inputScroll){inputScroll=value;}~InputScope(){inputScroll=previous;}} scope(
-    !eagerScroll&&((msg->type()==ui::kMouseMoveMessage&&hasCapture())||msg->type()==ui::kMouseWheelMessage)?this:nullptr);
+  const ScrollInputScope scope(!eagerScroll&&msg->type()==ui::kMouseMoveMessage&&hasCapture()?this:nullptr);
 
   if(!isEnabled()){if(hasCapture())releaseMouse();return ui::Widget::onProcessMessage(msg);}
   if(msg->type()==ui::kMouseDownMessage && !static_cast<ui::MouseMessage*>(msg)->left())return false;
@@ -768,7 +918,7 @@ bool PixelScrollBar::onProcessMessage(ui::Message* msg) {
   if(msg->type()==ui::kMouseWheelMessage){const auto delta=static_cast<ui::MouseMessage*>(msg)->wheelDelta();
     // LAF already normalizes wheel-down/right to positive deltas.
     const int steps=vertical_?delta.y:(delta.x?delta.x:delta.y);
-    if(steps){const int next=int(std::clamp<long long>(value_+1LL*steps*wheelStep,0,std::max(0,total_-page_)));setViewScroll({next,next});}return true;}
+    scrollWheelBy(steps);return true;}
   return ui::ScrollBar::onProcessMessage(msg);
 }
 // NumberInput.tsx filterNumericExpression: keep operators/space and admit e/E
@@ -1546,11 +1696,32 @@ int menuIconGutter(const PixelMenuItem& item,bool inBar) {
   return 0;
 }
 }
+gfx::Border menuPopupContentInsets(const Skin& skin){return menuInsets(skin,"menu_popup")+gfx::Border(-uiGap);}
+void drawMenuRowMaterial(ui::Widget& widget,ui::Graphics& graphics,const Skin& skin,gfx::Rect row,bool highlighted){
+  paintMenuRow(widget,graphics,skin,row,highlighted);
+}
+ui::Window* canvasCursorPopup(ui::Manager& manager,gfx::Point screen){
+  for(auto* child:manager.children()){
+    auto* window=static_cast<ui::Window*>(child);
+    if(window->isDesktop())break;
+    if(!window->isVisible()||!window->display()||!window->display()->nativeWindow())continue;
+    if(!dynamic_cast<PixelPopupWindow*>(window)&&!dynamic_cast<ui::MenuBoxWindow*>(window)&&
+       !window->hasProperty("moonsprite.block-canvas-cursor"))continue;
+    const auto& display=*window->display();
+    // Owned native windows cover their full client frame, including the
+    // surrounding menu material and areas where no child accepts input.
+    if(window->ownDisplay()){
+      if(display.nativeWindow()->frame().contains(screen))return window;
+    }else if(window->bounds().contains(display.nativeWindow()->pointFromScreen(screen)))return window;
+  }
+  return nullptr;
+}
+int menuPopupRowHeight(){return std::max(PixelFont::cell,menuIconSize)+2*uiGap;}
 PixelMenu::PixelMenu(const Skin& skin):skin_(skin) {
   setTransparent(false);
-  auto inset=menuInsets(skin,"menu_popup");
+  auto inset=menuPopupContentInsets(skin);
   // The menu frame owns the outline; rows supply their own content padding.
-  inset+=gfx::Border(-uiGap);inset*=uiScale;
+  inset*=uiScale;
   setBorder(inset);setChildSpacing(0);
 }
 void PixelMenu::onPaint(ui::PaintEvent& ev) {
@@ -1612,7 +1783,10 @@ void PixelMenuItem::onPaint(ui::PaintEvent& ev) {
   const auto captionInk=font_.inkBounds(caption_),shortcutInk=font_.inkBounds(shortcut_);
   // Fusion's ten-pixel cell includes blank bearings. Align the visible ink,
   // retaining a common baseline for the caption and its shortcut.
-  const int textY=content.y+(content.h-captionInk.h)/2-captionInk.y;
+  // Top menus share the font cell/baseline. Per-label ink centering moves
+  // lowercase Latin titles relative to CJK and changes with descenders.
+  const int textY=inBar()?content.y+(content.h-PixelFont::cell)/2:
+    content.y+(content.h-captionInk.h)/2-captionInk.y;
   const auto color=skin_[inBar()?(highlighted?"text":"muted"):(isEnabled()?"text":"muted")];
   if(iconSkin && !icon.empty()) iconSkin->draw(g,icon+(isEnabled()?"":"-disabled"),menuIconBounds(content,content.x,menuIconSize),true);
   if(hasSubmenu() && !inBar() && menuMarks) menuMarks->draw(g,"right",menuIconBounds(content,content.x2()-menuIconSize,5),true);
@@ -1780,7 +1954,7 @@ static void drawCaptionIcon(ui::Graphics& g,const Skin& skin,const std::string& 
   const auto it=skin.assets.patches.find(name);if(it==skin.assets.patches.end())return;
   const auto& b=*it->second.bitmap;int x0=b.width,y0=b.height,x1=0,y1=0;
   for(int y=0;y<b.height;++y)for(int x=0;x<b.width;++x)if(b.pixels[y*b.width+x]>>24){x0=std::min(x0,x);y0=std::min(y0,y);x1=std::max(x1,x+1);y1=std::max(y1,y+1);}
-  if(x1>x0 && y1>y0)skin.draw(g,name,{slot.x+(slot.w-(x1-x0))/2-x0,slot.y+(slot.h-(y1-y0))/2-y0,b.width,b.height},true,opacity);
+  if(x1>x0 && y1>y0)skin.draw(g,name,{slot.x+(slot.w-(x1-x0))/2-x0,slot.y+(slot.h-(y1-y0))/2-y0,b.width,b.height},true,opacity,true);
 }
 namespace {
 struct RecentCardAction final:ui::Property {
@@ -2045,9 +2219,11 @@ void PixelButton::onPaint(ui::PaintEvent& ev) {
   const auto actionOffset=ui_motion::actionContentOffset(*this,isEnabled()&&isSelected(),live);
   const int pressOffset=actionOffset?*actionOffset:!icon.empty()?ui_motion::iconPressOffset(*this,isEnabled()&&isSelected(),live):0;
   if(iconWithCaption && iconSkin) {
-    drawCaptionIcon(g,*iconSkin,icon+(!isEnabled()?"-disabled":""),{rc.x+3+uiGap,rc.y+pressOffset,11,rc.h},contentOpacity);
     const auto ink=font_.inkBounds(caption);
-    tooltipText.draw(g,caption,rc.x+3+uiGap+11+uiGap-ink.x,rc.y+(rc.h-ink.h)/2-ink.y+actionOffset.value_or(0),labelColor(skin_[isEnabled()?"text":"muted"]));return;
+    constexpr int iconWidth=11;
+    const int start=centerCaption?rc.x+std::max(UiSpacing::related,(rc.w-iconWidth-uiGap-ink.w)/2):rc.x+3+uiGap;
+    drawCaptionIcon(g,*iconSkin,icon+(!isEnabled()?"-disabled":""),{start,rc.y+pressOffset,iconWidth,rc.h},contentOpacity);
+    tooltipText.draw(g,caption,start+iconWidth+uiGap-ink.x,rc.y+(rc.h-ink.h)/2-ink.y+actionOffset.value_or(0),labelColor(skin_[isEnabled()?"text":"muted"]));return;
   }
   if(swatch) g.fillRect(gfx::rgba(swatch&255,(swatch>>8)&255,(swatch>>16)&255),gfx::Rect(rc.x+3,rc.y+3,rc.w-6,rc.h-6));
   else if(icon.empty() || !(iconSkin?*iconSkin:skin_).draw(g,icon+((iconSkin && (!isEnabled() || mutedIcon))?"-disabled":""),gfx::Rect(iconOnly?iconArea:rc).offset(0,pressOffset),true,contentOpacity)) {
@@ -2099,10 +2275,61 @@ public:
  }
 };
 class BoundedDropdown final:public PixelPopupWindow {
- const Skin& skin_;std::vector<PixelButton*> rows_;PixelScrollBar* bar_;int scroll_=0,rowHeight_=20;
- void layout(){const auto r=bounds();const int unit=rowHeight_*uiScale,page=r.h-4*uiScale,total=int(rows_.size())*unit;scroll_=std::clamp(scroll_,0,std::max(0,total-page));const bool overflow=total>page;bar_->setVisible(overflow);bar_->setBounds({r.x2()-9*uiScale,r.y+2*uiScale,7*uiScale,page});bar_->configure(total,page,scroll_);for(std::size_t i=0;i<rows_.size();++i){auto b=rows_[i];b->setBounds({r.x+2*uiScale,r.y+2*uiScale+int(i)*unit-scroll_,r.w-(overflow?12:4)*uiScale,unit});b->setVisible(b->bounds().intersects({r.x+2*uiScale,r.y+2*uiScale,r.w-4*uiScale,page}));b->paletteViewport=[this]{auto r=bounds();return gfx::Rect(r.x+2*uiScale,r.y+2*uiScale,r.w-4*uiScale,r.h-4*uiScale);};}invalidate();}
+ struct Row {ui::Widget* widget;int height;PixelButton* button=nullptr;};
+ const Skin& skin_;
+ std::vector<Row> rows_;
+ PixelScrollBar* bar_;
+ int scroll_=0,totalHeight_=0;
+ void addRow(ui::Widget* widget,int height,PixelButton* button=nullptr){
+  addChild(widget);rows_.push_back({widget,height,button});totalHeight_+=height;
+ }
+ gfx::Rect viewport()const{
+  const auto r=bounds();
+  return {r.x+2*uiScale,r.y+2*uiScale,r.w-4*uiScale,r.h-4*uiScale};
+ }
+ void layout(){
+  const auto r=bounds(),clip=viewport();
+  const int total=totalHeight_*uiScale;
+  scroll_=std::clamp(scroll_,0,std::max(0,total-clip.h));
+  const bool overflow=total>clip.h;
+  bar_->setVisible(overflow);
+  bar_->setBounds({r.x2()-9*uiScale,clip.y,7*uiScale,clip.h});
+  bar_->configure(total,clip.h,scroll_);
+  int y=clip.y-scroll_;
+  for(const auto& row:rows_){
+   const gfx::Rect bounds(clip.x,y,r.w-(overflow?12:4)*uiScale,row.height*uiScale);
+   row.widget->setBounds(bounds);
+   // Separators are only three pixels high; keep their paint inside the frame.
+   row.widget->setVisible(row.button?bounds.intersects(clip):clip.contains(bounds));
+   y+=bounds.h;
+  }
+  invalidate();
+ }
 public:
- BoundedDropdown(const PixelFont& f,const Skin& s,const std::vector<std::u32string>& options,int selected,bool compact,std::function<bool(int)> enabled,std::function<void(int)> choose,std::shared_ptr<DropdownOptionContent> content):PixelPopupWindow("",ClickBehavior::CloseOnClickInOtherWindow,EnterBehavior::DoNothingOnEnter),skin_(s),rowHeight_(compact?15:20){setProperty(std::make_shared<ui::Property>("moonsprite.dialog.fixed-size"));setAutoRemap(false);setWantFocus(true);for(int i=0;i<int(options.size());++i){auto b=new DropdownContentRow(f,s,options[i],[this,choose,i]{choose(i);closeWindow(nullptr);},content,i);b->skinStyle="menu-row";b->compactToolControl=compact;b->active=i==selected;b->setEnabled(!enabled||enabled(i));addChild(b);rows_.push_back(b);}bar_=new PixelScrollBar(s,true);addChild(bar_);bar_->changed=[this](int n){scroll_=n;layout();};}
+ BoundedDropdown(const PixelFont& f,const Skin& s,const std::vector<std::u32string>& options,int selected,bool compact,std::function<bool(int)> enabled,std::function<void(int)> choose,std::shared_ptr<DropdownOptionContent> content,const std::vector<std::string>& tooltips,const std::map<int,std::u32string>& groups)
+  :PixelPopupWindow(s,"menu_frame","",ClickBehavior::CloseOnClickInOtherWindow,EnterBehavior::DoNothingOnEnter),skin_(s){
+  setProperty(std::make_shared<ui::Property>("moonsprite.block-canvas-cursor"));
+  setProperty(std::make_shared<ui::Property>("moonsprite.popup.anchored-menu"));
+  setMoveable(false);setAutoRemap(false);setWantFocus(true);
+  auto* tips=new ui::TooltipManager;addChild(tips);
+  const int height=compact?15:20;
+  for(int i=0;i<int(options.size());++i){
+   if(const auto group=groups.find(i);group!=groups.end()){
+    if(i)addRow(new PixelMenuSeparator(s),3);
+    auto* heading=new PixelButton(f,s,group->second,[]{});
+    heading->skinStyle="menu-row";heading->setEnabled(false);
+    heading->paletteViewport=[this]{return viewport();};
+    addRow(heading,height,heading);
+   }
+   auto* button=new DropdownContentRow(f,s,options[i],[this,choose,i]{choose(i);closeWindow(nullptr);},content,i);
+   button->skinStyle="menu-row";button->compactToolControl=compact;button->active=i==selected;
+   button->setEnabled(!enabled||enabled(i));button->paletteViewport=[this]{return viewport();};
+   addRow(button,height,button);
+   if(i<int(tooltips.size())&&!tooltips[i].empty())tips->addTooltipFor(button,tooltips[i]);
+  }
+  bar_=new PixelScrollBar(s,true);addChild(bar_);bar_->changed=[this](int n){scroll_=n;layout();};
+ }
+ int contentHeight()const{return totalHeight_;}
  void onResize(ui::ResizeEvent& e)override{setBoundsQuietly(e.bounds());layout();}
  void onPaint(ui::PaintEvent& e)override{auto& g=*e.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());if(!skin_.draw(g,"menu_popup",r))g.drawRect(skin_["border"],r);}
  bool onProcessMessage(ui::Message* m)override{if(m->type()==ui::kMouseWheelMessage){scroll_+=static_cast<ui::MouseMessage*>(m)->wheelDelta().y*40*uiScale;layout();return true;}if(m->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(m)->scancode()==ui::kKeyEsc){closeWindow(nullptr);return true;}return PixelPopupWindow::onProcessMessage(m);}
@@ -2113,8 +2340,8 @@ void PixelDropdown::showOptions() {
   if(prepareOptions)prepareOptions();
   if(options_.empty())return;
   if(!getProperty(DropdownPixelPreviews::key)){
-    BoundedDropdown popup(dropdownFont_,dropdownSkin_,options_,selectedIndex_,compactToolControl,optionEnabled,[this](int i){setSelectedIndex(i,true);},std::dynamic_pointer_cast<DropdownOptionContent>(getProperty(DropdownOptionContent::key)));popup.setDisplay(display(),false);
-    const auto screen=display()->bounds();const int rowHeight=compactToolControl?15:20;const int height=std::min({164*uiScale,(int(options_.size())*rowHeight+4)*uiScale,std::max(24*uiScale,screen.y2()-bounds().y2()-2*uiScale)});
+    BoundedDropdown popup(dropdownFont_,dropdownSkin_,options_,selectedIndex_,compactToolControl,optionEnabled,[this](int i){setSelectedIndex(i,true);},std::dynamic_pointer_cast<DropdownOptionContent>(getProperty(DropdownOptionContent::key)),optionTooltips,optionGroups);popup.setDisplay(display(),false);
+    const auto screen=display()->bounds();const int height=std::min({164*uiScale,(popup.contentHeight()+4)*uiScale,std::max(24*uiScale,screen.y2()-bounds().y2()-2*uiScale)});
     popup.setBounds({std::clamp(bounds().x,screen.x,std::max(screen.x,screen.x2()-bounds().w)),bounds().y2()+2*uiScale,bounds().w,height});
     open_=true;if(popupStateChanged)popupStateChanged(true);popup.openWindowInForeground();open_=false;if(popupStateChanged)popupStateChanged(false);requestFocus();invalidate();return;
   }

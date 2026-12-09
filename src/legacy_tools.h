@@ -8,7 +8,7 @@ struct LegacyTool {const char* id;const char32_t* label;const char* icon;int com
 // Names/icons: legacy locales/editor-tools.ts and components/app/editor-tools.tsx.
 inline const std::vector<std::vector<LegacyTool>>& legacyToolGroups() {
   static const std::vector<std::vector<LegacyTool>> groups{
-    {{"pencil",U"铅笔工具","tool-pencil",1},{"airbrush",U"喷枪工具","tool-airbrush"},{"smooth",U"平滑笔刷","tool-smooth"}},
+    {{"pencil",U"铅笔工具","tool-pencil",1},{"airbrush",U"喷枪工具","tool-airbrush"},{"smooth",U"万能笔刷","tool-smooth"}},
     {{"eraser",U"橡皮擦工具","tool-eraser",2},{"magic-eraser",U"魔术橡皮擦","tool-magic-eraser"}},
     {{"liquify",U"液化工具","tool-liquify"}},
     {{"selection.rectangle",U"矩形框选工具","selection-rectangle"},{"selection.ellipse",U"椭圆框选工具","selection-ellipse"},{"selection.lasso",U"套索工具","selection-lasso"},{"selection.polygon-lasso",U"多边形套索工具","selection-polygon-lasso"},{"selection.magic",U"魔棒工具","selection-magic"},{"selection.brush",U"选区笔刷","selection-brush"}},

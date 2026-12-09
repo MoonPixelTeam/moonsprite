@@ -1,6 +1,9 @@
 #include "mouse_motion_history.h"
 #include "solid_brush_ink.h"
 #include "stroke_coverage_cache.h"
+#include "brush_pixel_orbit.h"
+#include "floating_transform_cells.h"
+#include "symmetry_content_translation.h"
 #include "canvas_renderer.h"
 #include "layer_style_sampler.h"
 #include "canvas_feedback_composite.h"
@@ -550,6 +553,128 @@ static void dynamicCacheMixedOracle(){
  }
  _putenv_s("MOONSPRITE_DYNAMIC_CACHE_REFERENCE","");std::cout<<"dynamic_cache_mixed_gradient_dither_selection_inks_cancel_undo_redo=pass\n";
 }
+static void dynamicSpanOracle(){
+ for(auto ink:{InkMode::Simple,InkMode::CopyAlphaColor,InkMode::LockAlpha})for(bool erase:{false,true})for(bool complex:{false,true})for(auto shape:{BrushShape::Round,BrushShape::Square}){
+  auto doc=std::make_unique<Document>(fixture(128,1,1));if(complex)doc->previewSelection(SelectionMask{3,4,119,117,{}});const auto before=doc->canvasPixels();std::vector<Pixel> expected;
+  BrushOptions brush{64,50,shape};brush.ink=ink;brush.dither=complex;brush.ditherStage=8;
+  for(bool reference:{true,false}){_putenv_s("MOONSPRITE_DYNAMIC_SPAN_REFERENCE",reference?"1":"");
+   auto draw=[&]{doc->beginStroke({-12,8},erase?0:0x80123456,brush,nullptr,0,nullptr,false);doc->configureStrokeDynamics(brush,nullptr,0x00123456,0xffabcdef,0);
+    for(int i=0;i<20;++i){const Point p{i%2?136:-8,4+i*6};const int size=i<8?64:i<12?32:64,opacity=i%6==0?0:i%4==0?80:30;doc->updateDynamicStroke(p,{p.x,p.y,size,opacity,i<12?0.:33.,{}},i==0);}
+   };
+   const auto start=Clock::now();draw();const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();const auto live=doc->canvasPixels();if(reference)expected=live;else require(live==expected,"Dynamic span live pixels differ");doc->cancelStroke();require(doc->canvasPixels()==before,"Dynamic span cancel differs");
+   draw();doc->commitStroke();require(doc->canvasPixels()==expected,"Dynamic span commit differs");doc->undo();require(doc->canvasPixels()==before,"Dynamic span Undo differs");doc->redo();require(doc->canvasPixels()==expected,"Dynamic span Redo differs");doc->undo();
+   if(ink==InkMode::Simple&&!complex&&shape==BrushShape::Round)std::cout<<"dynamic_span erase="<<erase<<" reference="<<reference<<" ms="<<ms<<"\n";
+  }
+ }
+ _putenv_s("MOONSPRITE_DYNAMIC_SPAN_REFERENCE","");std::cout<<"dynamic_span_sizes_angles_opacity_dither_selection_inks_cancel_undo_redo=pass\n";
+}
+static void dynamicRowsOracle(){
+ for(int size:{1,16,64})for(auto ink:{InkMode::Simple,InkMode::CopyAlphaColor,InkMode::LockAlpha})for(bool erase:{false,true})for(bool sparse:{false,true}){
+  auto doc=sparse?std::make_unique<Document>(137,137):std::make_unique<Document>(fixture(137,1,1));const auto before=doc->canvasPixels();std::vector<std::vector<Pixel>> expected;
+  BrushOptions brush{size,50,ink==InkMode::CopyAlphaColor?BrushShape::Square:BrushShape::Round};brush.ink=ink;
+  for(bool reference:{true,false}){_putenv_s("MOONSPRITE_DYNAMIC_ROWS_REFERENCE",reference?"1":"");
+   doc->beginStroke({64,63},erase?0:0x80123456,brush,nullptr,0,nullptr,false);doc->configureStrokeDynamics(brush,nullptr,0xff000000,0xffffffff,0);
+   const auto started=Clock::now();std::size_t checkpoint=0;double first=0;
+   for(int i=0;i<35;++i){const Point p=i<27?Point{64+i,63+i/2}:Point{i%2?156:-16,15+(i-27)*17};
+    const int opacity=i<27?50:i%3==0?0:i%3==1?100:1;
+    doc->updateDynamicStroke(p,{p.x,p.y,size,opacity,33,{}},i==0);
+    if(!i)first=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
+    const auto actual=doc->canvasPixels();if(reference)expected.push_back(actual);else require(actual==expected[checkpoint],"Dynamic rows live checkpoint mismatch");++checkpoint;
+   }
+   const auto after=doc->canvasPixels();doc->commitStroke();doc->undo();require(doc->canvasPixels()==before,"Dynamic rows Undo mismatch");doc->redo();require(doc->canvasPixels()==after,"Dynamic rows Redo mismatch");doc->undo();
+   doc->beginStroke({64,63},erase?0:0x80123456,brush,nullptr,0,nullptr,false);doc->configureStrokeDynamics(brush,nullptr,0,0,0);doc->updateDynamicStroke({64,63},{64,63,size,50,33,{}},true);doc->cancelStroke();require(doc->canvasPixels()==before,"Dynamic rows cancel mismatch");
+   if(size==64&&ink==InkMode::Simple&&!erase)std::cout<<"dynamic_rows sparse="<<sparse<<" reference="<<reference<<" first_stamp_ms="<<first<<"\n";
+  }
+ }
+ _putenv_s("MOONSPRITE_DYNAMIC_ROWS_REFERENCE","");std::cout<<"dynamic_rows_first_slow_fast_sparse_inks_opacity_checkpoints_cancel_undo_redo=pass\n";
+}
+static void orbitVisitorOracle(){
+ std::uint64_t checked=0;
+ for(int flags=0;flags<32;++flags)for(auto mode:{repeat::Mode::Off,repeat::Mode::X,repeat::Mode::Y,repeat::Mode::Both})for(auto dimensions:{Point{1,1},Point{7,9},Point{64,33}})for(auto center:{SymmetryCenter{0,0},SymmetryCenter{3.5,4.5},SymmetryCenter{2.25,7.75},SymmetryCenter{-20.5,100.5}}){
+  SymmetryAxes axes{bool(flags&1),bool(flags&2),bool(flags&4),bool(flags&8),bool(flags&16)};
+  _putenv_s("MOONSPRITE_PIXEL_ORBIT_REFERENCE","");const BrushPixelOrbit orbit(dimensions.x,dimensions.y,axes,center,mode);
+  for(int y=-70;y<=80;y+=7)for(int x=-65;x<=90;x+=9){auto expected=referenceSymmetryPoints({x,y},dimensions.x,dimensions.y,axes,center,mode==repeat::Mode::Off);
+   for(auto& p:expected){const auto local=repeat::wrap({double(p.x),double(p.y)},dimensions.x,dimensions.y,mode);p={int(local.x),int(local.y)};}
+   expected.erase(std::remove_if(expected.begin(),expected.end(),[&](auto p){return p.x<0||p.y<0||p.x>=dimensions.x||p.y>=dimensions.y;}),expected.end());
+   std::vector<SymmetryPixel> actual;orbit.visit({x,y},[&](auto p){actual.push_back(p);});require(actual.size()==expected.size(),"Orbit visitor changed count/wrapped multiplicity");
+   for(std::size_t i=0;i<actual.size();++i)require(actual[i].x==expected[i].x&&actual[i].y==expected[i].y,"Orbit visitor changed point order/coordinates");++checked;
+  }
+ }
+ std::cout<<"orbit_points_checked="<<checked<<" all32axes_4repeat_fractional_centers_order_duplicates=pass\n";
+}
+static void orbitStrokeOracle(){
+ for(bool dynamic:{false,true})for(auto mode:{repeat::Mode::Off,repeat::Mode::X,repeat::Mode::Both})for(bool erase:{false,true}){
+  auto doc=std::make_unique<Document>(fixture(96,1,1));doc->symmetryAxes={true,true,true,true,true};const auto before=doc->canvasPixels();std::vector<Pixel> expected;BrushOptions brush{32,37,BrushShape::Round};
+  for(bool reference:{true,false}){_putenv_s("MOONSPRITE_PIXEL_ORBIT_REFERENCE",reference?"1":"");const auto started=Clock::now();
+   doc->beginStroke({4,8},erase?0:0x80123456,brush,nullptr,0,nullptr,!dynamic,false,erase,mode);
+   if(dynamic)doc->configureStrokeDynamics(brush,nullptr,0xff000000,0xffffffff,0);
+   for(int i=0;i<12;++i){const Point p{i%2?92:4,8+i*7};if(dynamic)doc->updateDynamicStroke(p,{p.x,p.y,32,37+i%3,0,{}},i==0);else doc->updateStroke(p);}doc->commitStroke();
+   const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-started).count();const auto actual=doc->canvasPixels();if(reference)expected=actual;else require(actual==expected,"Orbit stroke pixels differ");doc->undo();require(doc->canvasPixels()==before,"Orbit stroke Undo differs");doc->redo();require(doc->canvasPixels()==expected,"Orbit stroke Redo differs");doc->undo();
+   if(!erase)std::cout<<"orbit_stroke dynamic="<<dynamic<<" repeat="<<int(mode)<<" reference="<<reference<<" ms="<<ms<<"\n";
+  }
+ }
+ _putenv_s("MOONSPRITE_PIXEL_ORBIT_REFERENCE","");std::cout<<"orbit_strokes_symmetry_repeat_paint_erase_undo_redo=pass\n";
+}
+static void orbitPreviewOracle(){
+ PatternBrush image;image.width=3;image.height=2;image.intrinsicSize=true;image.coverage={255,128,64,255,0,192};image.colors={0x80123456,0xffabcdef,0,0x40aabbcc,0,0xff123456};
+ for(auto mode:{repeat::Mode::Off,repeat::Mode::X,repeat::Mode::Y,repeat::Mode::Both})for(auto ink:{InkMode::Simple,InkMode::CopyAlphaColor,InkMode::LockAlpha})for(bool imageBrush:{false,true}){
+  auto doc=std::make_unique<Document>(fixture(7,1,1));doc->symmetryAxes={true,true,true,true,true};BrushOptions brush{16,37,BrushShape::Round};brush.ink=ink;
+  const auto before=doc->canvasPixels();std::unordered_map<std::size_t,Pixel> expected;std::vector<Pixel> expectedStroke;
+  for(bool reference:{true,false}){_putenv_s("MOONSPRITE_PIXEL_ORBIT_REFERENCE",reference?"1":"");const auto preview=doc->brushPreview({-3,4},{11,3},0x80123456,brush,imageBrush?&image:nullptr,0,nullptr,true,mode);
+   if(reference)expected=preview;else require(preview==expected,"Orbit preview image/ink/wrap multiplicity differs");require(doc->canvasPixels()==before,"Orbit preview mutated document");
+   doc->beginStroke({-3,4},0x80123456,brush,imageBrush?&image:nullptr,0,nullptr,true,false,false,mode);doc->updateStroke({11,3});doc->commitStroke();const auto actual=doc->canvasPixels();
+   if(reference)expectedStroke=actual;else require(actual==expectedStroke,"Orbit image ink stroke differs");doc->undo();require(doc->canvasPixels()==before,"Orbit image Undo differs");doc->redo();require(doc->canvasPixels()==expectedStroke,"Orbit image Redo differs");doc->undo();
+  }
+ }
+ _putenv_s("MOONSPRITE_PIXEL_ORBIT_REFERENCE","");std::cout<<"orbit_preview_and_image_inks_tiny_canvas_wrap_multiplicity_undo_redo=pass\n";
+}
+static void complexSpanOracle(){
+ for(int flags:{1,3,16,31})for(auto mode:{repeat::Mode::Off,repeat::Mode::Both})for(auto ink:{InkMode::Simple,InkMode::CopyAlphaColor,InkMode::LockAlpha})for(bool erase:{false,true}){
+  auto doc=std::make_unique<Document>(fixture(65,1,1));doc->symmetryAxes={bool(flags&1),bool(flags&2),bool(flags&4),bool(flags&8),bool(flags&16)};doc->setSymmetryCenter({30.5,32.25});
+  const auto before=doc->canvasPixels();std::vector<std::vector<Pixel>> expected;BrushOptions brush{32,50,flags==16?BrushShape::Square:BrushShape::Round};brush.ink=ink;brush.dither=flags==31;brush.ditherStage=7;
+  if(flags==31)doc->previewSelection(SelectionMask{3,4,57,58,{}});
+  for(bool reference:{true,false}){_putenv_s("MOONSPRITE_COMPLEX_SPAN_REFERENCE",reference?"1":"");const auto start=Clock::now();
+   doc->beginStroke({-3,4},erase?0:0x80123456,brush,nullptr,0,nullptr,false,false,erase,mode);doc->configureStrokeDynamics(brush,nullptr,0xff000000,0xffffffff,0);
+   for(int i=0;i<10;++i){const Point p{i%2?70:-5,4+i*6};const int size=i<6?32:24,opacity=i%4==0?75:i%3==0?0:30;
+    doc->updateDynamicStroke(p,{p.x,p.y,size,opacity,i<7?0.:33.,{}},i==0);const auto actual=doc->canvasPixels();if(reference)expected.push_back(actual);else require(actual==expected[i],"Complex overlap live pixels differ");
+   }
+   const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();const auto actual=doc->canvasPixels();doc->commitStroke();doc->undo();require(doc->canvasPixels()==before,"Complex overlap Undo differs");doc->redo();require(doc->canvasPixels()==actual,"Complex overlap Redo differs");doc->undo();
+   doc->beginStroke({5,4},erase?0:0x80123456,brush,nullptr,0,nullptr,false,false,erase,mode);doc->configureStrokeDynamics(brush,nullptr,0,0,0);doc->updateDynamicStroke({5,4},{5,4,32,50,0,{}},true);doc->updateDynamicStroke({60,45},{60,45,32,50,0,{}});doc->cancelStroke();require(doc->canvasPixels()==before,"Complex overlap cancel differs");
+   if(flags==3&&ink==InkMode::Simple&&!erase)std::cout<<"complex_span repeat="<<int(mode)<<" reference="<<reference<<" ms="<<ms<<"\n";
+  }
+ }
+ _putenv_s("MOONSPRITE_COMPLEX_SPAN_REFERENCE","");std::cout<<"complex_span_symmetry_tiling_seams_dither_selection_inks_live_cancel_undo_redo=pass\n";
+}
+static void styleExtremaOracle(bool saturationOnly=false){
+ timeline::Surface surface;surface.width=197;surface.height=173;surface.offsetX=-7;surface.offsetY=9;surface.pixels.resize(197*173);std::uint32_t random=91;
+ for(int fixtureKind=0;fixtureKind<(saturationOnly?3:1);++fixtureKind){
+ for(auto& p:surface.pixels){random=random*1664525u+1013904223u;p=(random&0xffffff)|((fixtureKind==1?255u:fixtureKind==2?0u:random%3?random%256:0)<<24);}
+ auto read=[&](int x,int y){return raster::readWorld(surface,x,y);};
+ for(int effect=0;effect<8;++effect){timeline::ColorOverlayStyle style;style.shadow.enabled=effect==0||effect==4||effect==7;style.shadow.blur=effect==7?3:16;style.shadow.offsetX=-11;style.shadow.offsetY=9;style.innerGlow.enabled=effect==1||effect==4||effect==7;style.innerGlow.size=effect==7?21:12;
+  style.stroke.enabled=effect>=2;style.stroke.kernel=effect==5?2:effect==6?3:1;style.stroke.directions=effect==5?24:effect==6?66:255;style.stroke.size=9;style.stroke.position=effect==2?0:effect==3?1:2;std::shared_ptr<const StyleCoverage> expected;
+  for(int iteration=0;iteration<(saturationOnly?4:2);++iteration){const bool reference=saturationOnly?(iteration==0||iteration==3):iteration==0;_putenv_s("MOONSPRITE_STYLE_EXTREMA_REFERENCE",reference&&!saturationOnly?"1":"");_putenv_s("MOONSPRITE_STYLE_SATURATION_REFERENCE",reference?"1":"");const auto start=Clock::now();const auto actual=prepareStyleCoverage(surface,-12,3,224,192,style,read);const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();require(bool(actual),"Extrema fixture not admitted");
+   if(reference)expected=actual;else require(actual->shadow==expected->shadow&&actual->glow==expected->glow&&actual->outside==expected->outside&&actual->inside==expected->inside,"Selective extrema changed exact coverage");
+   std::cout<<"style_extrema fixture="<<fixtureKind<<" effect="<<effect<<" reference="<<reference<<" ms="<<ms<<"\n";
+  }
+ }
+ }
+ _putenv_s("MOONSPRITE_STYLE_SATURATION_REFERENCE","");_putenv_s("MOONSPRITE_STYLE_EXTREMA_REFERENCE","");std::cout<<"style_extrema_shadow_glow_stroke_mixed_radii_exact_coverage=pass\n";
+}
+static void styleRegionOracle(){
+ for(int effect=0;effect<5;++effect){
+  Document doc(384,384);doc.beginStroke({193,181},0x80123456,{24,100,BrushShape::Square});doc.updateStroke({203,195});doc.commitStroke();
+  timeline::ColorOverlayStyle style;style.shadow.enabled=effect==0||effect==4;style.shadow.blur=16;style.shadow.offsetX=-11;style.shadow.offsetY=9;style.innerGlow.enabled=effect==1||effect==4;style.innerGlow.size=12;
+  style.stroke.enabled=effect>=2;style.stroke.kernel=1;style.stroke.directions=255;style.stroke.size=9;style.stroke.position=effect==2?0:effect==3?1:2;
+  require(doc.beginLayerStyle()&&doc.commitLayerStyle(style),"Style region setup failed");std::vector<Pixel> expected;std::size_t fullBytes=0;
+  for(bool reference:{true,false}){_putenv_s("MOONSPRITE_STYLE_COVERAGE_REGION_REFERENCE",reference?"1":"");StyleCoverageScope::Store store;StyleCoverageScope scope(store);const auto start=Clock::now();
+   const auto actual=compositeNormalRegion(doc.timeline(),doc.frame().id,{0,0,384,384});const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+   if(reference){expected=actual;fullBytes=store.bytes;}else{require(actual==expected,"Cropped style coverage changed full pixels");require(store.bytes<fullBytes,"Sparse style coverage did not reduce retained bytes");}
+   std::cout<<"style_region effect="<<effect<<" reference="<<reference<<" ms="<<ms<<" coverage_bytes="<<store.bytes<<"\n";
+   const auto patch=compositeNormalRegion(doc.timeline(),doc.frame().id,{181,169,50,53});for(int y=0;y<53;++y)for(int x=0;x<50;++x)require(patch[y*50+x]==expected[(169+y)*384+181+x],"Style coverage clipped patch differs");
+  }
+ }
+ _putenv_s("MOONSPRITE_STYLE_COVERAGE_REGION_REFERENCE","");std::cout<<"style_region_shadow_glow_stroke_full_and_patch_pixels=pass\n";
+}
 static void blendPerformanceOracle(){std::vector<Pixel> source(8192),destination(8192);std::uint32_t random=123;for(std::size_t i=0;i<source.size();++i){random=random*1664525+1013904223;source[i]=i%4?random:random&0xffffff;destination[i]=random^0x79abcdef;}const auto start=Clock::now();std::uint64_t hash=0;for(int mode=0;mode<24;++mode)for(int iteration=0;iteration<16;++iteration){auto row=destination;blendLayerRow(row.data(),source.data(),row.size(),iteration%2?.37:1,LayerBlendMode(mode));for(auto p:row)hash=(hash*1099511628211ull)^p;}std::cout<<"blend24_hash="<<hash<<" elapsed_ms="<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()<<"\n";}
 static void stylePerformanceOracle(){
  constexpr int size=96;std::vector<Pixel> pixels(size*size);std::uint32_t random=17;for(int y=0;y<size;++y)for(int x=0;x<size;++x){random=random*1664525+1013904223;pixels[y*size+x]=(x>20&&x<76&&y>20&&y<76)?random:0;}
@@ -570,12 +695,159 @@ static void styledBrushFeedbackOracle(){
  }
  std::cout<<"styled_brush_feedback=pass\n";
 }
+
+static void selectionReference(bool enabled){
+ if(std::getenv("MOONSPRITE_SYMMETRY_RASTER_CHECK")){_putenv_s("MOONSPRITE_SYMMETRY_RASTER_REFERENCE",enabled?"1":"");return;}
+ _putenv_s("MOONSPRITE_SYMMETRY_ORBIT_REFERENCE",enabled?"1":"");_putenv_s("MOONSPRITE_IMAGE_ORBIT_REFERENCE",enabled?"1":"");
+ if(std::getenv("MOONSPRITE_SYMMETRY_PERFORMANCE_CHECK"))return;
+ _putenv_s("MOONSPRITE_SELECTION_MASK_REFERENCE",enabled?"1":"");
+ _putenv_s("MOONSPRITE_SELECTION_RASTER_REFERENCE",enabled?"1":"");
+}
+static void selectionMaskOracle(){
+ std::uint32_t random=1829;auto next=[&]{random=random*1664525u+1013904223u;return random;};
+ for(int n=0;n<1500;++n){
+  auto make=[&]()->std::optional<SelectionMask>{if(next()%13==0)return {};SelectionMask m{int(next()%43)-21,int(next()%43)-21,int(next()%29)+1,int(next()%27)+1,{}};if(next()%3){m.mask.resize(std::size_t(m.width)*m.height);for(auto& v:m.mask)v=next()%5==0?2:next()%3==0?0:1;}return m;};
+  const auto a=make(),b=make();
+  for(int mode=0;mode<4;++mode){selectionReference(true);const auto expected=combineSelection(a,b,mode);selectionReference(false);require(selectionEqual(expected,combineSelection(a,b,mode)),"Selection combination changed mask/bounds");}
+  if(a){selectionReference(true);const auto expected=trimSelection(*a);selectionReference(false);require(selectionEqual(expected,trimSelection(*a)),"Trim changed exact mask bytes");}
+ }
+ for(int width:{1,2,9,131})for(int height:{1,3,17})for(double radius:{0.,.25,1.,4.,17.})for(int y=-7;y<height+8;++y)for(int x=-7;x<width+8;++x){const std::optional<SelectionMask> mask=SelectionMask{-3,5,width,height,{}};const double px=x-3+.25,py=y+5+.5;selectionReference(true);const auto expected=selectionContentHit(mask,px,py,radius);selectionReference(false);require(selectionContentHit(mask,px,py,radius)==expected,"Rectangle border hit mismatch");}
+ for(bool reference:{true,false}){selectionReference(reference);const std::optional<SelectionMask> mask=SelectionMask{0,0,4096,4096,{}};const auto start=Clock::now();int hits=0;for(int i=0;i<400;++i)hits+=selectionContentHit(mask,2048+(i%10)*.25,2048,40);require(hits==800,"Large rectangle interior hit");std::cout<<"selection_hit reference="<<reference<<" ms="<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()<<"\n";}
+ SelectionMask membership{-7,9,192,144,{}};membership.mask.resize(192*144);for(std::size_t i=0;i<membership.mask.size();++i)membership.mask[i]=i%5==0?2:i%7!=0;const std::optional<SelectionMask> optionalMembership=membership;for(int y=-2;y<149;++y)for(int x=-12;x<190;++x)require(selectionContains(membership,x,y)==selectionContains(optionalMembership,x,y),"Direct mask query changed membership");
+ for(bool reference:{true,false,false,true}){const auto start=Clock::now();std::size_t hits=0;for(int y=9;y<153;++y)for(int x=-7;x<185;++x)hits+=reference?selectionContains(std::optional<SelectionMask>{membership},x,y):selectionContains(membership,x,y);std::cout<<"selection_membership reference="<<reference<<" hits="<<hits<<" ms="<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()<<"\n";}
+ SelectionMask large{0,0,1024,1024,{}};large.mask.resize(1024*1024,1);for(int y=1;y<1023;++y)for(int x=1;x<1023;++x)if((x+y)%7==0)large.mask[y*1024+x]=0;
+ SelectionMask distant{2500,2100,256,256,{}};std::optional<SelectionMask> expected;
+ for(bool reference:{true,false,false,true}){selectionReference(reference);const auto start=Clock::now();auto actual=combineSelection(large,distant,2);const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();if(!expected)expected=actual;else require(selectionEqual(expected,actual),"Large subtract changed result");std::cout<<"selection_mask operation=distant_subtract reference="<<reference<<" ms="<<ms<<"\n";}
+ selectionReference(false);std::cout<<"selection_masks_random1500_all_combine_trim_bytes=pass\n";
+}
+static void selectionRasterOracle(){
+ SelectionClipboard source;source.width=37;source.height=29;source.mask.resize(37*29);source.pixels.resize(37*29);for(std::size_t i=0;i<source.mask.size();++i){source.mask[i]=i%7!=0;source.pixels[i]=(Pixel(i%256)<<24)|Pixel(i*7919&0xffffff);}
+ for(int n=0;n<192;++n){SelectionTransform t{(n%3==0?-.5:2.25),double(n%7)-3.5,double(17+n%47),double(15+n%31)};t.flipHorizontal=n%2;t.flipVertical=n%3==0;if(n%5==0)t.flipOriginX=t.x;if(n%7==0)t.flipOriginY=t.y;
+  if(n%4==1){t.angle=(n%8==1?33:90);t.shearX=n%3==0?7.25:0;t.shearY=n%5==0?-4.5:0;}
+  if(n%4==2)t.quad=std::array<TransformPoint,4>{{{-2.25,1.5},{39.25,-3},{43.5,36.25},{-7.5,29.25}}};
+  if(n%4==3)t.angle=n%3==0?360:-360;
+  for(bool row:{false,true})for(bool geometry:{false,true})for(bool clip:{false,true}){
+   auto collect=[&]{std::vector<TransformCell> result;forEachFloatingTransformCell(source,t,64,53,geometry,clip,[&](const auto& cell){result.push_back(cell);},row);return result;};
+   selectionReference(true);const auto expected=collect();selectionReference(false);const auto actual=collect();require(expected.size()==actual.size(),"Selection raster cell count");for(std::size_t i=0;i<expected.size();++i)require(expected[i].x==actual[i].x&&expected[i].y==actual[i].y&&expected[i].sourceOffset==actual[i].sourceOffset&&expected[i].value==actual[i].value,"Selection raster changed sampling/order");
+  }
+ }
+ source.width=512;source.height=384;source.mask.assign(512*384,1);source.pixels.assign(512*384,0x8055aacc);
+ for(int mode=0;mode<2;++mode){SelectionTransform t{1.25,2.5,800,600};if(mode)t.quad=std::array<TransformPoint,4>{{{1.25,2.5},{790.25,-20.5},{820.5,590.25},{-17,610.5}}};std::uint64_t expected=0;
+  for(bool reference:{true,false,false,true}){selectionReference(reference);std::uint64_t hash=1;const auto start=Clock::now();forEachFloatingTransformCell(source,t,1024,1024,false,true,[&](const auto& cell){hash=(hash*1099511628211ull)^cell.sourceOffset;},true);const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();if(!expected)expected=hash;require(expected==hash,"Large raster sampling mismatch");std::cout<<"selection_raster mode="<<mode<<" reference="<<reference<<" ms="<<ms<<"\n";}
+ }
+ selectionReference(false);std::cout<<"selection_raster_axis_quad_rotation_shear_flips_clip_order=pass\n";
+}
+
+static void symmetryKernelOracle(){
+ std::uint64_t checked=0;
+ for(int flags=0;flags<32;++flags)for(auto center:{SymmetryCenter{0,0},SymmetryCenter{3.5,4.5},SymmetryCenter{2.25,7.75},SymmetryCenter{-20.5,100.5}})for(bool clip:{false,true}){
+  const SymmetryAxes axes{bool(flags&1),bool(flags&2),bool(flags&4),bool(flags&8),bool(flags&16)};selectionReference(false);const SymmetryPointOrbit orbit(64,53,axes,center,clip);
+  for(int y=-35;y<91;y+=3)for(int x=-37;x<87;x+=3){const auto expected=referenceSymmetryPoints({x,y},64,53,axes,center,clip);std::vector<SymmetryPixel> actual;orbit.visit({x,y},[&](auto p){actual.push_back(p);});require(expected.size()==actual.size(),"Prepared symmetry count");for(std::size_t i=0;i<actual.size();++i)require(actual[i].x==expected[i].x&&actual[i].y==expected[i].y,"Prepared symmetry coordinates/order");const auto wrapped=symmetryPoints({x,y},64,53,axes,center,clip);require(wrapped.size()==expected.size(),"Symmetry vector wrapper count");for(std::size_t i=0;i<wrapped.size();++i)require(wrapped[i].x==expected[i].x&&wrapped[i].y==expected[i].y,"Symmetry vector wrapper order");++checked;}
+ }
+ std::cout<<"symmetry_prepared_points_checked="<<checked<<" all32axes_fractional_clip_order=pass\n";
+ SelectionClipboard source;source.width=11;source.height=9;source.pixels.resize(99);source.mask.resize(99);SelectionMask selected{-3,7,11,9,{}};selected.mask.resize(99);for(std::size_t i=0;i<99;++i){source.pixels[i]=(Pixel(i%4?128:255)<<24)|Pixel(i*7919);source.mask[i]=selected.mask[i]=i%7!=0;}
+ for(int flags=1;flags<32;++flags)for(auto center:{SymmetryCenter{15.5,16},SymmetryCenter{15.25,16.75}})for(int mode=0;mode<5;++mode){const SymmetryAxes axes{bool(flags&1),bool(flags&2),bool(flags&4),bool(flags&8),bool(flags&16)};std::vector<SymmetryRotationWrite> expected;std::optional<SelectionMask> expectedMask;
+  for(bool reference:{true,false}){selectionReference(reference);std::vector<SymmetryRotationWrite> actual;std::optional<SelectionMask> mask;auto write=[&](int x,int y,Pixel value){actual.push_back({x,y,value});};SelectionTransform target{1.25,5.5,17,14};
+   if(mode==0){symmetryContentTranslation(source,selected,{2,10},{5,-2},32,33,axes,center,write);mask=translateSymmetrySelection(selected,{2,10},{5,-2},32,33,axes,center,false);}
+   if(mode==1){target.flipHorizontal=true;symmetryContentScale(source,selected,target,32,33,axes,center,write);mask=symmetryScaleSelection(source,selected,target,32,33,axes,center);}
+   if(mode>=2){target.width=11;target.height=9;target.angle=33;if(mode==3)target=shearSelectionTransform(target,{5,0},'s',{5,10},true);SelectionRotSpriteSource sampler(source);const auto raster=symmetryContentRotation(source,selected,target,32,33,axes,center,mode==4,&sampler);raster->each(write);mask=symmetryRotationSelection(source,selected,target,32,33,axes,center);}
+   if(reference){expected=actual;expectedMask=mask;}else{require(expected.size()==actual.size()&&selectionEqual(mask,expectedMask),"Symmetry transforms mask/count");for(std::size_t i=0;i<actual.size();++i)require(actual[i].x==expected[i].x&&actual[i].y==expected[i].y&&actual[i].value==expected[i].value,"Symmetry transforms changed write order/alpha");}
+  }
+ }
+ selectionReference(false);std::cout<<"symmetry_transform310_cases_order_alpha_fractional_center_masks=pass\n";
+ for(bool reference:{true,false,false,true}){selectionReference(reference);const SymmetryPointOrbit orbit(1024,1024,{true,true,true,true,true},{512,512});std::uint64_t hash=1;const auto start=Clock::now();for(int y=0;y<384;++y)for(int x=0;x<512;++x)orbit.visit({x,y},[&](auto p){hash=(hash*1099511628211ull)^std::uint64_t(p.y*1024+p.x);});std::cout<<"symmetry_orbit reference="<<reference<<" hash="<<hash<<" ms="<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()<<std::endl;}
+ selectionReference(false);
+}
+static void symmetryMaskRasterOracle(){
+ std::uint32_t random=37;auto next=[&]{random=random*1664525u+1013904223u;return random;};
+ for(int test=0;test<768;++test){const int flags=test%32;const SymmetryAxes axes{bool(flags&1),bool(flags&2),bool(flags&4),bool(flags&8),bool(flags&16)};const SymmetryCenter center{(test%3==0?7.25:15.5),(test%5==0?24.75:17.)};SelectionMask selection{int(next()%35)-17,int(next()%31)-15,int(next()%15)+1,int(next()%13)+1,{}};if(test%3){selection.mask.resize(std::size_t(selection.width)*selection.height);for(auto& p:selection.mask)p=next()%5==0?2:next()%4!=0;}SelectionClipboard source;source.width=selection.width;source.height=selection.height;source.pixels.resize(std::size_t(source.width)*source.height,0x8055aacc);source.mask=selection.mask;if(source.mask.empty())source.mask.assign(source.pixels.size(),1);
+  for(int mode=0;mode<5;++mode){std::optional<SelectionMask> expected;for(bool reference:{true,false}){_putenv_s("MOONSPRITE_SYMMETRY_RASTER_REFERENCE",reference?"1":"");SelectionTransform target{selection.x+.25,selection.y-.5,double(selection.width+3),double(selection.height+2)};std::optional<SelectionMask> actual;if(mode==0)actual=symmetrySelection(selection,32,35,axes,center);if(mode==1||mode==2)actual=translateSymmetrySelection(selection,{selection.x+selection.width/2,selection.y+selection.height/2},{7,-9},32,35,axes,center,mode==1);if(mode==3){target.flipHorizontal=true;actual=symmetryScaleSelection(source,selection,target,32,35,axes,center);}if(mode==4){target.angle=33;target=shearSelectionTransform(target,{3,0},'s',{4,8},true);actual=symmetryRotationSelection(source,selection,target,32,35,axes,center);}if(reference)expected=actual;else require(selectionEqual(expected,actual),"Direct symmetry union changed exact mask/bounds");}}
+ }
+ SelectionMask selected{96,112,512,384,{}};selected.mask.resize(512*384,1);for(std::size_t i=0;i<selected.mask.size();++i)if(i%11==0)selected.mask[i]=0;SelectionClipboard source;source.width=512;source.height=384;source.mask=selected.mask;source.pixels.assign(source.mask.size(),0x8055aacc);const SymmetryAxes axes{true,true,false,false,false};const SymmetryCenter center{512,512};
+ for(int mode=0;mode<4;++mode){std::optional<SelectionMask> expected;for(bool reference:{true,false,false,true}){_putenv_s("MOONSPRITE_SYMMETRY_RASTER_REFERENCE",reference?"1":"");const auto start=Clock::now();std::optional<SelectionMask> actual;if(mode==0)actual=symmetrySelection(selected,1024,1024,axes,center);if(mode==1)actual=translateSymmetrySelection(selected,{160,180},{45,33},1024,1024,axes,center,false);if(mode==2)actual=symmetryScaleSelection(source,selected,{96,112,680,510},1024,1024,axes,center);if(mode==3)actual=symmetryRotationSelection(source,selected,{96,112,512,384,33},1024,1024,axes,center);const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();if(reference)expected=actual;else require(selectionEqual(expected,actual),"Large symmetry raster changed mask");std::cout<<"symmetry_mask mode="<<mode<<" reference="<<reference<<" ms="<<ms<<std::endl;}}
+ // Memory admission falls back to the established bounded-output algorithm.
+ {raster_memory::Scope constrained(1024);_putenv_s("MOONSPRITE_SYMMETRY_RASTER_REFERENCE","");require(!SymmetrySelectionRaster::prepare(selected,1024,1024,axes,center,false),"Oversized scratch raster admitted");}
+ _putenv_s("MOONSPRITE_SYMMETRY_RASTER_REFERENCE","");std::cout<<"symmetry_union_3840_random_cases_and_large_masks_exact=pass\n";
+}
+static void symmetryImageStrokeOracle(){
+ PatternBrush image;image.width=37;image.height=29;image.intrinsicSize=true;image.coverage.resize(37*29);image.colors.resize(37*29);for(std::size_t i=0;i<image.coverage.size();++i){image.coverage[i]=i%5?255:100;image.colors[i]=((Pixel(i%3?128:255))<<24)|Pixel(i*7919&0xffffff);}
+ for(auto repeatMode:{repeat::Mode::Off,repeat::Mode::Both})for(auto ink:{InkMode::Simple,InkMode::CopyAlphaColor,InkMode::LockAlpha})for(bool erase:{false,true}){
+  std::vector<Pixel> expected;for(bool reference:{true,false}){selectionReference(reference);auto doc=std::make_unique<Document>(fixture(96,2,1));doc->selectLayer("L1");doc->setLayerOpacity(.63);doc->symmetryAxes={true,true,true,true,true};doc->setSymmetryCenter({47.5,46.25});SelectionMask mask{0,0,96,96,{}};mask.mask.resize(96*96,1);for(std::size_t i=0;i<mask.mask.size();++i)if(i%11==0)mask.mask[i]=0;doc->previewSelection(mask);const auto original=doc->canvasPixels();BrushOptions brush{37,53,BrushShape::Round};brush.ink=ink;brush.perfectPixels=true;const auto start=Clock::now();doc->beginStroke({4,8},erase?0:0x8099bbcc,brush,&image,0,nullptr,true,false,erase,repeatMode);for(int i=0;i<12;++i)doc->updateStroke({i%2?92:4,8+i*7});doc->commitStroke();const auto actual=doc->canvasPixels();if(reference)expected=actual;else require(actual==expected,"Image symmetry strokes changed alpha/order");doc->undo();require(doc->canvasPixels()==original,"Image symmetry Undo");doc->redo();require(doc->canvasPixels()==actual,"Image symmetry Redo");doc->undo();doc->beginStroke({44,45},0x8055bb22,brush,&image,0,nullptr,true,false,false,repeatMode);doc->updateStroke({52,55});doc->cancelStroke();require(doc->canvasPixels()==original,"Image symmetry cancel");std::cout<<"symmetry_image repeat="<<int(repeatMode)<<" ink="<<int(ink)<<" erase="<<erase<<" reference="<<reference<<" ms="<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()<<std::endl;}
+ }
+ selectionReference(false);std::cout<<"symmetry_image37_alpha_inks_selection_perfect_wrap_cancel_undo_redo=pass\n";
+}
+static Document selectionScenario(int size,int scenario){
+ auto d=fixture(size,2,1);auto state=d.timeline().state();state.layers[1].opacity=scenario? .67:1;state.layers[1].blendMode=scenario==5||scenario==6?"multiply":"normal";
+ if(scenario==3||scenario==6){timeline::ColorOverlayStyle style;style.stroke.enabled=true;style.stroke.position=1;style.stroke.size=3;style.shadow.enabled=true;style.shadow.blur=3;style.shadow.offsetX=4;style.shadow.offsetY=-2;state.layers[1].layerStyles=style;}
+ for(std::size_t i=0;i<state.cels[0].surface->pixels.size();++i){state.cels[0].surface->pixels[i]=0xff606060u|Pixel(i&255);state.cels[1].surface->pixels[i]=((i%11==0?0u:scenario?128u:255u)<<24)|Pixel(i*7919&0xffffff);}
+ auto result=Document::fromImported(size,size,std::move(state),{},"selection-scenario",U"Selection scenario",std::make_shared<const std::vector<std::uint8_t>>());result.selectLayer("L1");if(scenario==2||scenario==6)result.setFloatingRepeat(repeat::Mode::Both);if(scenario==4||scenario==6)result.symmetryAxes={true,true,false,false,false};return result;
+}
+static std::vector<gfx::Color> selectionRendered(Document& doc,CanvasRenderer& renderer){
+ renderer.sync(doc);const int size=doc.width();auto output=os::instance()->makeRgbaSurface(size,size);output->clear();ui::Graphics g(output);renderer.draw(g,{0,0,double(size),double(size)},1,gfx::rgba(43,73,111),gfx::rgba(43,73,111));std::vector<gfx::Color> result;result.reserve(std::size_t(size)*size);for(int y=0;y<size;++y)for(int x=0;x<size;++x)result.push_back(output->getPixel(x,y));return result;
+}
+static void symmetryShapeOracle(){
+ for(auto kind:{ShapeKind::Line,ShapeKind::Rectangle,ShapeKind::RectangleOutline,ShapeKind::Ellipse,ShapeKind::EllipseOutline})for(auto repeatMode:{repeat::Mode::Off,repeat::Mode::Both})for(bool styled:{false,true}){
+  std::vector<Pixel> expected;std::vector<gfx::Color> expectedDisplay;
+  for(bool reference:{true,false}){selectionReference(reference);auto owned=std::make_unique<Document>(fixture(96,2,1));auto& doc=*owned;doc.selectLayer("L1");doc.symmetryAxes={true,true,true,true,true};doc.setSymmetryCenter({47.5,46.25});doc.setFloatingRepeat(repeatMode);doc.setLayerOpacity(.63);if(styled){timeline::ColorOverlayStyle style;style.stroke.enabled=true;style.stroke.size=2;style.stroke.position=1;style.shadow.enabled=true;style.shadow.blur=2;require(doc.beginLayerStyle()&&doc.commitLayerStyle(style),"Symmetry shape style");}SelectionMask mask{0,0,96,96,{}};mask.mask.resize(96*96,1);for(std::size_t i=0;i<mask.mask.size();++i)if(i%11==0)mask.mask[i]=0;doc.previewSelection(mask);const auto before=doc.canvasPixels();const auto history=doc.historySize();CanvasRenderer cache;
+   require(doc.beginShapePreview(),"Symmetry shape capture");ShapeSpec spec;spec.kind=kind;spec.bounds={4,8,37,29};spec.start={-3,4};spec.end={54,37};spec.strokeWidth=3;spec.brush={16,53,BrushShape::Round};
+   for(int i=0;i<3;++i){spec.bounds.x+=3;spec.end.x+=3;doc.updateShapePreview(spec,0x8055bb22);CanvasRenderer fresh;require(selectionRendered(doc,cache)==selectionRendered(doc,fresh),"Symmetry shape cached preview differs");}
+   const auto displayed=selectionRendered(doc,cache);require(doc.commitShapePreview(),"Symmetry shape commit");const auto actual=doc.canvasPixels();if(reference){expected=actual;expectedDisplay=displayed;}else require(actual==expected&&displayed==expectedDisplay,"Symmetry shape alpha/display changed");require(doc.historySize()==history+1,"Symmetry shape history");doc.undo();require(doc.canvasPixels()==before,"Symmetry shape Undo");doc.redo();require(doc.canvasPixels()==actual,"Symmetry shape Redo");require(doc.beginShapePreview(),"Symmetry shape recapture");doc.updateShapePreview(spec,0);doc.cancelShapePreview();require(doc.canvasPixels()==actual,"Symmetry shape cancel");
+  }
+ }
+ selectionReference(false);std::cout<<"symmetry_shape20_line_rectangle_ellipse_alpha_styles_repeat_live_undo_redo=pass\n";
+}
+static void selectionLargePerformance(){
+ const bool copyCheck=std::getenv("MOONSPRITE_SELECTION_LARGE_COPY_CHECK")!=nullptr;
+ for(int scenario:{0,1,2,3,4,5,6})for(int mode:{0,1,2,3,4}){
+  if(copyCheck&&(scenario!=4||mode!=0))continue;
+  std::vector<Pixel> expected;std::optional<SelectionMask> expectedMask;
+  for(bool reference:{true,false,false,true}){selectionReference(reference);auto owned=std::make_unique<Document>(selectionScenario(copyCheck?1024:384,scenario));auto& doc=*owned;SelectionMask mask{64,72,192,144,{}};mask.mask.resize(192*144,1);for(int y=1;y<143;++y)for(int x=1;x<191;++x)if((x+y)%11==0)mask.mask[y*192+x]=0;if(copyCheck){mask={96,112,512,384,{}};mask.mask.resize(512*384,1);for(int y=1;y<383;++y)for(int x=1;x<511;++x)if((x+y)%11==0)mask.mask[y*512+x]=0;}doc.previewSelection(mask);
+   const auto captureStart=Clock::now();require(doc.beginSelectionContentMove(false,false,0,0,Point{copyCheck?160:110,copyCheck?180:120},scenario==4&&mode==0,scenario==4&&mode==1,scenario==4&&mode==2,scenario==4&&mode==3),"Large selection capture");const auto captureMs=std::chrono::duration<double,std::milli>(Clock::now()-captureStart).count();auto target=*doc.floatingTransform();if(mode==0){target.x+=copyCheck?45:17;target.y+=copyCheck?33:13;}if(mode==1){target.width=256;target.height=210;}if(mode==2)target.angle=33;if(mode==3)target.shearX=40;if(mode==4)target.quad=std::array<TransformPoint,4>{{{62,70},{280,60},{292,280},{49,250}}};
+   const auto start=Clock::now();doc.transformFloatingPaste(target,false);const auto updateMs=std::chrono::duration<double,std::milli>(Clock::now()-start).count();const auto selected=doc.selection();const auto renderStart=Clock::now();std::vector<Pixel> overlay;if(doc.floatingDeferred())overlay=doc.floatingOverlayRegion(copyCheck?PixelRegion{64,64,800,700}:PixelRegion{32,32,320,320});else overlay=doc.canvasPixels();const auto renderMs=std::chrono::duration<double,std::milli>(Clock::now()-renderStart).count();
+   if(expected.empty()){expected=overlay;expectedMask=selected;}else require(overlay==expected&&selectionEqual(selected,expectedMask),"Large selection reference mismatch");doc.cancelFloatingPaste();std::cout<<"selection_large scenario="<<scenario<<" mode="<<mode<<" reference="<<reference<<" capture_ms="<<captureMs<<" update_ms="<<updateMs<<" render_ms="<<renderMs<<std::endl;
+  }
+ }
+ selectionReference(false);std::cout<<"selection_large_35_scenarios_abba_exact_overlay_mask=pass\n";
+}
+static void selectionInteractionOracle(){
+ selectionMaskOracle();selectionRasterOracle();
+ for(int scenario=0;scenario<7;++scenario)for(int mode=0;mode<7;++mode)for(bool irregular:{false,true}){
+  std::vector<Pixel> expectedPixels;std::vector<gfx::Color> expectedDisplay;std::optional<SelectionMask> expectedMask;
+  for(bool reference:{true,false}){selectionReference(reference);auto owned=std::make_unique<Document>(selectionScenario(112,scenario));auto& doc=*owned;CanvasRenderer cache;const auto original=doc.canvasPixels();const auto displayBefore=selectionRendered(doc,cache);
+   SelectionMask selected{13,17,37,29,{}};if(irregular){selected.mask.resize(37*29);for(int y=0;y<29;++y)for(int x=0;x<37;++x)selected.mask[y*37+x]=(x+y)%7!=0;}
+   doc.previewSelection(selected);const auto history=doc.historySize();const bool copy=scenario%2==0;const bool symmetry=scenario==4||scenario==6;
+   require(doc.beginSelectionContentMove(copy,false,0,0,Point{23,25},symmetry&&mode==0,symmetry&&mode==1,symmetry&&mode==2,symmetry&&mode==3),"Selection scenario capture");
+   auto target=*doc.floatingTransform();target.x+=mode==0&&(scenario==2||scenario==6)?107:5;target.y+=7;
+   if(mode==1){target.width=53;target.height=43;}if(mode==2||mode==6)target.angle=33;if(mode==3){target.shearX=13.5;target.shearY=-2.25;}if(mode==4)target.quad=std::array<TransformPoint,4>{{{11.25,20.5},{58,16.25},{63.5,57},{9,51.25}}};if(mode==5){target.width=53;target.flipHorizontal=true;target.flipVertical=true;}
+   const auto start=Clock::now();
+   for(int step=0;step<3;++step){auto moved=target;moved.x+=step;if(moved.quad)for(auto& p:*moved.quad)p.x+=step;doc.transformFloatingPaste(moved,mode==6);const auto rendered=selectionRendered(doc,cache);CanvasRenderer fresh;require(rendered==selectionRendered(doc,fresh),"Selection incremental display differs from fresh");}
+   auto actualDisplay=selectionRendered(doc,cache);const auto mask=doc.selection();doc.commitFloatingPaste();const auto committedMask=doc.selection();const auto actualPixels=doc.canvasPixels();const bool recorded=doc.historySize()==history+1;require(recorded||doc.historySize()==history,"Selection scenario history count");
+   if(reference){expectedPixels=actualPixels;expectedDisplay=actualDisplay;expectedMask=mask;}else{require(actualPixels==expectedPixels&&actualDisplay==expectedDisplay&&selectionEqual(mask,expectedMask),"Selection scenario reference pixels/display/mask mismatch");}
+   if(recorded){doc.undo();require(doc.canvasPixels()==original&&selectionEqual(doc.selection(),selected),"Selection scenario Undo");doc.redo();require(doc.canvasPixels()==actualPixels&&selectionEqual(doc.selection(),committedMask),"Selection scenario Redo");}else require(actualPixels==original&&selectionEqual(committedMask,selected),"Unrecorded selection changed content");
+   require(doc.beginSelectionContentMove(copy),"Selection scenario cancel capture");auto cancel=*doc.floatingTransform();cancel.x+=3;doc.transformFloatingPaste(cancel,false);doc.cancelFloatingPaste();require(doc.canvasPixels()==actualPixels&&selectionEqual(doc.selection(),committedMask),"Selection scenario cancel");
+   std::cout<<"selection_scenario="<<scenario<<" mode="<<mode<<" irregular="<<irregular<<" reference="<<reference<<" elapsed_ms="<<std::chrono::duration<double,std::milli>(Clock::now()-start).count()<<"\n";
+  }
+ }
+ selectionReference(false);std::cout<<"selection_interaction_98_cases_live_cached_fresh_commit_cancel_undo_redo=pass\n";
+}
+
 int main(int argc,char* argv[]){try{
   auto system=os::System::make();system->setAppMode(os::AppMode::GUI);
   if(argc>1&&std::string(argv[1])=="--prepared-ink"){preparedInkOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--prepared-stroke"){preparedStrokeOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--coverage-cache"){coverageCacheOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--dynamic-cache"){dynamicOrbitOracle(true);dynamicCacheMixedOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--dynamic-span"){dynamicSpanOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--symmetry-mask-raster"){symmetryMaskRasterOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--symmetry-performance"){symmetryKernelOracle();symmetryImageStrokeOracle();symmetryShapeOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--selection-large"){selectionLargePerformance();return 0;}
+  if(argc>1&&std::string(argv[1])=="--selection-interaction"){selectionInteractionOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--dynamic-rows"){dynamicRowsOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--orbit-visitor"){orbitVisitorOracle();orbitStrokeOracle();orbitPreviewOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--style-region"){styleRegionOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--complex-span"){complexSpanOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--style-extrema"){styleExtremaOracle();return 0;}
+  if(argc>1&&std::string(argv[1])=="--style-saturation"){styleExtremaOracle(true);return 0;}
   if(argc>1&&std::string(argv[1])=="--styled-brush"){styledBrushFeedbackOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--styled-dirty"){disjointStyledDirtyOracle();return 0;}
   if(argc>1&&std::string(argv[1])=="--ui-repair"){strokeScreenDamageOracle();spatialDirtyOracle();disjointStyledDirtyOracle();absentGradientRenderOracle();return 0;}

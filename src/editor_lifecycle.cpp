@@ -316,7 +316,11 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     extractNameInput_=new PixelEntry(font_,skin_);addChild(extractNameInput_);extractNameInput_->setVisible(false);extractNameInput_->accept=[this]{resolve(true);};extractNameInput_->cancel=[this]{resolve(false);};
 
-    extractModeButton_=button(U"新建",[this]{PixelMenu menu(skin_);const char32_t* labels[]{U"新建",U"替换",U"追加"};for(int i=0;i<3;++i){std::u32string activeName;for(const auto& palette:storedPalettes_)if(palette.id==activeStoredPalette_)activeName=unicodeText(palette.name);auto item=new PixelMenuItem(font_,skin_,extractionModeText(*this,i,activeName));item->checked=[this,i]{return extractMode_==i;};item->Click.connect([this,i]{extractMode_=i;layoutModal();invalidate();});menu.addChild(item);}const auto at=extractModeButton_->bounds();menu.showPopup({at.x,at.y2()},display());});extractModeButton_->setVisible(false);
+    for(int i=0;i<int(extractModeButtons_.size());++i){
+      auto* mode=button(U"",[this,i]{extractMode_=i;layoutModal();invalidateRect(dialogDisplayBounds());});
+      mode->setVisible(false);
+      extractModeButtons_[i]=mode;
+    }
 
     createAdjustmentControls();
 
@@ -336,7 +340,7 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     createStoredPaletteControls();
 
-    for(int i=0;i<24;++i){auto b=button(U"",[]{});b->paletteCell=true;b->recentColorSwatch=true;b->setVisible(false);paletteSavePreview_.push_back(b);}
+    for(int i=0;i<24;++i){auto b=button(U"",[]{});b->paletteCell=true;b->setFocusStop(false);b->setVisible(false);paletteSavePreview_.push_back(b);}
 
     paletteInput_->accept=[this]{resolve(pending_==Pending::PaletteSave || pending_==Pending::BrushFolderName || pending_==Pending::PaletteName || pending_==Pending::PaletteExtract || pending_==Pending::LayerOpacity);};
 
@@ -346,11 +350,12 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     paletteInput_->blur=[this]{if(pending_==Pending::ColorRole) commitPaletteHex();else if(pending_==Pending::FrameDuration&&static_cast<FrameDurationPaletteEntry*>(paletteInput_)->durationMode)commitFrameDurationDraft();};
 
-    panelTabs_.push_back(button(U"颜色板",[this]{cancelStroke();refresh();}));
+    panelTabs_.push_back(button(U"色板",[this]{cancelStroke();refresh();}));
 
     panelTabs_[0]->context=[this]{showColumnContextMenu(Column::Palette);};
 
-    dockingTabs_[0]=panelTabs_[0];const char32_t* dockNames[]{U"颜色板",pickerColumnName(1),U"图层",U"预览",pickerColumnName(4),pickerColumnName(5),pickerColumnName(6),pickerColumnName(7),U"历史",U"参考图",U"数位板辅助",U"瓦片集",U"图案笔刷",U"实例图层"};
+    dockingTabs_[0]=panelTabs_[0];const char32_t* dockNames[]{U"色板",pickerColumnName(1),U"图层",U"预览",pickerColumnName(4),pickerColumnName(5),pickerColumnName(6),pickerColumnName(7),U"历史",U"参考图",U"数位板辅助",U"瓦片集",U"图案笔刷",U"实例图层",U"资源管理器"};
+    static_assert(std::size(dockNames)==panels::columnCount,"Every column requires an initial title");
 
     for(int id=1;id<panels::columnCount;++id)dockingTabs_[id]=button(dockNames[id],[this,id]{docking_.select(id);refresh();saveWorkspaceSizes();});
 
@@ -394,6 +399,35 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
       }
       return region;
     };setProperty(hostClip);
+    auto backdrop=std::make_shared<ui_motion::HostControlBackdrop>();
+    backdrop->paint=[this](ui::Widget& child,ui::Graphics& target,const gfx::Rect& damage){
+      if(pending_==Pending::None){
+        if(homeOpen_||advancedActive()||
+           (!dynamic_cast<PixelEntry*>(&child)&&!dynamic_cast<PixelDropdown*>(&child)&&!dynamic_cast<PixelSlider*>(&child)))return false;
+        const auto layout=workspaceLayout(uiLogical(clientBounds()));
+        if(!toDisplay({layout.workX,optionsTop(),layout.workW,Layout::optionsHeight}).contains(child.bounds()))return false;
+        ui::Graphics background(target.display(),base::AddRef(target.getInternalSurface()),bounds().x,bounds().y);
+        background.saveClip();
+        background.clipRect(gfx::Rect(damage).offset(-bounds().origin()));
+        {UiPaintScale scale(background);paintWorkLayer(background,uiLogical(clientBounds()));}
+        background.restoreClip();
+        return true;
+      }
+      if(!modalSurface_||!modalSurface_->isVisible()||!modalControl(&child))return false;
+      const auto frame=modalSurface_->bounds();
+      if(!frame.contains(damage)||!dialogFrameUnderlay(skin_,frame,gfx::Region(damage)).isEmpty())return false;
+      for(auto* sibling:children()){
+        if(sibling!=&child&&sibling!=modalSurface_&&sibling->bounds().intersects(damage)&&
+           sibling->isVisible()&&modalControl(sibling)&&!ui_motion::parentPainted(*sibling))return false;
+      }
+      ui::Graphics background(target.display(),base::AddRef(target.getInternalSurface()),bounds().x,bounds().y);
+      background.saveClip();
+      background.clipRect(gfx::Rect(damage).offset(-bounds().origin()));
+      paintDialog(background);
+      background.restoreClip();
+      return true;
+    };
+    setProperty(backdrop);
     modalSurface_=new FloatingColumnSurface;addChild(modalSurface_);
 
     modalSurface_->paint=[this](ui::Graphics& child){
@@ -512,13 +546,17 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
     brushRange_->changed=[this](int value){
 
-      auto& profile=currentTools().brushProfiles[currentTools().eraser?1:0];
-      auto& parameter=brushRangeOpacity_?profile.opacity:profile.size;
+      if(!brushRangeOpacity_){
+        setModifierBrushSize(value);
+        if(brushSizeInput_->hasFocus())brushSizeInput_->restoreNumericDraft();
+        return;
+      }
+      auto& parameter=currentTools().brushProfiles[currentTools().eraser?1:0].opacity;
       if(parameter==value)return;
       const auto previousPreview=brushPreviewDamage(paletteMousePosition_);
       parameter=value;
 
-      updatingBrushFields_=true;(brushRangeOpacity_?brushOpacityInput_:brushSizeInput_)->setText(std::to_string(value));updatingBrushFields_=false;
+      updatingBrushFields_=true;brushOpacityInput_->setText(std::to_string(value));updatingBrushFields_=false;
 
       saveBrushPreferences();
       const auto preview=previousPreview|brushPreviewDamage(paletteMousePosition_);
@@ -556,11 +594,11 @@ Editor::Editor(const PixelFont& font,Skin& skin,std::filesystem::path assets,std
 
       entry->menuMarks=&toolIcons_;
 
-      entry->available=[this,enabled,id]{return pending_==Pending::None && (documentOpen_ && !homeOpen_ || id=="openScriptFolder" || id=="diagnostics" || id=="userGuide" || id=="tips" || id=="openComponentLibrary" || id=="usageStatistics" || id=="openShortcutSettings" || id=="openPreferences" || id=="newDocument" || id=="openDocument" || id=="importSpriteSheet" || id=="pasteAsNewDocument" || id=="openAbout" || id=="openLatestRelease" || id=="closeWindow" || id.find("toggle")==0) && (!enabled || enabled());};
+      entry->available=[this,enabled,id]{return pending_==Pending::None && (documentOpen_ && !homeOpen_ || id=="openScriptFolder" || id=="diagnostics" || id=="tips" || id=="openComponentLibrary" || id=="usageStatistics" || id=="openShortcutSettings" || id=="openPreferences" || id=="newDocument" || id=="openDocument" || id=="importSpriteSheet" || id=="pasteAsNewDocument" || id=="openAbout" || id=="openLatestRelease" || id=="closeWindow" || id.find("toggle")==0) && (!enabled || enabled());};
 
       entry->checked=std::move(checked);
 
-      entry->Click.connect([this,entry,action,id]{if(entry->available()) {if(id!="undo"&&id!="redo"&&id!="pasteAsNewDocument"&&id!="openAbout"&&id!="openLatestRelease"&&id!="userGuide"&&id!="tips"&&id!="openComponentLibrary"&&!gradientIoCommand(id))cancelStroke();const auto started=std::chrono::steady_clock::now();diagnostics::recordGlobal("operation-start","menu."+id);try{action();}catch(const std::exception& e){diagnostics::recordGlobal("error","menu."+id,{{"message",std::string(e.what())}});throw;}catch(...){diagnostics::recordGlobal("error","menu."+id,{{"message",std::string("non-standard exception")}});throw;}const double duration=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();diagnostics::recordGlobal("operation-end","menu."+id,{{"outcome",std::string("ok")},{"durationMs",duration}});if(duration>=5000)diagnostics::recordGlobal("operation-slow","menu."+id,{{"durationMs",duration}});refresh();}});
+      entry->Click.connect([this,entry,action,id]{if(entry->available()) {if(id!="undo"&&id!="redo"&&id!="pasteAsNewDocument"&&id!="openAbout"&&id!="openLatestRelease"&&id!="tips"&&id!="openComponentLibrary"&&!gradientIoCommand(id))cancelStroke();const auto started=std::chrono::steady_clock::now();diagnostics::recordGlobal("operation-start","menu."+id);try{action();}catch(const std::exception& e){diagnostics::recordGlobal("error","menu."+id,{{"message",std::string(e.what())}});throw;}catch(...){diagnostics::recordGlobal("error","menu."+id,{{"message",std::string("non-standard exception")}});throw;}const double duration=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();diagnostics::recordGlobal("operation-end","menu."+id,{{"outcome",std::string("ok")},{"durationMs",duration}});if(duration>=5000)diagnostics::recordGlobal("operation-slow","menu."+id,{{"durationMs",duration}});refresh();}});
 
       menu->addChild(entry);menuItems_[id]=entry;
 
@@ -750,8 +788,7 @@ menuCommands_.bind("cut",{[this]{copyEditorClipboard(true);},[this]{if(celClipbo
 
 openScriptFolder_=[] {script::Service().openFolder();};
 menuCommands_.bind("openScriptFolder",{[this]{try{openScriptFolder_();}catch(const std::exception& e){status_=U"打开脚本文件夹失败："+unicodeText(e.what());invalidate();}},{},{}});
-menuCommands_.bind("userGuide",{[this]{showHelp(false,helpVerify_);},[this]{return pending_==Pending::None;},{}});
-menuCommands_.bind("tips",{[this]{showHelp(true,helpVerify_);},[this]{return pending_==Pending::None;},{}});
+menuCommands_.bind("tips",{[this]{showUsageTips();},[this]{return pending_==Pending::None;},{}});
 menuCommands_.bind("openProjectInfo",{[this]{showProjectInformation(projectInformationVerify_);},[this]{return pending_==Pending::None&&documentOpen_&&!homeOpen_;},{}});
 menuCommands_.bind("openLatestRelease",{[this]{showLatestRelease(0,releaseNotesVerify_);},[this]{return pending_==Pending::None;},{}});
 menuCommands_.bind("openAbout",{[this]{showAbout();},[this]{return pending_==Pending::None;},{}});
@@ -779,7 +816,7 @@ menuCommands_.bind("paste",{[this]{pasteEditorClipboard();},[this]{if(celClipboa
 
 std::function<void(PixelMenu*,const std::string&)> appendChildren=[&](PixelMenu* parent,const std::string& id){
 
- if(id=="recent"){recentMenu_=parent;updateRecentMenu();}else if(id=="scripts"){scriptsMenu_=parent;parent->OpenPopup.connect([this]{if(scripts_){updateScriptsMenu();}});auto empty=new PixelMenuItem(font_,skin_,U"没有可用脚本");empty->setEnabled(false);parent->addChild(empty);}
+ if(id=="recent"){recentMenu_=parent;updateRecentMenu();}else if(id=="scripts"){scriptsMenu_=parent;parent->OpenPopup.connect([this]{auto refresh=new ui::CallbackMessage([this]{if(scripts_)updateScriptsMenu();});refresh->setRecipient(manager());manager()->enqueueMessage(refresh);});auto empty=new PixelMenuItem(font_,skin_,U"没有可用脚本");empty->setEnabled(false);parent->addChild(empty);}
 
  for(const auto& e:menus::catalog())if(id==e.parent){
 
@@ -805,7 +842,7 @@ PixelMenu* fileMenu=nullptr;
 
 for(const auto& e:menus::catalog())if(!*e.parent){auto branch=group(e.title);branch->getOwnerMenuItem()->setId(e.id);registerMenuLanguage(*this,*static_cast<PixelMenuItem*>(branch->getOwnerMenuItem()),e.id,e.title);if(std::string(e.id)=="file")fileMenu=branch;appendChildren(branch,e.id);}
 
-    item(fileMenu,"recovery",U"恢复工程",U"",[this]{chooseRecovery();});
+
 
     menuItems_["new"]=menuItems_.at("newDocument");menuItems_["open"]=menuItems_.at("openDocument");
 
@@ -814,7 +851,7 @@ for(const auto& e:menus::catalog())if(!*e.parent){auto branch=group(e.title);bra
 
     auto preview=new DialogBackground<PreviewPanel>(font_,skin_,toolIcons_,currentDocument());configureDialogBackground(preview);configureDialogBackground(preview->closeButton());for(auto child:preview->children())if(auto action=dynamic_cast<DialogBackground<PixelButton>*>(child))configureDialogBackground(action);previewPanel_=preview;columnClose_[3]=preview->closeButton();addChild(previewPanel_);
 
-    initializeReferencePanel();initializeProjectRollback();
+    initializeReferencePanel();initializeFolderBrowser();initializeProjectRollback();
     createHistoryPanel();
     createTabletPanel();createTilesetPanel();createBrushLibraryPanel();initializeViewRotation();initializeQuickCommands();
     previewPanel_->configurePreviewSource([this]{const auto middle=canvasViewport().center();const auto at=canvasDocumentPoint(middle);return preview::Point{at.x,at.y};});
@@ -847,6 +884,7 @@ for(const auto& e:menus::catalog())if(!*e.parent){auto branch=group(e.title);bra
     previewPanel_->geometryChanged=[this]{saveWorkspaceSizes();updateNavigationCursor();};
 
     loadWorkspaceSizes();
+    if(folderBrowserOpen()) { initializeDocking();docking_.custom=true;docking_.select(14); }
     menuCommands_.bind("openComponentLibrary",{[this]{try{showComponentLibrary(font_,skin_,toolIcons_,assets_,display(),bounds(),helpVerify_);requestFocus();refresh();}catch(const std::exception& e){if(helpVerify_)throw;showSaveError(e);errorTitle_=U"无法打开组件库";refresh();}},[this]{return pending_==Pending::None;},{}});
     initializeWorkspacePresets();
     initializeShortcuts();
@@ -937,7 +975,7 @@ void Editor::initializeScripts(const std::filesystem::path& root){
   if(!smoke_){try{const auto directory=(root.empty()?script::executableDirectory():root)/"extensions";std::filesystem::create_directories(directory);extension::ensureBuiltinPackage(std::filesystem::canonical(directory),"moonsprite.pet.nailong",assets_/"bundled-extensions/pet-companion.msext");}catch(const std::exception& error){state->notifications.push_back(U"内置宠物扩展更新失败："+unicodeText(error.what()));}catch(const winrt::hresult_error& error){state->notifications.push_back(U"内置宠物扩展更新失败："+unicodeText(winrt::to_string(error.message())));}}
   state->menus=std::make_unique<ExtensionMenuAdapter>(font_,skin_,toolIcons_,this,menuBar_,palettePreferencePath().parent_path()/"extension-storage.json",[this]{return pending_==Pending::None;},[this]{return documentOpen_&&!homeOpen_;},[this]{return !scripts_||scripts_->client.busy()||!scripts_->queued.empty();},[this](const std::string& id){runScript(id);},[this]{layoutTopMenu(menuBar_->bounds());refresh();},[this](const std::u32string& error){status_=error;invalidate();});
   state->extensions=std::make_unique<extension::JsRuntimeHost>((root.empty()?script::executableDirectory():root)/"extensions",smoke_?root/"extension-runtime-storage.json":palettePreferencePath().parent_path()/"extension-storage.json",extensionWorkspaceServices(),extension::nativeHostServices([this](const winrt::hstring& message){status_=unicodeText(winrt::to_string(message));invalidate();}),[this](const std::string& id){auto status=[this](const winrt::hstring& message){status_=unicodeText(winrt::to_string(message));invalidate();};return diagnostics_?extension::nativeDiagnosticServices(diagnostics_,id,status):extension::DiagnosticServices{{},status,{}};},[weak=std::weak_ptr<ScriptState>(state)](auto host,const auto& token){if(auto live=weak.lock();live&&live->menus)live->menus->bindRuntime(std::move(host),token.extensionId,token.generation);},[weak=std::weak_ptr<ScriptState>(state)](const std::string& id){if(auto live=weak.lock();live&&live->menus)live->menus->unbindRuntime(id);},[this](const std::string& error){status_=U"扩展 Runtime："+unicodeText(error);invalidate();},[this]{return homeOpen_;},[this,root](const std::string& id,const extension::WindowDefinition& definition,extension::JsFormCallbacks callbacks)->std::unique_ptr<extension::JsFormPresentation>{if(definition.component==L"sprite")return makeNativeJsSprite(font_,skin_,*this,definition,std::move(callbacks));return std::make_unique<NativeJsForm>(font_,skin_,assets_,display(),smoke_?root:palettePreferencePath().parent_path(),id,definition,std::move(callbacks));});
-  auto bridge=std::make_shared<NativeExtensionBridge>();bridge->accepts=[weak=std::weak_ptr<ScriptState>(state)](const std::string& path){auto live=weak.lock();return live&&live->extensions&&live->extensions->acceptsFile(path);};bridge->route=[weak=std::weak_ptr<ScriptState>(state)](auto paths,auto done){if(auto live=weak.lock();live&&live->extensions)live->extensions->routeFiles(std::move(paths),std::move(done));};bridge->publish=[weak=std::weak_ptr<ScriptState>(state)](const auto& event){if(auto live=weak.lock();live&&live->extensions)live->extensions->publish(event);};setProperty(bridge);
+  auto bridge=std::make_shared<NativeExtensionBridge>();bridge->accepts=[weak=std::weak_ptr<ScriptState>(state)](const std::string& path){auto live=weak.lock();return live&&live->extensions&&live->extensions->acceptsFile(path);};bridge->route=[weak=std::weak_ptr<ScriptState>(state)](auto paths,auto done){if(auto live=weak.lock();live&&live->extensions)live->extensions->routeFiles(std::move(paths),std::move(done));};bridge->publish=[weak=std::weak_ptr<ScriptState>(state)](const auto& event){if(auto live=weak.lock();live&&live->extensions)live->extensions->publish(event);};bridge->exportOptions=[weak=std::weak_ptr<ScriptState>(state)]{if(auto live=weak.lock();live&&live->extensions)return live->extensions->exportOptions();return std::vector<extension::ExportDialogOption>{};};bridge->setExportOption=[weak=std::weak_ptr<ScriptState>(state)](const auto& owner,const auto& id,bool value){if(auto live=weak.lock();live&&live->extensions)live->extensions->setExportOption(owner,id,value);};setProperty(bridge);
   state->extensionInput=std::make_unique<ExtensionInputObserver>(display(),[weak=std::weak_ptr<ScriptState>(state)](bool pointer){if(auto live=weak.lock();live&&live->extensions)live->extensions->interaction(pointer);});
   state->timer.Tick.connect([this]{pumpScripts();});state->timer.start();publishExtensionState();updateScriptsMenu();
  }catch(const std::exception& e){stopScripts();status_=U"脚本初始化失败："+unicodeText(e.what());invalidate();}
@@ -976,10 +1014,15 @@ void Editor::pumpScripts(){
  if(identity!=currentDocument().identity()||content!=currentDocument().contentRevision()||history!=currentDocument().historyRevision()||overlay!=currentDocument().floatingOverlayRevision()||frame!=currentDocument().frame().id||layer!=currentDocument().layer().id)refresh();
 }
 void Editor::updateScriptsMenu(){
- if(!scriptsMenu_||!scripts_)return;auto& client=scripts_->client;if(!scripts_->publishingMenu)client.refresh();scripts_->menuRevision=client.listingRevision();auto folderItem=menuItems_.at("openScriptFolder");auto children=scriptsMenu_->children();for(auto child:children){scriptsMenu_->removeChild(child);if(child!=folderItem)delete child;}
+ if(!scriptsMenu_||!scripts_)return;auto& client=scripts_->client;if(!scripts_->publishingMenu)client.refresh();scripts_->menuRevision=client.listingRevision();auto folderItem=menuItems_.at("openScriptFolder");
  if(scripts_->menus)scripts_->menus->request(client.extensionsJson());
  if(scripts_->extensions){scripts_->extensions->observeEditor(extensionEditorSnapshot());scripts_->extensions->reconcile(client.extensionsJson(),client.listingRevision());}
  using namespace winrt::Windows::Data::Json;JsonArray list;for(auto value:JsonArray::Parse(winrt::to_hstring(client.scriptsJson())))if(!scripts_->menus||!scripts_->menus->placed(winrt::to_string(value.GetObject().GetNamedString(L"id"))))list.Append(value);
+ struct Listing:ui::Property{std::string value;explicit Listing(std::string v):ui::Property("moonsprite.script-menu-listing"),value(std::move(v)){}};
+ const auto signature=winrt::to_string(list.Stringify())+(client.loadFailed()?"failed":"ready");
+ if(auto old=std::dynamic_pointer_cast<Listing>(scriptsMenu_->getProperty("moonsprite.script-menu-listing"));old&&old->value==signature){if(!list.Size())if(auto row=dynamic_cast<PixelMenuItem*>(scriptsMenu_->children().front())){row->setCaption(client.loading()?U"正在加载脚本…":client.loadFailed()?U"脚本列表读取失败":U"没有可用脚本");}return;}
+ scriptsMenu_->setProperty(std::make_shared<Listing>(signature));
+ auto children=scriptsMenu_->children();for(auto child:children){scriptsMenu_->removeChild(child);if(child!=folderItem)delete child;}
  if(client.loadFailed()||!list.Size()){auto empty=new PixelMenuItem(font_,skin_,client.loading()?U"正在加载脚本…":client.loadFailed()?U"脚本列表读取失败":U"没有可用脚本");empty->setEnabled(false);scriptsMenu_->addChild(empty);}
  else for(const auto& value:list){auto entry=value.GetObject();const auto id=winrt::to_string(entry.GetNamedString(L"id"));auto row=new PixelMenuItem(font_,skin_,unicodeText(winrt::to_string(entry.GetNamedString(L"name"))));row->available=[this]{return scripts_&&!scripts_->client.busy()&&scripts_->queued.empty()&&documentOpen_&&!homeOpen_&&pending_==Pending::None;};row->setId(id.c_str());row->Click.connect([this,id]{runScript(id);});scriptsMenu_->addChild(row);}
  scriptsMenu_->addChild(new PixelMenuSeparator(skin_));scriptsMenu_->addChild(folderItem);
@@ -1057,8 +1100,18 @@ void Editor::smokeScriptEntry(){
  using namespace winrt::Windows::Data::Json;
  smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;currentPlayback().playing=false;replaceDocumentForSmoke(std::move(*std::make_unique<Document>(3,1)));refresh();const bool helloRuntime=std::wstring(GetCommandLineW()).find(L"--hello-runtime-only")!=std::wstring::npos;const bool petModule=std::wstring(GetCommandLineW()).find(L"--pet-module-only")!=std::wstring::npos;const bool indexedLifecycle=std::wstring(GetCommandLineW()).find(L"--indexed-lifecycle-only")!=std::wstring::npos;const bool indexedCreation=std::wstring(GetCommandLineW()).find(L"--indexed-creation-only")!=std::wstring::npos;const auto root=script::executableDirectory()/(helloRuntime?"hello-runtime-test-owned-"+std::to_string(GetTickCount64()):petModule?"pet-module-test-owned-"+std::to_string(GetTickCount64()):indexedCreation?"indexed-creation-test-owned-"+std::to_string(GetTickCount64()):indexedLifecycle?"indexed-lifecycle-test-owned-"+std::to_string(GetTickCount64()):"script-entry-test-owned");std::filesystem::create_directories(root/"scripts");std::ofstream(root/"test-owned.marker")<<"script entry fixture";std::ofstream(root/"scripts/entry.lua")<<"app.activeImage:drawPixel(1,0,0xff123456); print('entry'); local d=Dialog('Entry'); d:button{id='done',text='Done',onclick=function() app.activeImage:drawPixel(2,0,0xffabcdef); d:close() end}; d:show{wait=false}";
  if(petModule){std::filesystem::create_directories(root/"extensions");extension::ensureBuiltinPackage(root/"extensions","moonsprite.pet.nailong",assets_/"bundled-extensions/pet-companion.msext");extension::RuntimeDirectory::setEnabled(root/"extensions","moonsprite.pet.nailong",false);}
+
  if(helloRuntime){const auto target=root/"extensions/com.example.hello-runtime";std::filesystem::create_directories(target);std::filesystem::copy(assets_/"examples/hello-runtime",target,std::filesystem::copy_options::recursive|std::filesystem::copy_options::overwrite_existing);extension::RuntimeDirectory::setEnabled(root/"extensions","com.example.hello-runtime",true);}
  brushLibraryTestDirectory_=root/"brushes";initializeScripts(root);if(!scripts_)throw std::runtime_error("Script initialization failed");const bool operationOnly=std::wstring(GetCommandLineW()).find(L"--operation-events-only")!=std::wstring::npos;if(std::wstring(GetCommandLineW()).find(L"--sprite-ui-only")!=std::wstring::npos){checkNativeJsSprites(font_,skin_,*this,root);stopScripts();return;}
+
+ if(std::wstring(GetCommandLineW()).find(L"--script-menu-only")!=std::wstring::npos){
+  auto await=[&]{const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);do{pumpScripts();manager()->dispatchMessages();std::this_thread::yield();}while(scripts_->client.loading()&&std::chrono::steady_clock::now()<until);if(scripts_->client.loading())throw std::runtime_error("Script menu discovery timeout");};await();updateScriptsMenu();await();
+  auto owner=scriptsMenu_->getOwnerMenuItem();if(!owner)throw std::runtime_error("Script submenu owner missing");
+  if(auto parent=dynamic_cast<ui::Menu*>(owner->parent());parent&&parent->getOwnerMenuItem()){auto top=parent->getOwnerMenuItem();top->openSubmenu();ui::MessageLoop loop(manager());const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);while(!top->hasSubmenuOpened()&&std::chrono::steady_clock::now()<until)loop.pumpMessages();}
+  owner->openSubmenu();{ui::MessageLoop loop(manager());const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);while(!owner->hasSubmenuOpened()&&std::chrono::steady_clock::now()<until)loop.pumpMessages();}
+  if(!owner->hasSubmenuOpened())throw std::runtime_error("Script submenu failed opening");auto first=scriptsMenu_->children().front();scriptsMenu_->OpenPopup();manager()->dispatchMessages();await();if(!owner->hasSubmenuOpened()||scriptsMenu_->children().front()!=first)throw std::runtime_error("Hover refresh dismissed or rebuilt stable script menu");
+  owner->getSubmenuContainer()->cancelMenuLoop();manager()->dispatchMessages();if(menuItems_.count("recovery"))throw std::runtime_error("Removed File recovery entry retained");stopScripts();return;
+ }
 
  if(helloRuntime){
   auto require=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};
@@ -1269,6 +1322,7 @@ void Editor::smokeScriptEntry(){
  menuOwner->openSubmenu();
  {ui::MessageLoop loop(ui::Manager::getDefault());const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);while(!menuOwner->hasSubmenuOpened()&&std::chrono::steady_clock::now()<until)loop.pumpMessages();}
  if(!menuOwner->hasSubmenuOpened())throw std::runtime_error("Script menu popup did not open");
+ auto stableRow=scriptsMenu_->children().front();scriptsMenu_->OpenPopup();awaitMenu();if(!menuOwner->hasSubmenuOpened()||scriptsMenu_->children().front()!=stableRow)throw std::runtime_error("Hover script refresh destroyed or dismissed unchanged popup");
  std::ofstream(root/"scripts/live-popup.lua")<<"return 2";scriptsMenu_->OpenPopup();awaitMenu();auto* added=scriptsMenu_->findItemById("live-popup.lua");if(!added||added->bounds().isEmpty()||!scriptsMenu_->bounds().contains(added->bounds()))throw std::runtime_error("Open popup did not lay out discovered item");
  menuOwner->getSubmenuContainer()->cancelMenuLoop();{ui::MessageLoop loop(ui::Manager::getDefault());const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);while(menuOwner->hasSubmenuOpened()&&std::chrono::steady_clock::now()<until)loop.pumpMessages();}if(menuOwner->hasSubmenuOpened())throw std::runtime_error("Script menu popup did not close");
  scripts_->runtime.remove("live-popup.lua").get();

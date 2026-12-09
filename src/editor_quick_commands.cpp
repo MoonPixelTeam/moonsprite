@@ -8,6 +8,7 @@
 #include "native_ui_content_motion.h"
 #include "ui/message_loop.h"
 #include "native_extension_bridge.h"
+#include "image_resize.h"
 #include "image_resize_task.h"
 #include "ui_frame_capture.h"
 #include "quick_command_metadata.h"
@@ -272,7 +273,17 @@ void Editor::smokeQuickCommands(){
  quickBarsDraft_=quickBarsConfig_;syncQuickPreferenceValues();quickPreferenceChanged("quickCommands.bar0.name","Custom");quickPreferenceChanged("quickCommands.bar0.edge","2");if(quickBarsDraft_[0].name!=u"Custom"||quickBarsDraft_[0].edge!=quick::Edge::Bottom)throw std::runtime_error("Quick preference wiring");
 
  replaceDocumentForSmoke(Document(4,4));currentDocument().fillSelectionOrCanvas(0xff123456);currentDocument().selectAllPixels();refresh();const auto selected=currentDocument().selection();const auto history=currentDocument().historySize();runQuickCommand("canvasMirrorHorizontal",false);if(!currentView().rotation.mirrorX||currentDocument().historySize()!=history||!currentDocument().selection())throw std::runtime_error("Quick mirror affected pixels/history/selection");runQuickCommand("canvasMirrorHorizontal",false);
- std::vector<Pixel> pixels(24*16);for(int y=0;y<16;++y)for(int x=0;x<24;++x)pixels[y*24+x]=((x/4+y/4)%2)?0xff112233:0xff445566;replaceDocumentForSmoke(Document::fromImage(24,16,pixels,U"快捷倍率"));refresh();runQuickCommand("detectImageScale",false);waitImageResizeForSmoke();if(currentDocument().width()!=6||currentDocument().height()!=4||currentDocument().historySize()!=1||pending_!=Pending::None)throw std::runtime_error("Quick detection direct resize");currentDocument().undo();if(currentDocument().pixels()!=pixels)throw std::runtime_error("Quick detection undo");
+ std::vector<Pixel> source(6*4);
+ for(int y=0;y<4;++y)for(int x=0;x<6;++x)source[y*6+x]=((x+y)%2)?0xff112233:0xffdce3ef;
+ for(const auto interpolation:{ImageInterpolation::Nearest,ImageInterpolation::Smooth}){
+  const auto pixels=resizeImagePixels(source,6,4,24,16,interpolation);
+  replaceDocumentForSmoke(Document::fromImage(24,16,pixels,U"快捷倍率"));
+  refresh();runQuickCommand("detectImageScale",false);waitImageResizeForSmoke();
+  if(currentDocument().width()!=6||currentDocument().height()!=4||currentDocument().historySize()!=1||pending_!=Pending::None)
+   throw std::runtime_error("Quick detection direct resize");
+  currentDocument().undo();
+  if(currentDocument().pixels()!=pixels)throw std::runtime_error("Quick detection undo");
+ }
 
  std::function<void()> held;imageResizeExecutor_=[&](std::function<void()> work){held=std::move(work);};runQuickCommand("detectImageScale",false);for(int i=0;i<1000&&!held;++i)tickImageResize();if(!held)throw std::runtime_error("Quick detection worker not queued");const auto beforeCancel=currentDocument().historySize();ui::KeyMessage escape(ui::kKeyDownMessage,ui::kKeyEsc,ui::kKeyNoneModifier,0,0);onProcessMessage(&escape);held();if(imageResizeTask_||quickResize_||currentDocument().historySize()!=beforeCancel)throw std::runtime_error("Quick detection cancel history");imageResizeExecutor_={};
  quickBarsConfig_[0].edge=quick::Edge::Top;refresh();manager()->invalidate();manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();writeSmokeFrame(display()->nativeSurface().get(),assets_.parent_path()/"quick-command-bar.bmp");quickBarsConfig_=saved;refresh();

@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "folder_browser_panel.h"
 #include "layer_style_sampler.h"
 #include "panel_language.h"
 #include "loop_number_entry.h"
@@ -286,7 +287,7 @@ void Editor::focusOverlayAt(gfx::Point point){
 
     const int id=topFloatingColumnAt(point);const bool dialog=pending_!=Pending::None && dialogDisplayBounds().contains(point);
 
-    if(dialog){dialogFocus_=++overlayClock_;raiseDockWidgets();invalidate();return;}
+    if(dialog){if(pending_==Pending::PaletteSave)return;dialogFocus_=++overlayClock_;raiseDockWidgets();invalidate();return;}
 
     if(pending_==Pending::None && id>=0){for(int tab:docking_.groups[docking_.groupOf(id)].tabs)floatingFocus_[tab]=++overlayClock_;raiseFloatingAt(point);raiseDockWidgets();invalidate();}
 
@@ -304,6 +305,7 @@ int Editor::widgetColumn(ui::Widget* w)const{
 
     if(w==freeTileInstanceSettings_||(freeTileInstancesPanel_&&freeTileInstancesPanel_->owns(w)))return freeTileInstancesSeparate_?13:2;
     if(previewPanel_&&previewPanel_->owns(w))return 3;
+    if(folderBrowser_&&folderBrowser_->owns(w))return 14;
     if(referencePanel_&&referencePanel_->owns(w))return 9;
     if(tilesetPanel_&&(tilesetPanel_->owns(w)||w==tilesetDelete_||w==tilesetAdd_))return 11;
     if(brushLibraryPanel_&&(brushLibraryPanel_->owns(w)||std::find(brushLibraryActions_.begin(),brushLibraryActions_.end(),w)!=brushLibraryActions_.end()))return 12;
@@ -444,6 +446,7 @@ void Editor::raiseDockWidgets() {
 
       if(id==(freeTileInstancesSeparate_?13:2)){raise(freeTileInstancesPanel_);raise(freeTileInstanceSettings_);}
       if(id==3)raise(previewPanel_);
+      if(id==14)raise(folderBrowser_);
       if(id==9)raise(referencePanel_);
       if(id==10)raise(tabletPanel_);if(id==11){raise(tilesetPanel_);if(tilesetPanel_)raise(tilesetPanel_->paintAction());raise(tilesetAdd_);raise(tilesetDelete_);}if(id==12){raise(brushLibraryPanel_);for(auto b:brushLibraryActions_)raise(b);}
       if(id==8){raise(historyList_);raise(historySettings_);}
@@ -596,6 +599,7 @@ void Editor::moveFloatingWidgets(int id,gfx::Point delta){
       if(column==2){add(timelineHorizontal_);add(timelineVertical_);}
 
       if(column==3)add(previewPanel_);
+      if(column==14)add(folderBrowser_);
       if(column==9)add(referencePanel_);
       if(column==10)add(tabletPanel_);if(column==11){add(tilesetPanel_);if(tilesetPanel_)add(tilesetPanel_->paintAction());add(tilesetAdd_);add(tilesetDelete_);}if(column==12){add(brushLibraryPanel_);for(auto b:brushLibraryActions_)add(b);}
       if(column==8){add(historyList_);add(historySettings_);}
@@ -637,20 +641,11 @@ void Editor::moveFloatingWidgets(int id,gfx::Point delta){
     };
 
     const auto oldDrawable=visibleRegion();
-    gfx::Region reusable;
-    if(display()&&!display()->nativeWindow()->gpuAcceleration()&&
-       std::none_of(docking_.groups[group].tabs.begin(),docking_.groups[group].tabs.end(),
-         [this](int column){return ui_motion::enteringColumn(*this,column);})){
-      reusable=oldDrawable;
-      reusable-=getUpdateRegion();
-      reusable-=display()->getInvalidRegion();
-      const auto excludeDirty=[&](const auto& visit,ui::Widget* widget)->void{
-        if(reusable.isEmpty()||widget->hasFlags(ui::HIDDEN))return;
-        reusable-=widget->getUpdateRegion();
-        for(auto* child:widget->children())visit(visit,child);
-      };
-      for(auto* widget:widgets)excludeDirty(excludeDirty,widget);
-    }
+    SurfaceTranslation translation(display(),oldDrawable);
+    translation.exclude(getUpdateRegion());
+    auto* shell=id==3?static_cast<ui::Widget*>(previewPanel_):static_cast<ui::Widget*>(floatingSurfaces_[id]);
+    if(shell)translation.exclude(dialogFrameUnderlay(skin_,shell->bounds(),oldDrawable,"column_frame"));
+    for(auto* widget:widgets)translation.excludeDirty(*widget);
 
     if(std::find(widgets.begin(),widgets.end(),paletteSelectionOverlay_)!=widgets.end()){paletteSelectionBorder_.offset(delta);for(auto& edge:paletteSelectionEdges_){edge.border.offset(delta);edge.clip.offset(delta);for(auto& piece:edge.pieces)piece.offset(delta);}}
 
@@ -667,18 +662,9 @@ void Editor::moveFloatingWidgets(int id,gfx::Point delta){
     gfx::Region damage;
     damage.createSubtraction(oldDrawable,newDrawable);
 
-    // Reuse the intersection at both positions, excluding pending paint.
-    // If a control is dirty, the rest of the surface can still be transferred.
-    auto source=newDrawable;
-    source.offset(-delta.x,-delta.y);
-    reusable&=source;
-    if(!reusable.isEmpty()){
-      ui::move_region(display(),reusable,delta.x,delta.y);
-      ++panelBlitMoves_;
-    }
-    source-=reusable;
-    source.offset(delta.x,delta.y);
-    damage|=source;
+    bool copied=false;
+    damage|=translation.repaint(newDrawable,delta,&copied);
+    if(copied)++panelBlitMoves_;
     invalidateRegion(damage);
 
     ++panelGeometryUpdates_;
@@ -686,22 +672,6 @@ void Editor::moveFloatingWidgets(int id,gfx::Point delta){
   }
 
 void Editor::layoutGestureColumns(int id,bool all,const panels::Geometry* previous){
-    for(auto* control:children()){
-      if(control->hasProperty(ControlUnderlay::key)||
-         (!dynamic_cast<PixelEntry*>(control)&&!dynamic_cast<PixelDropdown*>(control)&&!dynamic_cast<PixelSlider*>(control)))continue;
-      control->setProperty(std::make_shared<ControlUnderlay>([this,control](ui::Graphics& target){
-        if(homeOpen_||pending_!=Pending::None||advancedActive())return false;
-        const auto layout=workspaceLayout(uiLogical(clientBounds()));
-        if(!toDisplay({layout.workX,optionsTop(),layout.workW,Layout::optionsHeight}).contains(control->bounds()))return false;
-        ui::Graphics background(target.display(),base::AddRef(target.getInternalSurface()),bounds().x,bounds().y);
-        background.saveClip();
-        background.clipRect(target.getClipBounds().offset(control->bounds().origin()-bounds().origin()));
-        {UiPaintScale scale(background);paintWorkLayer(background,uiLogical(clientBounds()));}
-        background.restoreClip();
-        return true;
-      }));
-    }
-
     if(all){
       const auto& before=*previous;
       const auto after=columnGeometry(uiLogical(clientBounds()));
@@ -730,8 +700,6 @@ void Editor::layoutGestureColumns(int id,bool all,const panels::Geometry* previo
         layoutDocumentPanes();
         if(before.canvas.x!=after.canvas.x||before.canvas.w!=after.canvas.w)
           layoutToolOptions();
-        // Dock resizing changes the visible crop, not the artwork transform.
-        layoutCanvasScrollBars();
         damage|=gfx::Region(coverage);
       }
       if(damage.isEmpty())return;
@@ -740,16 +708,21 @@ void Editor::layoutGestureColumns(int id,bool all,const panels::Geometry* previo
     }else{
       const auto r=columnGeometry(uiLogical(clientBounds())).panel[id];
       const auto frame=toDisplay({r.x,r.y,r.w,r.h});
+      const auto old=previous->panel[id];
+      const auto oldFrame=toDisplay({old.x,old.y,old.w,old.h});
+      const auto coverage=oldFrame.createUnion(frame);
       {
-        const ScopedGeometryDamage damage(frame);
+        const ScopedGeometryDamage damage(coverage);
         if(auto* surface=floatingSurfaces_[id];surface&&surface->isVisible()&&surface->bounds()!=frame)
           surface->setBounds(frame);
         layoutPanelTabs(id);
         if(id==0||panels::isPicker(id))layoutPalette(id);
         if(id==2)layoutLayers();
+        raiseDockWidgets();
       }
-      raiseDockWidgets();
-      invalidateRect(frame);
+      gfx::Region damage(oldFrame);
+      damage|=gfx::Region(frame);
+      invalidateRegion(damage);
     }
 
     ++panelGeometryUpdates_;
@@ -793,12 +766,20 @@ void Editor::updatePanelGesture(gfx::Point pointer) {
       int actions=0;for(auto child:children())if(auto b=dynamic_cast<PixelButton*>(child);b&&b->isVisible()&&b->columnHeaderAction&&widgetColumn(b)==d.id)actions+=UiSpacing::iconSize-1;
       if(d.id==3&&previewPanel_)for(auto child:previewPanel_->children())if(auto b=dynamic_cast<PixelButton*>(child);b&&b->isVisible())actions+=UiSpacing::iconSize-1;
       if(d.id==9&&referencePanel_)for(auto b:referencePanel_->headerActions())if(b->isVisible())actions+=UiSpacing::iconSize-1;
+      if(d.id==14&&folderBrowser_)for(auto b:folderBrowser_->headerActions())if(b->isVisible())actions+=UiSpacing::iconSize-1;
       const int title=d.id==2?0:font_.measure(panelLanguageName(*this,d.id));
       const gfx::Size minimum(std::max(d.id==2?180:96,title+actions+12),ColumnChrome::headerHeight+2+2*textControlHeight+6);
-      const auto area=floatingArea(rc);const auto adjusted=resizedPanel(gfx::Rect(d.start.x,d.start.y,d.start.w,d.start.h),gfx::Point(delta.x/uiScale,delta.y/uiScale),d.edges,gfx::Rect(area.x,area.y,area.w,area.h),minimum);auto& group=docking_.groups[docking_.groupOf(d.id)];const panels::Rect next{adjusted.x,adjusted.y,adjusted.w,adjusted.h};const auto previous=columnGeometry(uiLogical(clientBounds())).panel[d.id];if(previous==next)return;group.floating=next;group.floatingArea=floatingArea(rc);docking_.custom=true;layoutGestureColumns(d.id,false);
-      gfx::Region exposed(toDisplay({previous.x,previous.y,previous.w,previous.h}));
-      exposed-=gfx::Region(toDisplay({next.x,next.y,next.w,next.h}));
-      if(!exposed.isEmpty())invalidateRegion(exposed);
+      const auto area=floatingArea(rc);
+      const auto adjusted=resizedPanel({d.start.x,d.start.y,d.start.w,d.start.h},
+        {delta.x/uiScale,delta.y/uiScale},d.edges,{area.x,area.y,area.w,area.h},minimum);
+      auto& group=docking_.groups[docking_.groupOf(d.id)];
+      const panels::Rect next{adjusted.x,adjusted.y,adjusted.w,adjusted.h};
+      const auto previous=columnGeometry(uiLogical(clientBounds()));
+      if(previous.panel[d.id]==next)return;
+      group.floating=next;
+      group.floatingArea=area;
+      docking_.custom=true;
+      layoutGestureColumns(d.id,false,&previous);
       return;
     }
 
@@ -943,6 +924,7 @@ bool Editor::processPanelGesture(ui::Message* msg) {
     if(msg->type()!=ui::kMouseDownMessage || homeOpen_)return false;
 
     const auto mouse=static_cast<ui::MouseMessage*>(msg);focusOverlayAt(mouse->position());
+    if(nativeActionOwnsPoint(frontWidgetAt(mouse->position(),false),mouse->position()))return false;
 
     if(pending_!=Pending::None)return false;
 
@@ -1003,7 +985,7 @@ void Editor::buildColumnContextMenu(PixelMenu& menu,Column column) {
 
     if(int(column)==13){add(preferenceMessage(*this,U"freeTiles.instanceLayerSettings"),"properties",[this]{showFreeTileInstancePanelSettings();});menu.addChild(new PixelMenuSeparator(skin_));}
     if(int(column)==11){auto item=add(preferenceMessage(*this,U"tileset.clearUnused"),"delete",[this]{if(currentDocument().layer().kind=="free-tile"){tilesetPanel_->cancelPending();if(currentDocument().clearUnusedTilesetTiles(tilesetPanel_->selectedTilesetId()))refresh();}else tilesetPanel_->clearUnused();});item->setEnabled(pending_==Pending::None&&tilesetPanel_&&(tilesetPanel_->canManage()||tilesetPanel_->canAddSource()));menu.addChild(new PixelMenuSeparator(skin_));}
-    add(panelLanguageFormat(preferenceMessage(*this,U"panel.hide"),panelLanguageName(*this,int(column))),"eyeOff",[this,column]{cancelStroke();if(int(column)==13){freeTileInstancesOpen_=false;refresh();}else if(int(column)==12)menuCommands_.invoke("toggleBrushLibraryPanel");else if(int(column)==11)menuCommands_.invoke("toggleTilesetPanel");else if(int(column)==10)menuCommands_.invoke("panelTabletAssist");else if(int(column)==9)menuCommands_.invoke("panelReference");else if(int(column)==8)menuCommands_.invoke("panelHistory");else if(panels::isPicker(int(column)))togglePickerColumn(int(column));else {const char* commands[]{"togglePalettePanel","toggleColorPanel","toggleLayersPanel","togglePreviewPanel"};menuCommands_.invoke(commands[int(column)]);}});
+    add(panelLanguageFormat(preferenceMessage(*this,U"panel.hide"),panelLanguageName(*this,int(column))),"eyeOff",[this,column]{cancelStroke();if(int(column)==14){menuCommands_.invoke("panelFolder");}else if(int(column)==13){freeTileInstancesOpen_=false;refresh();}else if(int(column)==12)menuCommands_.invoke("toggleBrushLibraryPanel");else if(int(column)==11)menuCommands_.invoke("toggleTilesetPanel");else if(int(column)==10)menuCommands_.invoke("panelTabletAssist");else if(int(column)==9)menuCommands_.invoke("panelReference");else if(int(column)==8)menuCommands_.invoke("panelHistory");else if(panels::isPicker(int(column)))togglePickerColumn(int(column));else {const char* commands[]{"togglePalettePanel","toggleColorPanel","toggleLayersPanel","togglePreviewPanel"};menuCommands_.invoke(commands[int(column)]);}});
 
     menu.addChild(new PixelMenuSeparator(skin_));
 
@@ -1185,17 +1167,31 @@ gfx::Rect Editor::changedCanvasPixels() const {
 
     const auto region=layerStyleDamageBounds(currentDocument().displayTimeline().state(),currentDocument().lastContentChange(),currentDocument().width(),currentDocument().height());if(region.empty()) return {};
 
-    const double scale=canvasScale();
-
-    const double left=std::floor(currentView().canvas.x+region.x*scale)-1,top=std::floor(currentView().canvas.y+region.y*scale)-1;
-    const double right=std::ceil(currentView().canvas.x+(region.x+region.w)*scale)+1,bottom=std::ceil(currentView().canvas.y+(region.y+region.h)*scale)+1;
-    double l=left,t=top,r=right,b=bottom;if(currentView().rotation.active()){l=t=1e20;r=b=-1e20;for(auto q:std::array<view::Point,4>{{{left,top},{right,top},{left,bottom},{right,bottom}}}){const auto p=currentView().rotation.forward(q,canvasRotationPivot());l=std::min(l,p.x);t=std::min(t,p.y);r=std::max(r,p.x);b=std::max(b,p.y);}l-=2;t-=2;r+=2;b+=2;}
-    const auto visible=gfx::RectT<double>(l,t,r-l,b-t).createIntersection(gfx::RectT<double>(canvasViewport()));
-    return projectCanvasDrawingBounds(visible);
-
+    return canvasPixelDamage({region.x,region.y,std::int64_t(region.x)+region.w,std::int64_t(region.y)+region.h});
   }
 
-void Editor::invalidateStrokePixels(std::uint64_t before) {
+gfx::Rect Editor::canvasPixelDamage(raster::Rect64 region,gfx::Point copy) const {
+    if(region.left>=region.right||region.top>=region.bottom)return {};
+    const double scale=canvasScale();
+    const auto& canvas=currentView().canvas;
+    const double x=canvas.x+double(copy.x)*currentDocument().width()*scale;
+    const double y=canvas.y+double(copy.y)*currentDocument().height()*scale;
+    const double left=std::floor(x+region.left*scale)-1,top=std::floor(y+region.top*scale)-1;
+    const double right=std::ceil(x+region.right*scale)+1,bottom=std::ceil(y+region.bottom*scale)+1;
+    double l=left,t=top,r=right,b=bottom;
+    if(currentView().rotation.active()){
+      l=t=1e20;r=b=-1e20;
+      for(auto q:std::array<view::Point,4>{{{left,top},{right,top},{left,bottom},{right,bottom}}}){
+        const auto point=currentView().rotation.forward(q,canvasRotationPivot());
+        l=std::min(l,point.x);t=std::min(t,point.y);
+        r=std::max(r,point.x);b=std::max(b,point.y);
+      }
+      l-=2;t-=2;r+=2;b+=2;
+    }
+    return projectCanvasDrawingBounds(gfx::RectT<double>(l,t,r-l,b-t).createIntersection(gfx::RectT<double>(canvasViewport())));
+  }
+
+void Editor::invalidateStrokePixels(std::uint64_t before,bool trackColor) {
 
     if(currentDocument().contentRevision()==before) return;
 
@@ -1214,7 +1210,7 @@ void Editor::invalidateStrokePixels(std::uint64_t before) {
       }
     }
 
-    if(recentDrag_.observe(recentColors_,RecentPaintKind::Draw,currentTools().eraser,strokeColor_,true)) {
+    if(trackColor&&recentDrag_.observe(recentColors_,RecentPaintKind::Draw,currentTools().eraser,strokeColor_,true)) {
       persistRecentColors();
 
       layoutPalette();const auto rc=uiLogical(bounds());const auto l=columnLayout(rc,0);auto dock=l.pickerPanel();dock.offset(rc.x,rc.y);invalidateRect(uiPhysical(dock));
@@ -1283,6 +1279,8 @@ void Editor::setCanvasZoom(gfx::Point anchor,double next) {
         entry->invalidate();
       }
 
+    updateNavigationCursor();
+
   }
 
 void Editor::useZoomTool() {
@@ -1301,7 +1299,7 @@ void Editor::finishZoomTool() {navigation_.zoomDragging_=false;if(hasCapture())r
 void Editor::layoutPanelTabs(int only) {
     struct ReferenceLayout {Editor& e;int only;~ReferenceLayout(){
       auto affected=[&](int id){return only<0||e.docking_.groupOf(id)==e.docking_.groupOf(only);};
-      if(affected(9))e.layoutReferencePanel();if(affected(8))e.layoutHistoryPanel();if(affected(10))e.layoutTabletPanel();if(affected(11))e.layoutTilesetPanel();if(affected(12))e.layoutBrushLibraryPanel();if(affected(13))e.layoutFreeTileInstancePanel();
+      if(affected(14))e.layoutFolderBrowser();if(affected(9))e.layoutReferencePanel();if(affected(8))e.layoutHistoryPanel();if(affected(10))e.layoutTabletPanel();if(affected(11))e.layoutTilesetPanel();if(affected(12))e.layoutBrushLibraryPanel();if(affected(13))e.layoutFreeTileInstancePanel();
     }} referenceLayout{*this,only};
     struct AdvancedVisibility{Editor& e;~AdvancedVisibility(){e.applyAdvancedVisibility();}} advancedVisibility{*this};
 
@@ -1467,7 +1465,8 @@ void Editor::layoutPalette(int only) {
 
       paletteLock_->setBounds(toDisplay(gfx::Rect(rc.x+l.rightX+l.right-Layout::inset-29,rc.y+paletteActionsY(l),15,15)));
 
-      paletteLock_->icon=paletteLocked_?"lock":"unlock";
+      paletteLock_->icon=paletteLocked_?"lock":"unlock";paletteLock_->active=!paletteLocked_;
+      if(layerTooltips_){for(auto pair:{std::pair<PixelButton*,const char32_t*>{paletteLock_,U"native.palette.lockHint"},{pickerAdd_,U"palette.addCurrentColor"}}){const auto hint=utf8Text(preferenceMessage(*this,pair.second));if(layerTooltips_->getTooltipFor(pair.first)!=hint){layerTooltips_->removeTooltipFor(pair.first);layerTooltips_->addTooltipFor(pair.first,hint);}}}
 
       primaryRole_->setBounds(toDisplay(gfx::Rect(rc.x+l.rightX+Layout::inset+2*(15+uiGap),rc.y+paletteActionsY(l)+1,22,14)));
 
@@ -1539,9 +1538,8 @@ void Editor::layoutPalette(int only) {
 
       for(auto b:{pickerPrimary_,pickerSecondary_,pickerAdd_})b->setEnabled(pending_==Pending::None);
 
-      pickerAdd_->setBounds(toDisplay(gfx::Rect(x+half-15,y+(20-15)/2,15,15)));
-
-      pickerAdd_->setVisible(columnShown(0));
+      // This action belongs to the palette header, never the role fields.
+      // Partial picker layout must not move it back over the primary color.
 
       constexpr int recentSize=12;
 
@@ -1814,8 +1812,8 @@ void Editor::compositeControl(ui::Widget& widget,ui::PaintEvent& ev,const std::f
       // Timeline hit widgets have no own pixels. They must still request the
       // cached parent composition when a live property changes their row.
       const auto timelineCell=dynamic_cast<TimelineButton*>(&widget);
-      if(pending_==Pending::LayerOpacity&&!timelineCell){
-        if(!widget.isTransparent()&&modalControl(&widget)){
+      if(pending_!=Pending::None&&!timelineCell&&modalControl(&widget)){
+        if(!widget.isTransparent()&&&widget!=modalSurface_){
           auto& target=*ev.graphics();ui::Graphics background(target.display(),base::AddRef(target.getInternalSurface()),bounds().x,bounds().y);
           background.saveClip();background.clipRect(target.getClipBounds().offset(widget.bounds().origin()-bounds().origin()));paintDialog(background);background.restoreClip();
         }
@@ -1887,14 +1885,6 @@ void Editor::compositeControl(ui::Widget& widget,ui::PaintEvent& ev,const std::f
           {UiPaintScale scale(header);ColumnChrome::paint(skin_,header,uiLogical(toDisplay(columnFrame(id)).offset(-bounds().origin())),columnFloating(id));}
           header.restoreClip();paint();return;
         }
-        // A modal child repaint must first restore the actual dialog material.
-        // Otherwise its alpha corners blend against stale pixels from an older state.
-        if(pending_!=Pending::None&&!widget.isTransparent()&&modalControl(&widget)&&&widget!=modalSurface_){
-          auto clip=g.getClipBounds();clip.offset(widget.bounds().origin()-bounds().origin());
-          ui::Graphics background(g.display(),base::AddRef(g.getInternalSurface()),bounds().x,bounds().y);
-          background.saveClip();background.clipRect(clip);paintDialog(background);background.restoreClip();
-        }
-
         if((&widget==canvasHorizontal_ || &widget==canvasVertical_ || dynamic_cast<QuickCommandBar*>(&widget)) && pending_==Pending::None){
 
           auto clip=visible;clip&=gfx::Region(g.getClipBounds());clip.offset(widget.bounds().origin()-bounds().origin());
@@ -1989,12 +1979,13 @@ void Editor::layoutFloatingColumnActions(){
     else if((id==13&&freeTileInstancesSeparate_)||(id==2&&integratedFreeTileInstances()))actions={freeTileInstanceSettings_};
     else if(id==8)actions={historySettings_};
     else if(id==9&&referencePanel_)actions=referencePanel_->headerActions();
+    else if(id==14&&folderBrowser_)actions=folderBrowser_->headerActions();
     else if(id==10)actions={};
     else if(id==11){if(tilesetPanel_)actions.push_back(tilesetPanel_->paintAction());if(tilesetAdd_&&tilesetAdd_->isVisible())actions.push_back(tilesetAdd_);actions.push_back(tilesetDelete_);}else if(id==12)actions.assign(brushLibraryActions_.begin(),brushLibraryActions_.end());
     else if(id==2){for(std::size_t i=0;i<timelineInactive_.size()&&i<8;++i){auto b=timelineInactive_[i];if(b && b->isVisible())actions.push_back(b);}for(auto b:layerQuickButtons_)if(b && b->isVisible())actions.push_back(b);if(layerQuickSettings_)actions.push_back(layerQuickSettings_);if(layerProperties_ && layerProperties_->isVisible())actions.push_back(layerProperties_);}
     const bool floating=columnFloating(id);const bool headerActions=id!=2;const auto& titleMaterial=*skin_.assets.patches.at(floating?"column_frame":"column_embedded").bitmap;const auto titlePixel=titleMaterial.pixels[std::min(2,titleMaterial.height/2)*titleMaterial.width+titleMaterial.width/2];const auto titleColor=gfx::rgba(titlePixel&255,(titlePixel>>8)&255,(titlePixel>>16)&255,titlePixel>>24);auto frame=columnFrame(id);int right=frame.x2()-3;
     if(floating&&!columnClose_[id]){
-      columnClose_[id]=button(U"",[this,id]{cancelStroke();if(id==13){freeTileInstancesOpen_=false;refresh();}else if(id==12)menuCommands_.invoke("toggleBrushLibraryPanel");else if(id==11)menuCommands_.invoke("toggleTilesetPanel");else if(id==10)menuCommands_.invoke("panelTabletAssist");else if(id==9)menuCommands_.invoke("panelReference");else if(id==8)menuCommands_.invoke("panelHistory");else if(panels::isPicker(id))togglePickerColumn(id);else {const char* commands[]{"togglePalettePanel","toggleColorPanel","toggleLayersPanel","togglePreviewPanel"};menuCommands_.invoke(commands[id]);}saveWorkspaceSizes();});
+      columnClose_[id]=button(U"",[this,id]{cancelStroke();if(id==14){menuCommands_.invoke("panelFolder");}else if(id==13){freeTileInstancesOpen_=false;refresh();}else if(id==12)menuCommands_.invoke("toggleBrushLibraryPanel");else if(id==11)menuCommands_.invoke("toggleTilesetPanel");else if(id==10)menuCommands_.invoke("panelTabletAssist");else if(id==9)menuCommands_.invoke("panelReference");else if(id==8)menuCommands_.invoke("panelHistory");else if(panels::isPicker(id))togglePickerColumn(id);else {const char* commands[]{"togglePalettePanel","toggleColorPanel","toggleLayersPanel","togglePreviewPanel"};menuCommands_.invoke(commands[id]);}saveWorkspaceSizes();});
       columnClose_[id]->iconSkin=&toolIcons_;columnClose_[id]->icon="close";columnClose_[id]->skinStyle="icon_button";
     }
     if(floating&&columnClose_[id]){
@@ -2002,7 +1993,7 @@ void Editor::layoutFloatingColumnActions(){
       auto rect=uiDisplayRect(ColumnChrome::closeBounds({0,0,frame.w,frame.h}),toDisplay(frame).origin());
       if(id==2)rect.offset(0,2*uiScale);
       place(close,rect);
-      right=uiLocalPoint(close->bounds().origin(),bounds().origin()).x-UiSpacing::related;
+      right=uiLocalPoint(close->bounds().origin(),bounds().origin()).x+1;
     }
 
     for(auto it=actions.rbegin();it!=actions.rend();++it){auto b=*it;if(!b)continue;b->columnHeaderAction=headerActions;b->setBgColor(titleColor);if(headerActions){right-=15;place(b,toDisplay({right,frame.y+ColumnChrome::actionY(floating),15,15}));right+=1;}}

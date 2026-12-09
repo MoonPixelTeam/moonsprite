@@ -48,21 +48,35 @@ std::filesystem::path temporaryPath(const std::filesystem::path& target){
  auto temporary=target;temporary+=L"."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(GetTickCount64())+L"."+std::to_wstring(++serial)+L".tmp";
  return temporary;
 }
-void commit(const std::filesystem::path& target,const std::vector<std::uint8_t>& bytes,AtomicWritePolicy policy,bool snapshot){
+void commit(const std::filesystem::path& target,const std::uint8_t* bytes,std::size_t size,AtomicWritePolicy policy,bool snapshot){
  const auto temporary=temporaryPath(target);policy.processId=GetCurrentProcessId();WindowsFileOperations ops;ops.snapshot=snapshot;
- writeAtomicBytes(ops,target,temporary,bytes.data(),bytes.size(),policy);
+ writeAtomicBytes(ops,target,temporary,bytes,size,policy);
 }
 }
 void commitAtomicStream(const std::filesystem::path& target,std::uint64_t size,const std::function<void(std::uint64_t,std::uint8_t*,std::size_t)>& read,AtomicWritePolicy policy){
  const auto temporary=temporaryPath(target);policy.processId=GetCurrentProcessId();WindowsFileOperations ops;std::vector<std::uint8_t> buffer(std::size_t(std::min<std::uint64_t>(size,1024*1024)));
  writeAtomicChunks(ops,target,temporary,[&](std::uint64_t offset,std::size_t count){read(offset,buffer.data(),count);return buffer.data();},size,policy);
 }
-void commitAtomicBytes(const std::filesystem::path& target,const std::vector<std::uint8_t>& bytes,AtomicWritePolicy policy){commit(target,bytes,std::move(policy),false);}
-void commitAtomicSnapshotBytes(const std::filesystem::path& target,const std::vector<std::uint8_t>& bytes,AtomicWritePolicy policy){commit(target,bytes,std::move(policy),true);}
+void commitAtomicBytes(const std::filesystem::path& target,const std::vector<std::uint8_t>& bytes,AtomicWritePolicy policy){commit(target,bytes.data(),bytes.size(),std::move(policy),false);}
+void commitAtomicSnapshotBytes(const std::filesystem::path& target,const std::vector<std::uint8_t>& bytes,AtomicWritePolicy policy){commit(target,bytes.data(),bytes.size(),std::move(policy),true);}
 }
 namespace moon {
 void writeBinaryFileAtomic(const std::filesystem::path& path,const std::vector<std::uint8_t>& bytes){
  if(path.empty())throw std::invalid_argument("Empty binary output path");
  io::commitAtomicBytes(path,bytes);
+}
+void writeTextFileAtomic(const std::filesystem::path& path,std::string_view text){
+ if(path.empty())throw std::invalid_argument("Empty text output path");
+ const auto parent=path.parent_path();
+ if(!parent.empty())std::filesystem::create_directories(parent);
+ io::commit(path,reinterpret_cast<const std::uint8_t*>(text.data()),text.size(),{},false);
+}
+void writeGeneratedBinaryFileAtomic(const std::filesystem::path& path,
+                                    const std::function<void(const BinaryChunkWriter&)>& produce){
+ if(path.empty())throw std::invalid_argument("Empty binary output path");
+ io::WindowsFileOperations ops;
+ io::AtomicWritePolicy policy;
+ policy.processId=GetCurrentProcessId();
+ io::writeAtomicGenerated(ops,path,io::temporaryPath(path),produce,policy);
 }
 }

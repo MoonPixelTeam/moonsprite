@@ -8,6 +8,7 @@
 #include "project_import.h"
 #include "gradient_map_presets.h"
 #include "legacy_json_number.h"
+#include "javascript_number_string.h"
 #include <algorithm>
 #include <cstring>
 #include <cwchar>
@@ -426,18 +427,7 @@ bool object(const Value& value){return value.kind==Kind::Object||value.kind==Kin
 std::size_t scalarLength(const Value& value){
  switch(value.kind){
  case Kind::Undefined:return 9;case Kind::Null:return 4;case Kind::Boolean:return value.boolean?4:5;case Kind::String:return value.text.size();
- case Kind::Number:{
-  const auto n=value.number;if(std::isnan(n))return 3;if(std::isinf(n))return n<0?9:8;if(n==0)return 1;
-  char buffer[64];const auto encoded=std::to_chars(buffer,buffer+64,std::abs(n),std::chars_format::general);if(encoded.ec!=std::errc())throw std::invalid_argument("Cannot format history primitive");
-  std::string raw(buffer,encoded.ptr);const auto e=raw.find('e');const int exponent=e==std::string::npos?0:std::stoi(raw.substr(e+1));const auto mantissa=raw.substr(0,e);const auto dot=mantissa.find('.');std::string digits=mantissa;if(dot!=std::string::npos)digits.erase(dot,1);
-  // to_chars may choose fixed notation with leading fractional zeroes.
-  int decimal=int(dot==std::string::npos?mantissa.size():dot)+exponent;
-  while(digits.size()>1&&digits.front()=='0'){digits.erase(digits.begin());--decimal;}
-  while(digits.size()>1&&digits.back()=='0')digits.pop_back();
-  const std::size_t sign=n<0?1:0;
-  if(std::abs(n)>=1e-6&&std::abs(n)<1e21){if(decimal<=0)return sign+2+std::size_t(-decimal)+digits.size();if(decimal>=int(digits.size()))return sign+std::size_t(decimal);return sign+digits.size()+1;}
-  const int scientific=decimal-1;return sign+digits.size()+(digits.size()>1?1:0)+2+std::to_string(std::abs(scientific)).size();
- }
+ case Kind::Number:return javascriptNumberToString(value.number).size();
  default:throw std::invalid_argument("Expected history primitive");
  }
 }

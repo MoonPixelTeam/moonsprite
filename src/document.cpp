@@ -3,6 +3,7 @@
 #include "raster_memory.h"
 #include "basic_brush_stamp.h"
 #include "solid_brush_ink.h"
+#include "brush_pixel_orbit.h"
 #include "geometric_brush_preview.h"
 #include "document_history_storage.h"
 #include "history_label_language.h"
@@ -1640,6 +1641,51 @@ void Document::restoreStrokeGeometry(){
 void Document::capturePerfectPixel(std::size_t i){if(!capturingPerfectTail_||perfectTailPixels_.count(i))return;const int found=pendingLookup_[i];perfectTailPixels_.emplace(i,PerfectTailPixel{readStrokePixel(i),found,found<0?Pixel{}:pending_[found].after});auto erase=imageEraseCoverage_.find(i);perfectTailErase_[i]=erase==imageEraseCoverage_.end()?std::nullopt:std::optional<int>{erase->second};}
 void Document::capturePerfectInkCoverage(std::uint64_t key){if(!capturingPerfectTail_||perfectTailInk_.count(key))return;auto it=inkStampCoverage_.find(key);perfectTailInk_[key]=it==inkStampCoverage_.end()?std::nullopt:std::optional<int>{it->second};}
 void Document::rollbackPerfectTail(){capturingPerfectTail_=false;for(const auto& [i,v]:perfectTailPixels_){const bool changed=readStrokePixel(i)!=v.value;if(changed)strokePixel(i)=strokeColors_&&changed?strokeColors_->packedValue(timeline::RasterFormat::Indexed,v.value):v.value;pendingLookup_.set(i,v.pending);if(v.pending>=0)pending_[v.pending].after=v.after;change_.include(int(i%width_),int(i/width_));}pending_.resize(perfectPendingStart_);for(const auto& [i,v]:perfectTailErase_){if(v)imageEraseCoverage_[i]=*v;else imageEraseCoverage_.erase(i);}for(const auto& [i,v]:perfectTailInk_){if(v)inkStampCoverage_[i]=*v;else inkStampCoverage_.erase(i);}perfectTailPixels_.clear();perfectTailErase_.clear();perfectTailInk_.clear();hasPreviousStamp_=false;}
+bool Document::applyUniversalBrush(const std::vector<std::size_t>& visited,UniversalBrushOptions options,Pixel foreground,std::optional<std::chrono::steady_clock::time_point> started){
+ if(options.mode==UniversalBrushMode::Smooth)return applySmoothBrush(visited,options.strength,started);
+ if(active()||!rasterToolsAvailable()||!layer().kind.empty()||!activeMaskId_.empty()||visited.empty())return false;
+ const auto* surface=activeSurfaceIfPresent();if(!surface&&options.mode!=UniversalBrushMode::Fill)return false;
+ const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);
+ std::unordered_map<std::size_t,Pixel> changed;
+ if(options.mode==UniversalBrushMode::Outline){
+  auto settings=options.outline.value_or(OutlineSettings{});
+  if(!options.outline){settings.sampling.thickness=std::clamp(options.radius,1,8);settings.color=foreground;}
+  raster::Rect64 target{width_,height_,0,0};
+  std::unordered_set<std::size_t> covered;
+  covered.reserve(visited.size());
+  for(auto key:visited){
+   if(key>=std::size_t(width_)*height_)throw std::invalid_argument("Invalid universal brush coverage");
+   const auto x=std::int64_t(key%width_),y=std::int64_t(key/width_);
+   if(selection_&&!selectionContains(*selection_,int(x),int(y)))continue;
+   covered.insert(key);
+   target.left=std::min(target.left,x);target.top=std::min(target.top,y);
+   target.right=std::max(target.right,x+1);target.bottom=std::max(target.bottom,y+1);
+  }
+  if(covered.empty())return false;
+  for(const auto& sample:outlineSamples(*surface,width_,height_,selection_,settings.sampling,{},&colors,target)){
+   if(!covered.count(sample.index))continue;
+   const auto color=outlineStrokeColor(settings.color,sample.reference,settings.smartHue,settings.darkness,settings.followOpacity);
+   const auto before=colors.readWorld(*surface,int(sample.index%width_),int(sample.index/width_));
+   const auto after=(color>>24)?brushComposite(before,color,100):color;
+   if(before!=after)changed.emplace(sample.index,after);
+  }
+ }else{
+  std::vector<Pixel> visible;
+  CompositeRegion sample;
+  if(options.mode==UniversalBrushMode::Fill&&options.visibleLayers){
+   int left=width_,top=height_,right=0,bottom=0;
+   for(auto key:visited){if(key>=std::size_t(width_)*height_)throw std::invalid_argument("Invalid universal brush coverage");const int x=int(key%width_),y=int(key/width_);left=std::min(left,x);top=std::min(top,y);right=std::max(right,x+1);bottom=std::max(bottom,y+1);}
+   sample={left,top,right-left,bottom-top};if(std::uint64_t(sample.width+2)*(sample.height+2)>4194304)throw std::length_error("填充笔刷区域过大，请分段涂抹");
+   visible=compositeNormalRegion(timeline_,frame().id,sample,{},nullptr,0,0,0,false,{},{},nullptr,nullptr,&colors);
+  }
+  changed=universalBrushPixels(width_,height_,visited,selection_,options,foreground,[&](int x,int y){return !visible.empty()?visible[std::size_t(y-sample.y)*sample.width+x-sample.x]:surface?colors.readWorld(*surface,x,y):Pixel(0);},[&](Pixel color){return colors.toolColor(timeline::RasterFormat::Indexed,colors.colorId(color));});
+ }
+ if(changed.empty())return false;
+ HistoryLabelScope label(*this,universalBrushName(options.mode));BrushOptions brush;brush.size=1;brush.opacity=100;
+ const auto first=changed.begin()->first;beginStroke({int(first%width_),int(first/width_)},foreground,brush,nullptr,0,nullptr,false);
+ if(!active_)return false;
+ try{for(const auto& [key,rgba]:changed){if(strokeGrowthSurface_)ensureStrokePixel(key);const auto before=readStrokePixel(key);const auto value=strokeColors_?strokeColors_->colorValue(timeline::RasterFormat::Indexed,rgba):normalizeCanvasPacked(rgba,false);if(before==value)continue;pendingLookup_.set(key,int(pending_.size()));pending_.push_back({key,before,value});strokePixel(key)=value;change_.include(int(key%width_),int(key/width_));}return commitStroke();}catch(...){cancelStroke();throw;}
+}
 bool Document::applySmoothBrush(const std::vector<std::size_t>& visited,int strength,std::optional<std::chrono::steady_clock::time_point> started){
  if(active()||!rasterToolsAvailable()||!layer().kind.empty()||!activeMaskId_.empty()||visited.empty())return false;
  const auto began=started.value_or(std::chrono::steady_clock::now());
@@ -1696,35 +1742,82 @@ void Document::plot(int x, int y) {
 
 }
 std::vector<SymmetryPixel> Document::strokeSymmetryPoints(SymmetryPixel p)const{
- if(strokeRepeat_==repeat::Mode::Off)return symmetryPoints(p,width_,height_,symmetryAxes,symmetryCenter());
- auto points=symmetryPoints(p,width_,height_,symmetryAxes,symmetryCenter(),false);for(auto& point:points){const auto wrapped=repeat::wrap({double(point.x),double(point.y)},width_,height_,strokeRepeat_);point={int(wrapped.x),int(wrapped.y)};}points.erase(std::remove_if(points.begin(),points.end(),[&](auto q){return q.x<0||q.y<0||q.x>=width_||q.y>=height_;}),points.end());return points;
+ std::vector<SymmetryPixel> points;BrushPixelOrbit(width_,height_,symmetryAxes,symmetryCenter(),strokeRepeat_).visit(p,[&](auto q){points.push_back(q);});return points;
 }
 void Document::stamp(int x,int y) {
   if(strokeRepeat_!=repeat::Mode::Off){const auto local=repeat::wrap({double(x),double(y)},width_,height_,strokeRepeat_);x=int(local.x);y=int(local.y);hasPreviousStamp_=false;}
 
-  if(imageStamp_){const auto& stamp=imagePattern_?imagePattern_->at(x,y,brush_.size,strokeImageAngle_):*imageStamp_;for(const auto& sample:stamp.samples)for(const auto& p:strokeSymmetryPoints({x-stamp.width/2+sample.x,y-stamp.height/2+sample.y})){
-   if(selection_ && !selectionContains(selection_,p.x,p.y))continue;const auto index=std::size_t(p.y)*width_+p.x;if(plotStrokeColorReplacement(index,int(std::floor(sample.coverage*brush_.opacity/100.0+.5))))continue;capturePerfectPixel(index);auto current=readStrokePixel(index);const int found=pendingLookup_[index];const auto inherited=inheritedStrokeBaseline_.find(index);const auto before=inherited!=inheritedStrokeBaseline_.end()?inherited->second:found<0?current:pending_[found].before;Pixel value;
+  if(imageStamp_){const auto& stamp=imagePattern_?imagePattern_->at(x,y,brush_.size,strokeImageAngle_):*imageStamp_;
+   const bool orbitReference=std::getenv("MOONSPRITE_IMAGE_ORBIT_REFERENCE")!=nullptr;
+   const bool directOrbit=!orbitReference&&!symmetryHas(symmetryAxes)&&strokeRepeat_==repeat::Mode::Off;
+   std::optional<BrushPixelOrbit> orbit;if(!directOrbit)orbit.emplace(width_,height_,symmetryAxes,symmetryCenter(),strokeRepeat_);
+   const int left=x-stamp.width/2,top=y-stamp.height/2;
+   const bool overwrite=directOrbit&&stamp.intrinsicSize&&brush_.ink==InkMode::Simple&&(color_>>24)&&
+     !selection_&&!capturingPerfectTail_&&!strokeColorReplacement_&&!strokeColors_&&
+     !maskStroke_&&strokeCanvasStorage_&&colorMode_==color_mode::Mode::Rgba&&
+     pixelFormat_==color_mode::PixelFormat::Rgba32&&!std::getenv("MOONSPRITE_PATTERN_WRITE_REFERENCE");
+   if(overwrite){
+    if(!brush_.opacity)return;
+    const bool opaque=brush_.opacity==100;
+    int row=-1,firstChanged=width_,lastChanged=-1;
+    const auto finishRow=[&]{
+     if(lastChanged>=firstChanged){
+      change_.include(firstChanged,top+row);
+      change_.include(lastChanged,top+row);
+     }
+    };
+    for(const auto& sample:stamp.samples){
+     const int px=left+sample.x,py=top+sample.y;
+     if(px<0||px>=width_||py<0||py>=height_||(!opaque&&sample.coverage*brush_.opacity<50))continue;
+     const auto index=std::size_t(py)*width_+px;
+     const Pixel source=sample.color.value_or(color_);
+     const Pixel value=sample.coverage==255&&opaque?source:imageBrushDirectPixel(source,sample.coverage,brush_.opacity);
+     auto& pixel=(*strokePixels_)[index];
+     if(pixel==value)continue;
+     const int found=pendingLookup_[index];
+     if(found<0){
+      pending_.push_back({index,pixel,value});
+      pendingLookup_.set(index,int(pending_.size()-1));
+     }else pending_[found].after=value;
+     pixel=value;
+     if(row!=sample.y){
+      finishRow();row=sample.y;firstChanged=px;
+     }
+     lastChanged=px;
+    }
+    finishRow();
+    return;
+   }
+   for(const auto& sample:stamp.samples){auto paint=[&](const SymmetryPixel& p){
+   if(selection_ && !selectionContains(selection_,p.x,p.y))return;const auto index=std::size_t(p.y)*width_+p.x;if(plotStrokeColorReplacement(index,int(std::floor(sample.coverage*brush_.opacity/100.0+.5))))return;capturePerfectPixel(index);auto current=readStrokePixel(index);const int found=pendingLookup_[index];const auto inherited=inheritedStrokeBaseline_.find(index);const auto before=inherited!=inheritedStrokeBaseline_.end()?inherited->second:found<0?current:pending_[found].before;Pixel value;
    if(strokeColors_){
-    const auto source=sample.color.value_or(color_);const int coverage=brush_.ink==InkMode::CopyAlphaColor?sample.coverage:int(std::floor(sample.coverage*brush_.opacity/100.0+.5));if(!coverage)continue;
+    const auto source=sample.color.value_or(color_);const int coverage=brush_.ink==InkMode::CopyAlphaColor?sample.coverage:int(std::floor(sample.coverage*brush_.opacity/100.0+.5));if(!coverage)return;
     const bool erase=brush_.ink==InkMode::Simple&&!(color_>>24),direct=brush_.ink==InkMode::Simple&&(color_>>24)&&stamp.intrinsicSize;
-    if(!direct){const auto key=(std::uint64_t(index)<<32)|((color_>>24)?source:0u);auto seen=inkStampCoverage_.find(key);if(seen!=inkStampCoverage_.end()&&(seen->second>coverage||(seen->second==coverage&&brush_.ink!=InkMode::LockAlpha)))continue;capturePerfectInkCoverage(key);inkStampCoverage_[key]=coverage;}
-    const auto next=raster::indexedBrushValue(current,before,source,sample.coverage,brush_.opacity,brush_.ink,*strokeColors_,erase,direct,false,false,sample.color?*sample.color>>24:255);if(!next)continue;value=*next;
+    if(!direct){const auto key=(std::uint64_t(index)<<32)|((color_>>24)?source:0u);auto seen=inkStampCoverage_.find(key);if(seen!=inkStampCoverage_.end()&&(seen->second>coverage||(seen->second==coverage&&brush_.ink!=InkMode::LockAlpha)))return;capturePerfectInkCoverage(key);inkStampCoverage_[key]=coverage;}
+    const auto next=raster::indexedBrushValue(current,before,source,sample.coverage,brush_.opacity,brush_.ink,*strokeColors_,erase,direct,false,false,sample.color?*sample.color>>24:255);if(!next)return;value=*next;
    }
    else {
-    const auto source=sample.color.value_or(color_);const int coverage=brush_.ink==InkMode::CopyAlphaColor?sample.coverage:int(std::floor(sample.coverage*brush_.opacity/100.0+.5));if(!coverage)continue;
+    const auto source=sample.color.value_or(color_);const int coverage=brush_.ink==InkMode::CopyAlphaColor?sample.coverage:int(std::floor(sample.coverage*brush_.opacity/100.0+.5));if(!coverage)return;
     const bool erase=brush_.ink==InkMode::Simple&&!(color_>>24),direct=brush_.ink==InkMode::Simple&&(color_>>24)&&stamp.intrinsicSize;
     // Legacy claims raw ink coverage before applying the image color alpha.
-    if(!direct){const auto key=(std::uint64_t(index)<<32)|((color_>>24)?source:0u);const auto seen=inkStampCoverage_.find(key);if(seen!=inkStampCoverage_.end()&&(seen->second>coverage||(seen->second==coverage&&brush_.ink!=InkMode::LockAlpha)))continue;capturePerfectInkCoverage(key);inkStampCoverage_[key]=coverage;}
+    if(!direct){const auto key=(std::uint64_t(index)<<32)|((color_>>24)?source:0u);const auto seen=inkStampCoverage_.find(key);if(seen!=inkStampCoverage_.end()&&(seen->second>coverage||(seen->second==coverage&&brush_.ink!=InkMode::LockAlpha)))return;capturePerfectInkCoverage(key);inkStampCoverage_[key]=coverage;}
     if(brush_.ink!=InkMode::Simple)value=applyInkColor(brush_.ink,brush_.ink==InkMode::LockAlpha?before:current,resolveInkStampColor(brush_.ink,source,sample.coverage,brush_.opacity));
-    else if(erase){const int amount=sample.color?int(std::floor(coverage*(*sample.color>>24)/255.0+.5)):coverage;if(!amount)continue;value=amount==255?0:(before&0xffffff)|(Pixel(std::floor((before>>24)*(1-amount/255.0)+.5))<<24);}
+    else if(erase){const int amount=sample.color?int(std::floor(coverage*(*sample.color>>24)/255.0+.5)):coverage;if(!amount)return;value=amount==255?0:(before&0xffffff)|(Pixel(std::floor((before>>24)*(1-amount/255.0)+.5))<<24);}
     else if(direct)value=imageBrushDirectPixel(source,sample.coverage,brush_.opacity);
     else {const auto stamped=resolveInkStampColor(InkMode::Simple,source,sample.coverage,brush_.opacity);value=stamped>>24?brushComposite(before,stamped,100):stamped;}
    }
-   if(!strokeColors_)value=normalizeCanvasPacked(value,bool(maskStroke_));if(current==value)continue;if(strokeGrowthSurface_)ensureStrokePixel(index);if(found<0){pending_.push_back({index,current,value});pendingLookup_.set(index,int(pending_.size()-1));}else pending_[found].after=value;strokePixel(index)=value;change_.include(p.x,p.y);
-  }return;}
+   if(!strokeColors_)value=normalizeCanvasPacked(value,bool(maskStroke_));if(current==value)return;if(strokeGrowthSurface_)ensureStrokePixel(index);if(found<0){pending_.push_back({index,current,value});pendingLookup_.set(index,int(pending_.size()-1));}else pending_[found].after=value;strokePixel(index)=value;change_.include(p.x,p.y);
+
+   };
+   const SymmetryPixel point{left+sample.x,top+sample.y};
+   if(directOrbit){if(point.x>=0&&point.y>=0&&point.x<width_&&point.y<height_)paint(point);}
+   else if(orbitReference){for(const auto p:strokeSymmetryPoints(point))paint(p);}
+   else orbit->visit(point,paint);
+   }return;}
   const auto anchor=brush_.size/2;
   const bool directStamp=!symmetryHas(symmetryAxes)&&strokeRepeat_==repeat::Mode::Off&&!std::getenv("MOONSPRITE_BRUSH_ORBIT_REFERENCE");
-  auto plotSample=[&](int px,int py){if(directStamp)plot(px,py);else for(auto q:strokeSymmetryPoints({px,py}))plot(q.x,q.y);};
+  std::optional<BrushPixelOrbit> orbit;if(!directStamp)orbit.emplace(width_,height_,symmetryAxes,symmetryCenter(),strokeRepeat_);
+  auto plotSample=[&](int px,int py){if(directStamp)plot(px,py);else orbit->visit({px,py},[&](auto q){plot(q.x,q.y);});};
   const bool scanline=directStamp&&!selection_&&!brush_.dither&&!brush_.perfectPixels&&!strokeColors_&&
     !maskStroke_&&!strokeColorReplacement_&&inheritedStrokeBaseline_.empty()&&
     colorMode_==color_mode::Mode::Rgba&&pixelFormat_==color_mode::PixelFormat::Rgba32&&
@@ -1791,31 +1884,54 @@ void Document::line(Point a, Point b) {
 std::unordered_map<std::size_t,Pixel> Document::brushPreview(Point from,Point to,Pixel color,BrushOptions brush,const PatternBrush* image,double angle,const std::unordered_map<std::size_t,Pixel>* baseline,bool clipSelection,repeat::Mode repeatMode,bool balanced) const {
   std::unordered_map<std::size_t,Pixel> result;std::unordered_map<std::uint64_t,int> inkCoverage;
   brush.size=std::clamp(brush.size,1,64);brush.opacity=std::clamp(brush.opacity,0,100);
-  const auto spans=basicBrushSpans(brush,angle);const auto imageStamp=image?std::optional<ImageBrushStamp>{prepareImageBrushStamp(*image,brush.size,angle)}:std::nullopt;
-  std::optional<ImageBrushPatternSampler> imagePattern;if(image&&brush.imagePaintMode!=PatternPaintMode::Paint)imagePattern.emplace(*image,brush.imagePaintMode,from.x,from.y,brush.size);
+  const auto spans=image?std::vector<BrushSpan>{}:basicBrushSpans(brush,angle);
+  const bool patterned=image&&brush.imagePaintMode!=PatternPaintMode::Paint;
+  const bool singlePattern=patterned&&from.x==to.x&&from.y==to.y&&repeatMode==repeat::Mode::Off;
+  std::shared_ptr<const ImageBrushStamp> imageStamp;
+  std::optional<ImageBrushPatternSampler> imagePattern;
+  if(singlePattern){
+    const auto origin=imageBrushGeometry(*image,brush.size,0);
+    imageStamp=cachedImageBrushStamp(*image,brush.size,angle,brush.imagePaintMode,
+                                    from.x,from.y,from.x-origin.width/2,from.y-origin.height/2);
+  }else if(image){
+    imageStamp=cachedImageBrushStamp(*image,brush.size,angle);
+    if(patterned)imagePattern.emplace(*image,brush.imagePaintMode,from.x,from.y,brush.size);
+  }
   const auto* mask=activeMask();const auto* previewSurface=mask?&mask->surface:activeSurfaceIfPresent();const bool direct=previewSurface&&raster::fullCanvas(*previewSurface,width_,height_);
   const auto colors=!mask&&(previewSurface?previewSurface->format==timeline::RasterFormat::Indexed:colorMode_==color_mode::Mode::Indexed)?std::optional<RasterColorContext>{std::in_place,palette_.entries,palette_.order(),colorMode_,pixelFormat_}:std::nullopt;
   auto plot=[&](int x,int y,int coverage,std::optional<Pixel> sample){
-    const auto local=repeat::wrap({double(x),double(y)},width_,height_,repeatMode);x=int(local.x);y=int(local.y);
     if(x<0 || y<0 || x>=width_ || y>=height_ || (clipSelection && selection_ && !selectionContains(selection_,x,y)))return;
-    const auto i=std::size_t(y)*width_+x;Pixel base=previewSurface?(direct?previewSurface->pixels[i]:raster::readWorld(*previewSurface,x,y)):Pixel{};if(baseline){auto it=baseline->find(i);if(it!=baseline->end())base=it->second;}
+    const auto i=std::size_t(y)*width_+x;
+    const bool overwrites=imageStamp&&imageStamp->intrinsicSize&&!imagePattern&&brush.ink==InkMode::Simple&&(color>>24);
+    if(overwrites&&!colors){
+      if(coverage*brush.opacity>=50)result[i]=normalizeCanvasPacked(imageBrushDirectPixel(sample.value_or(color),coverage,brush.opacity),bool(mask));
+      return;
+    }
+    Pixel base=previewSurface?(direct?previewSurface->pixels[i]:raster::readWorld(*previewSurface,x,y)):Pixel{};
+    if(baseline){auto it=baseline->find(i);if(it!=baseline->end())base=it->second;}
     if(colors){
      const auto current=result.count(i)?result.at(i):base;const auto source=sample.value_or(color);const int amount=brush.ink==InkMode::CopyAlphaColor?coverage:int(std::floor(coverage*brush.opacity/100.0+.5));if(!amount)return;
-     const bool erase=brush.ink==InkMode::Simple&&!(color>>24),overwrite=imageStamp&&imageStamp->intrinsicSize&&!imagePattern&&brush.ink==InkMode::Simple&&!erase;
+     const bool erase=brush.ink==InkMode::Simple&&!(color>>24),overwrite=overwrites;
      if(!imageStamp){if(result.count(i))return;}
      else if(!overwrite){const auto key=(std::uint64_t(i)<<32)|((color>>24)?source:0u);const auto seen=inkCoverage.find(key);if(seen!=inkCoverage.end()&&(seen->second>amount||(seen->second==amount&&brush.ink!=InkMode::LockAlpha)))return;inkCoverage[key]=amount;}
      if(const auto next=raster::indexedBrushValue(current,base,source,coverage,brush.opacity,brush.ink,*colors,erase,overwrite,false,false,sample?*sample>>24:255))result[i]=*next;return;
     }
     if(!imageStamp){if(!result.count(i))result.emplace(i,normalizeCanvasPacked(inkBrushComposite(base,color,brush.opacity,brush.ink),bool(mask)));return;}
-    const auto source=sample.value_or(color);const int amount=brush.ink==InkMode::CopyAlphaColor?coverage:int(std::floor(coverage*brush.opacity/100.0+.5));if(!amount)return;
-    const bool erase=brush.ink==InkMode::Simple&&!(color>>24),overwrite=imageStamp->intrinsicSize&&!imagePattern&&brush.ink==InkMode::Simple&&!erase;
-    if(!overwrite){const auto key=(std::uint64_t(i)<<32)|((color>>24)?source:0u);const auto seen=inkCoverage.find(key);if(seen!=inkCoverage.end()&&(seen->second>amount||(seen->second==amount&&brush.ink!=InkMode::LockAlpha)))return;inkCoverage[key]=amount;}
+    const auto source=sample.value_or(color);const int amount=brush.ink==InkMode::CopyAlphaColor?coverage:(coverage*brush.opacity+50)/100;if(!amount)return;
+    const bool erase=brush.ink==InkMode::Simple&&!(color>>24);
+    const auto key=(std::uint64_t(i)<<32)|((color>>24)?source:0u);
+    const auto [coverageIt,inserted]=inkCoverage.try_emplace(key,amount);
+    if(!inserted){
+      if(coverageIt->second>amount||(coverageIt->second==amount&&brush.ink!=InkMode::LockAlpha))return;
+      coverageIt->second=amount;
+    }
     if(brush.ink!=InkMode::Simple){const auto destination=brush.ink==InkMode::LockAlpha?base:result.count(i)?result.at(i):base;result[i]=applyInkColor(brush.ink,destination,resolveInkStampColor(brush.ink,source,coverage,brush.opacity));}
     else if(erase){const int c=sample?int(std::floor(amount*(*sample>>24)/255.0+.5)):amount;if(!c)return;result[i]=c==255?0:(base&0xffffff)|(Pixel(std::floor((base>>24)*(1-c/255.0)+.5))<<24);}
-    else {const auto stamped=resolveInkStampColor(InkMode::Simple,source,coverage,brush.opacity);result[i]=overwrite||!(stamped>>24)?stamped:brushComposite(base,stamped,100);}
-    if(result.count(i))result[i]=normalizeCanvasPacked(result.at(i),bool(mask));
+    else {const auto stamped=resolveInkStampColor(InkMode::Simple,source,coverage,brush.opacity);result[i]=!(stamped>>24)?stamped:brushComposite(base,stamped,100);}
+    auto& value=result.at(i);value=normalizeCanvasPacked(value,bool(mask));
   };
   const bool directPreview=!symmetryHas(symmetryAxes)&&repeatMode==repeat::Mode::Off&&!std::getenv("MOONSPRITE_BRUSH_ORBIT_REFERENCE");
+  std::optional<BrushPixelOrbit> previewOrbit;if(!directPreview)previewOrbit.emplace(width_,height_,symmetryAxes,symmetryCenter(),repeatMode);
   auto stamp=[&](int x,int y){
     if(directPreview&&!imageStamp){
       const int left=x-brush.size/2,top=y-brush.size/2;
@@ -1825,8 +1941,16 @@ std::unordered_map<std::size_t,Pixel> Document::brushPreview(Point from,Point to
       }return;
     }
     const auto local=repeat::wrap({double(x),double(y)},width_,height_,repeatMode);x=int(local.x);y=int(local.y);
-    if(imageStamp){const auto& active=imagePattern?imagePattern->at(x,y,brush.size,angle):*imageStamp;for(const auto& sample:active.samples)for(auto p:symmetryPoints({x-active.width/2+sample.x,y-active.height/2+sample.y},width_,height_,symmetryAxes,symmetryCenter(),repeatMode==repeat::Mode::Off))plot(p.x,p.y,sample.coverage,sample.color);}
-    else for(auto row:spans){const int sy=y-brush.size/2+row.y;if(symmetryMatrices(symmetryAxes).size()==1&&!repeat::includesY(repeatMode)&&(sy<0||sy>=height_))continue;for(int sx=x-brush.size/2+row.left;sx<=x-brush.size/2+row.right;++sx){if((symmetryMatrices(symmetryAxes).size()==1&&!repeat::includesX(repeatMode)&&(sx<0||sx>=width_))||!brushDitherContains(brush,int(repeat::wrap({double(sx),double(sy)},width_,height_,repeatMode).x),int(repeat::wrap({double(sx),double(sy)},width_,height_,repeatMode).y)))continue;for(auto q:symmetryPoints({sx,sy},width_,height_,symmetryAxes,symmetryCenter(),repeatMode==repeat::Mode::Off))plot(q.x,q.y,255,{});}}
+    if(imageStamp){
+      const auto& active=imagePattern?imagePattern->at(x,y,brush.size,angle):*imageStamp;
+      const int left=x-active.width/2,top=y-active.height/2;
+      for(const auto& sample:active.samples){
+        const SymmetryPixel point{left+sample.x,top+sample.y};
+        if(directPreview)plot(point.x,point.y,sample.coverage,sample.color);
+        else previewOrbit->visit(point,[&](auto p){plot(p.x,p.y,sample.coverage,sample.color);});
+      }
+    }
+    else for(auto row:spans){const int sy=y-brush.size/2+row.y;if(symmetryMatrices(symmetryAxes).size()==1&&!repeat::includesY(repeatMode)&&(sy<0||sy>=height_))continue;for(int sx=x-brush.size/2+row.left;sx<=x-brush.size/2+row.right;++sx){if((symmetryMatrices(symmetryAxes).size()==1&&!repeat::includesX(repeatMode)&&(sx<0||sx>=width_))||!brushDitherContains(brush,int(repeat::wrap({double(sx),double(sy)},width_,height_,repeatMode).x),int(repeat::wrap({double(sx),double(sy)},width_,height_,repeatMode).y)))continue;previewOrbit->visit({sx,sy},[&](auto q){plot(q.x,q.y,255,{});});}}
   };
   if(balanced&&!rotatedLineNeedsBridge(brush,angle)){const auto points=selectionLine({from.x,from.y},{to.x,to.y},true);const int reach=imageStamp?std::max(imageStamp->width,imageStamp->height):basicBrushExtent(brush,angle),spacing=brush.shape==BrushShape::Line?1:std::max(1,reach/16);for(std::size_t i=0;i<points.size();++i)if(!i||i+1==points.size()||i%spacing==0)stamp(points[i].x,points[i].y);}
   else {const int reach=imageStamp?std::max(imageStamp->width,imageStamp->height):basicBrushExtent(brush,angle);visitRotatedBrushLine(from.x,from.y,to.x,to.y,reach,bool(imageStamp),brush,angle,width_,height_,stamp,repeatMode!=repeat::Mode::Off,brushSymmetryLineBounds(from,to,reach,width_,height_,symmetryAxes,symmetryCenter()));}
@@ -3476,7 +3600,7 @@ bool Document::commitDeferredFloatingPaste(){
   else if(selected)pushEdit(std::move(edit),U"变换选区内容");
   noteFloatingOverlayChange(pending,pending.transform,pending.transform);floating_.reset();if(changed){change_=dirty;publishChange();}return changed;
  }
- auto& f=*floating_;if((floatingRepeat_!=repeat::Mode::Off&&floatingTranslation(f.transform,f.source))||floatingSymmetryTranslation(f,f.transform)||floatingSymmetryScale(f,f.transform)||floatingSymmetryRotation(f,f.transform)||!floatingTranslation(f.transform,f.source)){const auto old=f.transform;transformSparseFloatingPaste(f.transform,f.rotSprite);f.deferred=false;if(floatingRepeat_!=repeat::Mode::Off&&floatingTranslation(f.transform,f.source))setSelectionValue(repeat::wrapSelection(selection_,width_,height_,floatingRepeat_));noteFloatingOverlayChange(f,old,f.transform);return commitSparseFloatingPaste();}
+ auto& f=*floating_;if((floatingRepeat_!=repeat::Mode::Off&&floatingTranslation(f.transform,f.source))||floatingSymmetryTranslation(f,f.transform)||floatingSymmetryScale(f,f.transform)||floatingSymmetryRotation(f,f.transform)||!floatingTranslation(f.transform,f.source)){const auto old=f.transform;transformSparseFloatingPaste(f.transform,f.rotSprite);f.deferred=false;if(f.preserveSelection)setSelectionValue(f.beforeSelection);else if(floatingRepeat_!=repeat::Mode::Off&&floatingTranslation(f.transform,f.source))setSelectionValue(repeat::wrapSelection(selection_,width_,height_,floatingRepeat_));noteFloatingOverlayChange(f,old,f.transform);return commitSparseFloatingPaste();}
  auto& target=f.targets.front();const auto r=timeline_.resolveSurface(target.celId);if(r.issue!=timeline::LinkIssue::None||!r.source||!r.surface||r.source->id!=target.ownerId)throw std::logic_error("Floating commit owner changed");const auto li=std::find_if(timeline_.state().layers.begin(),timeline_.state().layers.end(),[&](const auto& l){return l.id==r.source->layerId;});if(li==timeline_.state().layers.end()||li->locked)throw std::logic_error("Floating layer is locked");const auto& before=*r.surface;raster::validate(before);const RasterColorContext colors(palette_.entries,palette_.order(),colorMode_,pixelFormat_);
  const auto dx=std::int64_t(f.x)-f.sourceX,dy=std::int64_t(f.y)-f.sourceY;const bool zero=!f.copy&&!dx&&!dy;
  const bool whole=!f.copy&&!f.clipboard&&f.beforeSelection&&f.beforeSelection->mask.empty()&&f.sourceX<=before.offsetX&&f.sourceY<=before.offsetY&&std::int64_t(f.sourceX)+f.source.width>=std::int64_t(before.offsetX)+before.width&&std::int64_t(f.sourceY)+f.source.height>=std::int64_t(before.offsetY)+before.height;
@@ -3586,8 +3710,9 @@ bool Document::commitFloatingPasteImpl(){
  if(!floating_)return false;
  // Legacy commits pending.target, independently of document commands that
  // changed the current pixel selection while this floating edit stayed open.
- if(!floating_->restoredFromDeselect&&!floating_->freeTile)setSelectionValue(floatingSelectionMask(*floating_,floating_->transform));
-if(!floating_->freeTile&&!floating_->tilemap&&floatingRepeat_!=repeat::Mode::Off&&floatingTranslation(floating_->transform,floating_->source))setSelectionValue(repeat::wrapSelection(selection_,width_,height_,floatingRepeat_));if(floating_->freeTile)return commitFreeTileSelectionMove();if(floating_->tilemap)return commitTilemapFloating();if(floating_->restoredFromDeselect){floating_.reset();return false;}if(!floating_->maskId.empty())return commitMaskFloating();if(layer().kind=="text"&&floating_->targets.size()==1){const auto text=timeline_.resolveSurface(floating_->targets.front().celId);if(text.source&&text.source->text)return commitTextFloating();}if(floating_->deferred)return commitDeferredFloatingPaste();if(floating_->sparse&&!floating_->beforeCelTimeline)return commitSparseFloatingPaste();auto& f=*floating_;
+ if(floating_->preserveSelection)setSelectionValue(floating_->beforeSelection);
+ else if(!floating_->restoredFromDeselect&&!floating_->freeTile)setSelectionValue(floatingSelectionMask(*floating_,floating_->transform));
+if(!floating_->preserveSelection&&!floating_->freeTile&&!floating_->tilemap&&floatingRepeat_!=repeat::Mode::Off&&floatingTranslation(floating_->transform,floating_->source))setSelectionValue(repeat::wrapSelection(selection_,width_,height_,floatingRepeat_));if(floating_->freeTile)return commitFreeTileSelectionMove();if(floating_->tilemap)return commitTilemapFloating();if(floating_->restoredFromDeselect){floating_.reset();return false;}if(!floating_->maskId.empty())return commitMaskFloating();if(layer().kind=="text"&&floating_->targets.size()==1){const auto text=timeline_.resolveSurface(floating_->targets.front().celId);if(text.source&&text.source->text)return commitTextFloating();}if(floating_->deferred)return commitDeferredFloatingPaste();if(floating_->sparse&&!floating_->beforeCelTimeline)return commitSparseFloatingPaste();auto& f=*floating_;
  for(const auto& target:f.targets)if(!target.ownerId.empty()){const auto r=timeline_.resolveSurface(target.celId);if(r.issue!=timeline::LinkIssue::None||!r.source||r.source->id!=target.ownerId)throw std::logic_error("Floating commit owner changed");}
  std::size_t extra=0;if(f.beforeSelection)floatingAddBytes(extra,f.beforeSelection->mask.size());if(selection_)floatingAddBytes(extra,selection_->mask.size());
  if(f.beforeCelTimeline)floatingAddBytes(extra,adjustmentStorageBudget(timeline_,1));else for(const auto& target:f.targets)floatingAddBytes(extra,std::uint64_t(target.preview.size())*sizeof(Delta));checkFloatingBudget(f,extra);

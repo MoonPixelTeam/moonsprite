@@ -2,9 +2,20 @@
 #include "raster_memory.h"
 #include "raster_geometry.h"
 #include <optional>
+#include <cmath>
 namespace moon {
 enum class CanvasAnchor{NorthWest,North,NorthEast,West,Center,East,SouthWest,South,SouthEast};
 struct CanvasResizeOffset{int x=0,y=0;};
+// legacy useCanvasBoundsPreview: continuous unrotated display coordinates,
+// fixed display-space tolerance; -1 outside, 0 interior, edge bits L/R/T/B.
+inline int canvasResizePreviewHit(double x,double y,double l,double t,double r,double b,double radius){
+ const bool left=std::abs(x-l)<=radius,right=std::abs(x-r)<=radius,top=std::abs(y-t)<=radius,bottom=std::abs(y-b)<=radius;
+ if(top&&left)return 5;if(top&&right)return 6;if(bottom&&left)return 9;if(bottom&&right)return 10;
+ if(top&&x>=l&&x<=r)return 4;if(bottom&&x>=l&&x<=r)return 8;
+ if(left&&y>=t&&y<=b)return 1;if(right&&y>=t&&y<=b)return 2;
+ return x>=l&&x<=r&&y>=t&&y<=b?0:-1;
+}
+
 inline CanvasResizeOffset canvasResizeOffset(int oldW,int oldH,int width,int height,CanvasAnchor anchor=CanvasAnchor::Center,std::optional<int> x={},std::optional<int> y={}){
  if(oldW<1||oldH<1||width<1||height<1||static_cast<unsigned>(anchor)>8)throw std::invalid_argument("Invalid canvas resize geometry");const auto dx=std::int64_t(width)-oldW,dy=std::int64_t(height)-oldH;auto half=[](std::int64_t v){return v>=0?v/2:-((-v+1)/2);};const int column=int(anchor)%3,row=int(anchor)/3;return {x.value_or(raster::coordinate(column==0?0:column==2?dx:half(dx))),y.value_or(raster::coordinate(row==0?0:row==2?dy:half(dy)))};
 }

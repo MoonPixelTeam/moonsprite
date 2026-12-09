@@ -1,4 +1,5 @@
 #include "native_selection_interaction.h"
+#include "stored_palette_card.h"
 #include "editor.h"
 #include "native_control_motion.h"
 #include "native_extension_bridge.h"
@@ -531,7 +532,22 @@ void Editor::openPaletteSave(){
     // temporary palette even when its colors match a library file.
     configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));const auto active=activeStoredPalette_;const auto draftName=paletteSaveName_;refreshStoredPalettes();if(active.empty()){activeStoredPalette_.clear();paletteSaveName_=draftName;}persistStoredPalettePreferences();if(paletteSaveName_.empty())paletteSaveName_=extractionDefaultName();
 
-    openPaletteEditor(EmptyPaletteSlot,false);pending_=Pending::PaletteSave;ui_motion::markActionContent(*discard_,true);paletteInput_->numeric=false;paletteInput_->suffix.clear();paletteInput_->setText(utf8Text(paletteSaveName_));discard_->caption=U"保存为 PNG";keep_->caption=U"关闭";discard_->setVisible(true);refresh();paletteInput_->requestFocus();paletteInput_->selectAllText();
+    paletteSaveSnapshot_=paletteSaveColors();
+    for(auto& picker:pickerColumns_)if(picker.picker)picker.picker->finishInteraction();
+    if(!gradientPending_)cancelStroke();
+    pending_=Pending::PaletteSave;
+    ui_motion::markActionContent(*discard_,true);
+    paletteInput_->numeric=false;
+    paletteInput_->suffix.clear();
+    paletteInput_->setText(utf8Text(paletteSaveName_));
+    menuBar_->setEnabled(false);
+    for(auto button:commands_)button->setEnabled(false);
+    for(auto button:swatches_)button->setEnabled(false);
+    for(auto button:panelTabs_)button->setEnabled(false);
+    for(auto* widget:std::array<ui::Widget*,4>{paletteInput_,discard_,keep_,dialogClose_})widget->setVisible(true);
+    refresh();
+    paletteInput_->requestFocus();
+    paletteInput_->selectAllText();
 
   }
 
@@ -679,21 +695,36 @@ PaletteLibrary Editor::paletteLibraryStore()const{return PaletteLibrary(paletteL
 
 void Editor::persistStoredPalettePreferences(){if(smoke_)return;std::string value=activeStoredPalette_+"\n";for(auto& id:hiddenStoredPalettes_)value+=id+"\n";auto path=palettePreferencePath().parent_path()/"palette-library.txt";std::filesystem::create_directories(path.parent_path());writeExportBytesAtomic(path,{value.begin(),value.end()});}
 
+namespace {
+struct StoredPaletteScan final:ui::Property {
+ std::future<std::vector<StoredPalette>> worker;ui::Timer timer;obs::scoped_connection connection;bool requestAsync=false,ready=false;std::uint64_t generation=0,runningGeneration=0;std::vector<StoredPalette> result;std::exception_ptr error;
+ explicit StoredPaletteScan(ui::Widget* owner):ui::Property("moonsprite.stored-palette-scan"),timer(25,owner){}~StoredPaletteScan(){timer.stop();}
+};
+std::shared_ptr<StoredPaletteScan> storedPaletteScan(Editor& editor){auto scan=std::dynamic_pointer_cast<StoredPaletteScan>(editor.getProperty("moonsprite.stored-palette-scan"));if(!scan){scan=std::make_shared<StoredPaletteScan>(&editor);editor.setProperty(scan);}return scan;}
+}
 namespace { void applyStoredPaletteDocument(Document& document,const StoredPalette& p){std::vector<std::u32string> names;if(p.names)for(auto& name:*p.names)names.push_back(unicodeText(name));document.applyStoredPalette(p.colors,p.columns,p.slots,p.names?&names:nullptr);} }
 void Editor::applyStoredPalette(const StoredPalette& p){try{applyStoredPaletteDocument(currentDocument(),p);choosePaletteLayout(p.columns!=0);activeStoredPalette_=p.id;paletteSaveName_=unicodeText(p.name);persistStoredPalettePreferences();refresh();}catch(const std::exception& e){status_=extractionText(*this,"palette.readFailed")+U" "+storedPaletteError(e);refresh();}}
 
 void Editor::deleteStoredPalette(const std::string& id){try{auto found=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[&](auto& p){return p.id==id;});if(found==storedPalettes_.end())return;const auto deletedName=unicodeText(found->name);const bool builtIn=found->builtIn,wasActive=activeStoredPalette_==id;const auto previousStatus=status_;if(builtIn){if(std::find(hiddenStoredPalettes_.begin(),hiddenStoredPalettes_.end(),id)==hiddenStoredPalettes_.end())hiddenStoredPalettes_.push_back(id);}else paletteLibraryStore().remove(id);if(wasActive)activeStoredPalette_.clear();persistStoredPalettePreferences();refreshStoredPalettes();if(wasActive){activeStoredPalette_.clear();persistStoredPalettePreferences();}status_=builtIn?previousStatus:extractionFormat(extractionText(*this,"palette.deleted"),deletedName);}catch(const std::exception& e){status_=extractionText(*this,"palette.deleteFailed")+U" "+storedPaletteError(e);refresh();}}
 
-void Editor::storedPaletteContext(std::string id){PixelMenu menu(skin_);auto remove=new PixelMenuItem(font_,skin_,extractionText(*this,"palette.deletePalette"));remove->Click.connect([this,id]{deleteStoredPalette(id);});menu.addChild(remove);auto at=storedPaletteRows_.empty()?paletteLibrary_->bounds():storedPaletteRows_.front()->bounds();menu.showPopup({at.x,at.y2()},display());}
+void Editor::storedPaletteContext(std::string id){PixelMenu menu(skin_);auto remove=new PixelMenuItem(font_,skin_,extractionText(*this,"palette.deletePalette"));remove->Click.connect([this,id]{deleteStoredPalette(id);});menu.addChild(remove);auto at=storedPaletteRows_.empty()?paletteLibrary_->bounds():storedPaletteRows_.front()->bounds();for(std::size_t i=0;i<storedPalettes_.size();++i)if(storedPalettes_[i].id==id){at=storedPaletteRows_[i]->bounds();break;}auto point=paletteMousePosition_&&dialogDisplayBounds().contains(*paletteMousePosition_)?*paletteMousePosition_:gfx::Point(at.x,at.y);menu.showPopup(point,display());}
 
-void Editor::refreshStoredPalettes(){try{auto palettes=paletteLibraryStore().list();palettes.erase(std::remove_if(palettes.begin(),palettes.end(),[&](auto& p){return p.builtIn&&std::find(hiddenStoredPalettes_.begin(),hiddenStoredPalettes_.end(),p.id)!=hiddenStoredPalettes_.end();}),palettes.end());for(auto row:storedPaletteRows_)delete row;for(auto& row:storedPaletteSwatches_)for(auto cell:row)delete cell;storedPaletteRows_.clear();storedPaletteSwatches_.clear();storedPalettePreviews_.clear();storedPalettes_=std::move(palettes);const bool hadPreferred=!activeStoredPalette_.empty();auto active=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[&](const auto& p){return p.id==activeStoredPalette_;});if(active==storedPalettes_.end()){activeStoredPalette_.clear();if(!hadPreferred){const auto currentColors=paletteSaveColors();active=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[&](const auto& p){return p.colors==currentColors;});if(active!=storedPalettes_.end())activeStoredPalette_=active->id;}}if(active!=storedPalettes_.end())paletteSaveName_=unicodeText(active->name);
- for(std::size_t i=0;i<storedPalettes_.size();++i){auto& p=storedPalettes_[i];auto row=button(unicodeText(p.name),[this,i]{applyStoredPalette(storedPalettes_[i]);});row->context=[this,id=p.id]{storedPaletteContext(id);};row->setVisible(false);storedPaletteRows_.push_back(row);std::vector<Pixel> preview;preview.reserve(p.colors.size());if(p.columns){for(auto cell:p.slots)if(cell)preview.push_back(p.colors[*cell]);}else preview=p.colors;storedPalettePreviews_.push_back(std::move(preview));storedPaletteSwatches_.emplace_back();}persistStoredPalettePreferences();refresh();}catch(const std::exception& e){status_=extractionText(*this,"palette.readFailed")+U" "+storedPaletteError(e);refresh();}}
+void Editor::refreshStoredPalettes(){
+ auto scan=storedPaletteScan(*this);
+ if(scan->requestAsync&&(!smoke_||std::wstring(GetCommandLineW()).find(L"--palette-library-async-only")!=std::wstring::npos)&&!scan->ready){scan->requestAsync=false;if(scan->worker.valid())return;scan->runningGeneration=++scan->generation;const auto store=paletteLibraryStore();scan->worker=std::async(std::launch::async,[store]{return store.list();});setProperty(std::make_shared<ui::Property>("moonsprite.stored-palette-loading"));scan->connection.disconnect();std::weak_ptr<StoredPaletteScan> weak=scan;scan->connection=scan->timer.Tick.connect([this,weak]{auto state=weak.lock();if(!state||!state->worker.valid()||state->worker.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;state->timer.stop();try{state->result=state->worker.get();state->error={};}catch(...){state->error=std::current_exception();}removeProperty("moonsprite.stored-palette-loading");if(state->runningGeneration==state->generation){state->ready=true;refreshStoredPalettes();}else refresh();});scan->timer.start();refresh();return;}
+ scan->requestAsync=false;
+ try{std::vector<StoredPalette> palettes;if(scan->ready){scan->ready=false;if(scan->error)std::rethrow_exception(scan->error);palettes=std::move(scan->result);}else{++scan->generation;palettes=paletteLibraryStore().list();}
+ const auto previousActive=activeStoredPalette_;palettes.erase(std::remove_if(palettes.begin(),palettes.end(),[&](auto& p){return p.builtIn&&std::find(hiddenStoredPalettes_.begin(),hiddenStoredPalettes_.end(),p.id)!=hiddenStoredPalettes_.end();}),palettes.end());for(auto& row:storedPaletteSwatches_)for(auto cell:row)delete cell;storedPaletteSwatches_.clear();storedPalettePreviews_.clear();storedPalettes_=std::move(palettes);const bool hadPreferred=!activeStoredPalette_.empty();auto active=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[&](const auto& p){return p.id==activeStoredPalette_;});if(active==storedPalettes_.end()){activeStoredPalette_.clear();if(!hadPreferred){const auto currentColors=paletteSaveColors();active=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[&](const auto& p){return p.colors==currentColors;});if(active!=storedPalettes_.end())activeStoredPalette_=active->id;}}if(active!=storedPalettes_.end())paletteSaveName_=unicodeText(active->name);
+ while(storedPaletteRows_.size()>storedPalettes_.size()){delete storedPaletteRows_.back();storedPaletteRows_.pop_back();}
+ for(std::size_t i=0;i<storedPalettes_.size();++i){const auto& p=storedPalettes_[i];if(i==storedPaletteRows_.size()){auto row=new DialogBackground<StoredPaletteCard>(font_,skin_,[this,i]{if(i<storedPalettes_.size())applyStoredPalette(storedPalettes_[i]);});configureDialogBackground(row);addChild(row);row->setVisible(false);storedPaletteRows_.push_back(row);}auto row=static_cast<StoredPaletteCard*>(storedPaletteRows_[i]);row->context=[this,id=p.id]{storedPaletteContext(id);};std::vector<Pixel> preview;preview.reserve(p.colors.size());if(p.columns){for(auto cell:p.slots)if(cell)preview.push_back(p.colors[*cell]);}else preview=p.colors;auto count=extractionText(*this,"palette.colorCount");if(auto at=count.find(U"{count}");at!=std::u32string::npos)count.replace(at,7,unicodeText(std::to_string(p.colors.size())));row->receive(unicodeText(p.name),count,preview);storedPalettePreviews_.push_back(std::move(preview));storedPaletteSwatches_.emplace_back();}
+ if(previousActive!=activeStoredPalette_)persistStoredPalettePreferences();refresh();}catch(const std::exception& e){status_=extractionText(*this,"palette.readFailed")+U" "+storedPaletteError(e);refresh();}}
+
 
 void Editor::importStoredPalette(){wchar_t filename[32768]{};OPENFILENAMEW picker{};picker.lStructSize=sizeof(picker);picker.hwndOwner=GetActiveWindow();picker.lpstrFile=filename;picker.nMaxFile=32768;const auto title=std::filesystem::path(extractionText(*this,"palette.import")).wstring();picker.lpstrTitle=title.c_str();std::wstring filter=std::filesystem::path(extractionText(*this,"native.palette.importFilter")).wstring();filter.push_back(0);filter+=L"*.json;*.gpl;*.txt;*.hex;*.csv;*.act;*.pal;*.ase;*.aco;*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.ico";filter.push_back(0);filter+=L"MoonSprite JSON";filter.push_back(0);filter+=L"*.palette.json";filter.push_back(0);filter.push_back(0);picker.lpstrFilter=filter.c_str();picker.Flags=OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR;if(!choosePaletteImportFile_(&picker))return;try{auto saved=paletteLibraryStore().importFile(filename);refreshStoredPalettes();applyStoredPaletteDocument(currentDocument(),saved);choosePaletteLayout(saved.columns!=0);activeStoredPalette_=saved.id;paletteSaveName_=unicodeText(saved.name);persistStoredPalettePreferences();refresh();status_=extractionFormat(extractionText(*this,"palette.imported"),unicodeText(saved.name));}catch(const std::exception& e){status_=extractionText(*this,"palette.importFailed")+U" "+storedPaletteError(e);refresh();}}
 
 bool Editor::saveStoredPalette(bool current){try{StoredPalette p;const auto name=javascriptTrim(unicodeText(paletteInput_->text()));p.name=utf8Text(name.empty()?extractionDefaultName():std::u32string(name));const auto& state=currentDocument().palette();p.columns=state.columns;p.names.emplace();auto ids=visiblePaletteOrder(state.entries,state.order());for(int id:ids){auto e=currentDocument().paletteEntry(id);p.colors.push_back(e->color);p.names->push_back(utf8Text(e->name));}std::unordered_map<int,std::size_t> index;for(std::size_t i=0;i<ids.size();++i)index[ids[i]]=i;for(int id:normalizePaletteSlots(state.entries,state.order(),state.slots,state.columns)){auto it=index.find(id);p.slots.push_back(id!=EmptyPaletteSlot&&it!=index.end()?std::optional<std::size_t>(it->second):std::nullopt);}auto saved=paletteLibraryStore().save(std::move(p),current?activeStoredPalette_:std::string());activeStoredPalette_=saved.id;paletteSaveName_=unicodeText(saved.name);persistStoredPalettePreferences();status_=extractionFormat(extractionText(*this,"palette.saved"),unicodeText(saved.name));if(const auto at=status_.find(U"{directory}");at!=std::u32string::npos)status_.replace(at,11,paletteLibraryDirectory().u32string());return true;}catch(const std::exception& e){status_=extractionText(*this,"palette.saveFailed")+U" "+storedPaletteError(e);invalidate();return false;}}
 
-void Editor::openStoredPaletteLibrary(){if(pending_!=Pending::None)return;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));pending_=Pending::PaletteLibrary;menuBar_->setEnabled(false);discard_->setVisible(false);keep_->caption=U"关闭";keep_->setVisible(true);dialogClose_->setVisible(true);refreshStoredPalettes();}
+void Editor::openStoredPaletteLibrary(){if(pending_!=Pending::None)return;configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));pending_=Pending::PaletteLibrary;menuBar_->setEnabled(false);discard_->setVisible(false);keep_->caption=U"关闭";keep_->setVisible(true);dialogClose_->setVisible(true);storedPaletteScan(*this)->requestAsync=true;refreshStoredPalettes();}
 
 bool Editor::storedPaletteModalControl(ui::Widget* w)const{if(w==storedPaletteScroll_||w==paletteSaveNew_||w==paletteSaveCurrent_)return true;if(std::find(storedPaletteActions_.begin(),storedPaletteActions_.end(),w)!=storedPaletteActions_.end()||std::find(storedPaletteRows_.begin(),storedPaletteRows_.end(),w)!=storedPaletteRows_.end())return true;for(auto& row:storedPaletteSwatches_)if(std::find(row.begin(),row.end(),w)!=row.end())return true;return false;}
 
@@ -701,19 +732,76 @@ void Editor::createStoredPaletteControls(){try{std::ifstream in(palettePreferenc
  auto scroll=new DialogBackground<PixelScrollBar>(skin_,true);configureDialogBackground(scroll);addChild(scroll);storedPaletteScroll_=scroll;scroll->changed=[this](int value){storedPaletteScrollPixels_=value;layoutModal();invalidateRect(dialogDisplayBounds());};scroll->setVisible(false);
  auto action=[this](const std::u32string& label,const std::string& icon,std::function<void()> fn){auto b=button(label,std::move(fn));b->iconSkin=&toolIcons_;b->icon=icon;b->iconWithCaption=true;ui_motion::markActionContent(*b,true);b->setVisible(false);storedPaletteActions_.push_back(b);};
  action(U"打开目录","folderOpen",[this]{try{std::filesystem::create_directories(paletteLibraryDirectory());auto path=paletteLibraryDirectory().wstring();if(reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",path.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)throw std::runtime_error("Cannot open palette folder");if(pending_==Pending::PaletteLibrary)resolve(false);}catch(const std::exception& e){status_=storedPaletteError(e);refresh();}});
- action(U"导入","import",[this]{importStoredPalette();});action(U"刷新","refresh",[this]{refreshStoredPalettes();});
- paletteSaveNew_=button(U"另存新建",[this]{if(saveStoredPalette(false))resolve(false);});paletteSaveCurrent_=new PreferenceTextControl<PixelButton>(font_,skin_,U"保存当前",[this]{if(saveStoredPalette(true))resolve(false);});addChild(paletteSaveCurrent_);for(auto b:{paletteSaveNew_,paletteSaveCurrent_}){b->iconSkin=&toolIcons_;b->iconWithCaption=true;ui_motion::markActionContent(*b,true);b->setVisible(false);}paletteSaveNew_->icon="plus";paletteSaveCurrent_->icon="save";
+ action(U"导入","import",[this]{importStoredPalette();});action(U"刷新","refresh",[this]{storedPaletteScan(*this)->requestAsync=true;refreshStoredPalettes();});
+ paletteSaveNew_=button(U"另存新建",[this]{if(saveStoredPalette(false))resolve(false);});paletteSaveCurrent_=new PreferenceTextControl<PixelButton>(font_,skin_,U"保存当前",[this]{if(saveStoredPalette(true))resolve(false);});addChild(paletteSaveCurrent_);for(auto b:{paletteSaveNew_,paletteSaveCurrent_}){b->iconSkin=&toolIcons_;b->iconWithCaption=true;ui_motion::markActionContent(*b,true);b->setVisible(false);}paletteSaveNew_->icon="plus";paletteSaveNew_->centerCaption=true;paletteSaveCurrent_->icon="save";
 }
 
-void Editor::layoutStoredPaletteControls(const gfx::Rect& modal){if(!storedPaletteScroll_)return;bool show=pending_==Pending::PaletteLibrary;const auto viewport=toDisplay(gfx::Rect(modal.x+6,modal.y+DialogLayout::bodyTop,std::max(40,modal.w-20),std::max(20,modal.h-85)));int total=0;std::vector<int> heights;for(auto& row:storedPalettePreviews_){int size=row.size()>128?5:row.size()>64?7:row.size()>32?9:12;int columns=std::max(1,viewport.w/uiScale/(size+1));int height=18+(int(row.size())+columns-1)/columns*(size+1)+5;heights.push_back(height);total+=height*uiScale;}storedPaletteScrollPixels_=std::clamp(storedPaletteScrollPixels_,0,std::max(0,total-viewport.h));storedPaletteScroll_->setVisible(show);storedPaletteScroll_->setDockBounds(gfx::Rect(viewport.x2()+uiScale,viewport.y,7*uiScale,viewport.h));storedPaletteScroll_->configure(total,viewport.h,storedPaletteScrollPixels_);storedPaletteScroll_->wheelStep=48*uiScale;int y=viewport.y-storedPaletteScrollPixels_;
- for(std::size_t i=0;i<storedPaletteRows_.size();++i){auto row=storedPaletteRows_[i];row->setBounds(gfx::Rect(viewport.x,y,viewport.w,18*uiScale));row->paletteViewport=[viewport]{return viewport;};row->active=storedPalettes_[i].id==activeStoredPalette_;row->setVisible(show&&viewport.intersects(row->bounds()));auto& cells=storedPaletteSwatches_[i];const auto& preview=storedPalettePreviews_[i];const int size=preview.size()>128?5:preview.size()>64?7:preview.size()>32?9:12,columns=std::max(1,viewport.w/uiScale/(size+1)),step=(size+1)*uiScale,top=y+19*uiScale;
- // Pool only rows intersecting the viewport; preview data retains the complete
- // legacy slots-with-gaps-removed order, including duplicates/transparent RGB.
- const auto first=std::min(preview.size(),std::size_t(std::max(0,viewport.y-top)/step)*columns);
- const auto end=show?std::min(preview.size(),std::size_t(std::max(0,viewport.y2()-top)+step-1)/step*columns):first;
- const auto count=end-first;while(cells.size()>count){delete cells.back();cells.pop_back();}while(cells.size()<count){auto b=button(U"",[this,i]{applyStoredPalette(storedPalettes_[i]);});b->paletteCell=true;b->recentColorSwatch=true;b->context=row->context;cells.push_back(b);}
- for(std::size_t j=0;j<cells.size();++j){const auto logical=first+j;auto b=cells[j];b->swatch=preview[logical];b->setBounds(gfx::Rect(viewport.x+int(logical%columns)*step,top+int(logical/columns)*step,size*uiScale,size*uiScale));b->paletteViewport=[viewport]{return viewport;};b->setVisible(show&&viewport.intersects(b->bounds()));}y+=heights[i]*uiScale;}
- const char* actionKeys[]{"palette.openUserFolder","palette.import","palette.refresh"};int actionX=modal.x+6;for(std::size_t i=0;i<storedPaletteActions_.size();++i){auto b=storedPaletteActions_[i];b->setVisible(show);if(show)b->caption=extractionText(*this,actionKeys[i]);const int width=std::max(65,font_.measure(b->caption)+32);b->setBounds(toDisplay(gfx::Rect(actionX,modal.y2()-52,width,textControlHeight)));actionX+=width+2;}if(show){keep_->caption=extractionText(*this,"common.close");const int width=std::max(65,font_.measure(keep_->caption)+16);keep_->setBounds(toDisplay({modal.x2()-6-width,modalActionY(modal),width,textControlHeight}));}
- bool save=pending_==Pending::PaletteSave;paletteSaveNew_->setVisible(save);const bool hasColors=save&&!paletteSaveColors().empty();paletteSaveNew_->setEnabled(hasColors);auto current=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[this](auto& p){return p.id==activeStoredPalette_;});bool writable=current!=storedPalettes_.end()&&!current->builtIn;paletteSaveCurrent_->setVisible(save&&writable);paletteSaveCurrent_->setEnabled(hasColors);if(save){discard_->caption=extractionText(*this,"palette.savePng");paletteSaveNew_->caption=extractionText(*this,"palette.saveAsNew");paletteSaveCurrent_->caption=extractionFormat(extractionText(*this,"palette.saveToCurrent"),writable?unicodeText(current->name):U"");keep_->caption=extractionText(*this,"common.close");int x=modal.x+6,y=modal.y+145,rowHeight=20;for(auto button:{discard_,paletteSaveNew_,paletteSaveCurrent_,keep_}){if(!button->isVisible())continue;int w=std::min(modal.w-12,font_.measure(button->caption)+(button->iconWithCaption?32:16));if(x>modal.x+6&&x+w>modal.x2()-6){x=modal.x+6;y+=rowHeight+4;rowHeight=20;}const int height=button==paletteSaveCurrent_?std::max(20,int(preferenceLines(font_,button->caption,w-28).size())*11+8):20;button->setBounds(toDisplay({x,y,w,height}));rowHeight=std::max(rowHeight,height);x+=w+2;}}
+void Editor::layoutStoredPaletteControls(const gfx::Rect& modal){
+ if(!storedPaletteScroll_)return;const bool show=pending_==Pending::PaletteLibrary,loading=bool(getProperty("moonsprite.stored-palette-loading"));
+ // No hidden-library widget churn during canvas or unrelated modal layouts.
+ if(show){
+  const int inset=DialogLayout::inset,gap=DialogLayout::gap;const auto body=DialogLayout::body(modal);
+  int x=body.x;const char* actionKeys[]{"palette.openUserFolder","palette.import","palette.refresh"};
+  for(std::size_t i=0;i<storedPaletteActions_.size();++i){auto action=storedPaletteActions_[i];const auto text=extractionText(*this,actionKeys[i]);if(action->caption!=text)action->caption=text;const int width=font_.measure(text)+27;const auto box=toDisplay({x,body.y,width,textControlHeight});if(action->bounds()!=box)action->setBounds(box);action->setVisible(true);action->setEnabled(!loading||i==0);x+=width+gap;}
+  const auto viewport=toDisplay({body.x,body.y+textControlHeight+gap,std::max(20,body.w-9),std::max(20,body.h-textControlHeight-gap)});
+  int total=0;std::vector<int> heights;heights.reserve(storedPaletteRows_.size());for(auto row:storedPaletteRows_){const int h=static_cast<StoredPaletteCard*>(row)->heightForWidth(viewport.w/uiScale);heights.push_back(h);total+=(h+StoredPaletteCard::gap)*uiScale;}if(total)total-=StoredPaletteCard::gap*uiScale;
+  storedPaletteScrollPixels_=std::clamp(storedPaletteScrollPixels_,0,std::max(0,total-viewport.h));storedPaletteScroll_->setVisible(total>viewport.h);storedPaletteScroll_->setDockBounds({viewport.x2()+gap*uiScale,viewport.y,7*uiScale,viewport.h});storedPaletteScroll_->configure(total,viewport.h,storedPaletteScrollPixels_);storedPaletteScroll_->wheelStep=32*uiScale;
+  int y=viewport.y-storedPaletteScrollPixels_;for(std::size_t i=0;i<storedPaletteRows_.size();++i){auto row=static_cast<StoredPaletteCard*>(storedPaletteRows_[i]);const gfx::Rect box(viewport.x,y,viewport.w,heights[i]*uiScale);if(row->bounds()!=box)row->setBounds(box);row->paletteViewport=[viewport]{return viewport;};const bool active=storedPalettes_[i].id==activeStoredPalette_;if(row->active!=active){row->active=active;row->invalidate();}row->setEnabled(!loading);const bool visible=viewport.intersects(box);row->setVisible(visible);if(!visible)row->releasePreview();y+=(heights[i]+StoredPaletteCard::gap)*uiScale;}
+  keep_->caption=extractionText(*this,"common.done");const int width=font_.measure(keep_->caption)+16;keep_->setBounds(toDisplay({modal.x2()-inset-width,modalActionY(modal),width,textControlHeight}));
+ }
+ const bool save=pending_==Pending::PaletteSave;
+ paletteSaveNew_->setVisible(save);
+ if(save)paletteSaveFooter(modal,true);
+ else paletteSaveCurrent_->setVisible(false);
+}
+
+int Editor::paletteSaveFooter(gfx::Rect modal,bool place){
+ const auto current=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),
+   [this](const auto& palette){return palette.id==activeStoredPalette_&&!palette.builtIn;});
+ const bool writable=current!=storedPalettes_.end();
+ struct Action {PixelButton* button;std::u32string caption;};
+ std::vector<Action> actions{
+   {discard_,extractionText(*this,"palette.savePng")},
+   {keep_,extractionText(*this,"common.close")},
+   {paletteSaveNew_,extractionText(*this,"palette.saveAsNew")}};
+ if(writable)actions.push_back({paletteSaveCurrent_,extractionFormat(
+   extractionText(*this,"palette.saveToCurrent"),unicodeText(current->name))});
+ const int available=std::max(1,modal.w-2*DialogLayout::inset);
+ struct Item {Action* action;int x,w,h;};
+ std::vector<std::vector<Item>> rows(1);
+ int used=0;
+ for(auto& action:actions){
+   const int w=std::min(available,font_.measure(action.caption)+(action.button->iconWithCaption?32:16));
+   if(used&&used+DialogLayout::gap+w>available){rows.emplace_back();used=0;}
+   const int h=action.button==paletteSaveCurrent_?
+     std::max(textControlHeight,int(preferenceLines(font_,action.caption,std::max(1,w-28)).size())*11+8):
+     textControlHeight;
+   if(used)used+=DialogLayout::gap;
+   rows.back().push_back({&action,used,w,h});
+   used+=w;
+ }
+ const auto& colors=paletteSaveSnapshot_;
+ const PaletteSavePreviewLayout preview(available,int(std::min(colors.size(),paletteSavePreview_.size())));
+ if(place){
+   paletteSaveCurrent_->setVisible(writable);
+   paletteSaveCurrent_->setEnabled(!colors.empty());
+   paletteSaveNew_->setEnabled(!colors.empty());
+ }
+ int y=place?modal.y2()-DialogLayout::footerInset:0;
+ for(auto row=rows.rbegin();row!=rows.rend();++row){
+   int height=0;
+   for(const auto& item:*row)height=std::max(height,item.h);
+   y-=height;
+   if(place){
+     const int left=modal.x2()-DialogLayout::inset-row->back().x-row->back().w;
+     for(const auto& item:*row){
+       auto* button=item.action->button;
+       button->caption=item.action->caption;
+       button->setBounds(toDisplay({left+item.x,y+height-item.h,item.w,item.h}));
+     }
+   }
+   if(std::next(row)!=rows.rend())y-=DialogLayout::gap;
+ }
+ return preview.countY()+UiSpacing::labelHeight+DialogLayout::group-y+DialogLayout::footerInset;
 }
 }

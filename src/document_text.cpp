@@ -62,6 +62,53 @@ bool Document::commitTextFloating(){
  checkFloatingBudget(f,convolutionSurfaceBytes(previous)+convolutionSurfaceBytes(before)+convolutionSurfaceBytes(after));Edit edit{{},state_,nextState_};edit.beforeActive=edit.afterActive=f.layerId;edit.beforeFrame=edit.afterFrame=f.frameId;edit.pixelSelectionHistory.pixelSelectionEdit=true;edit.pixelSelectionHistory.beforePixelsSelection=f.beforeSelection;edit.pixelSelectionHistory.afterPixelsSelection=selection_;edit.contentHistory.surfaceChanges.push_back({resolved.source->id,std::move(before),std::move(after)});edit.contentHistory.textChanges.push_back({resolved.source->id,resolved.source->text,std::move(text)});
  reserveHistoryEntries();auto* live=timeline_.mutableOwnedSurface(ownerId);std::copy(restoredPreview.pixels.begin(),restoredPreview.pixels.end(),live->pixels.begin());try{applyEdit(edit,true);}catch(...){auto* rollback=timeline_.mutableOwnedSurface(ownerId);std::copy(previous.pixels.begin(),previous.pixels.end(),rollback->pixels.begin());throw;}floating_.reset();change_={0,0,width_,height_};publishChange();pushEdit(std::move(edit),U"变换选区内容");return true;
 }
+bool Document::canInsertTextInCurrentCel() const {
+ if(active()||!activeMaskId_.empty()||hasSelectedGroups()||
+    layerEffectivelyLocked(layer())||!layerEffectivelyVisible(layer()))return false;
+ if(layer().kind.empty())return rasterToolsAvailable();
+ if(layer().kind!="text")return false;
+ const auto* slot=timeline_.findCel(layer().id,frame().id);
+ if(!slot)return false;
+ const auto resolved=timeline_.resolveSurface(slot->id);
+ return resolved.source&&!resolved.source->text;
+}
+bool Document::insertTextInCurrentCel(const TextCelData& data,timeline::Surface surface){
+ if(!canInsertTextInCurrentCel())return false;
+ if(layer().kind.empty())return insertRasterizedText(std::move(surface));
+ raster::validate(surface);
+ auto after=cel();
+ after.linkedCelId.reset();
+ after.runtimeSharedCelId.reset();
+ after.text=normalizeTextCelData(data);
+ after.surface=std::move(surface);
+ Edit edit{{},state_,nextState_};
+ edit.beforeFrame=edit.afterFrame=frame().id;
+ edit.beforeActive=edit.afterActive=layer().id;
+ edit.contentHistory.beforeCels.push_back(cel());
+ edit.contentHistory.afterCels.push_back(std::move(after));
+ reserveHistoryEntries();
+ applyCelEdit(edit,true);
+ publishChange();
+ pushEdit(std::move(edit),U"插入文本");
+ return true;
+}
+
+bool Document::insertRasterizedText(timeline::Surface surface){
+ if(active()||!rasterToolsAvailable()||!layer().kind.empty())return false;
+ raster::validate(surface);
+ SelectionClipboard clip;
+ clip.width=surface.width;clip.height=surface.height;
+ surface.pixels.swap(clip.pixels);
+ if(!beginFloatingPaste(clip,surface.offsetX,surface.offsetY))return false;
+ floating_->preserveSelection=true;
+ const auto previousSelection=floating_->beforeSelection;
+ try{
+  const bool changed=commitFloatingPaste();
+  if(!selectionEqual(selection_,previousSelection))previewSelection(previousSelection);
+  return changed;
+ }catch(...){cancelFloatingPaste();throw;}
+}
+
 bool Document::beginTextDraft(const TextCelData& raw,timeline::Surface surface,const std::string& id){if(layer().kind=="tilemap"||layer().kind=="free-tile")return false;
  if(textDraft_)cancelTextDraft();commitFloatingPaste();if(active())return false;raster::validate(surface);TextDraft draft;auto& e=draft.edit;e=Edit{{},state_,nextState_};if(id.empty())e.snapshotHistory.beforeTimeline=timeline_.state();e.beforeActive=activeLayerId_;e.beforeFrame=activeFrameId_;e.beforeTimelineSelection=timelineSelection_;e.beforeSelection=selectedFrames_;e.paletteHistory.beforePalette=palette_;e.layerHistory.beforeGroupUi=GroupUiSnapshot{selectedGroupIds_,collapsedGroupIds_,selectedGroupId_};
  if(id.empty()){

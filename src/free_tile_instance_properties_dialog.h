@@ -83,7 +83,7 @@ public:
   for(int n=0;n<4;++n){const int left=(n*(w/uiScale)/4)*uiScale,right=((n+1)*(w/uiScale)/4)*uiScale+(n<3?uiScale:0);rotation_[n]->setBounds({x+left,r.y+row(2)*uiScale,right-left,textControlHeight*uiScale});}
   for(int n=0;n<2;++n){const int left=(n*(w/uiScale)/2)*uiScale,right=((n+1)*(w/uiScale)/2)*uiScale+(n==0?uiScale:0);mirror_[n]->setBounds({x+left,r.y+row(3)*uiScale,right-left,textControlHeight*uiScale});position_[n]->setBounds({x,r.y+row(4+n)*uiScale,w,textControlHeight*uiScale});positionLabels_[n]->setBounds({r.x+6*uiScale,r.y+row(4+n)*uiScale,labelWidth_*uiScale,textControlHeight*uiScale});}
   colorButton_->setBounds({x,r.y+row(6)*uiScale,w,textControlHeight*uiScale});
-  const int closeWidth=std::max(55,font_.measure(close_->caption)+16);close_->setBounds({r.x2()-(closeWidth+6)*uiScale,r.y2()-(textControlHeight+6)*uiScale,closeWidth*uiScale,textControlHeight*uiScale});layoutHeaderButton(headerClose_);
+  const int closeWidth=std::max(55,font_.measure(close_->caption)+16);close_->setBounds({r.x2()-(closeWidth+6)*uiScale,r.y+DialogLayout::footer(r.h/uiScale)*uiScale,closeWidth*uiScale,textControlHeight*uiScale});layoutHeaderButton(headerClose_);
  }
  gfx::Size minimumDialogSize(int)const override{const int fields=std::max({fieldWidth_,font_.measure(mirror_[0]->caption)*2+42,font_.measure(mirror_[1]->caption)*2+42});return {(labelWidth_+12+fields)*uiScale,DialogLayout::fit(row(6)+textControlHeight)*uiScale};}
  void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,title_);for(int n=0;n<7;++n)font_.draw(g,labels_[n],r.x+6,r.y+row(n)+5,skin_["text"]);}

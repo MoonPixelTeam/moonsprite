@@ -19,6 +19,25 @@
 #include "ui/property.h"
 
 namespace moon::editor {
+
+void Editor::finishBrushStrokeUi(bool changed,bool wasDirty){
+  if(hasCapture())releaseMouse();
+  layoutCanvasScrollBars();
+
+  if(changed){syncHistoryPanel();layoutLayers();invalidateTimelineGrid();}
+  if(currentDocument().layer().kind=="free-tile")syncTilesetPanel();
+
+  commands_[3]->setEnabled(currentDocument().canUndo());commands_[4]->setEnabled(currentDocument().canRedo());
+
+  if(previewPanel_&&previewPanel_->isVisible())previewPanel_->invalidate();
+
+  if(wasDirty!=currentDocument().dirty()){
+    layoutDocumentTab();
+    invalidateRect(toDisplay({0,Layout::documentY,uiLogical(clientBounds()).w,Layout::projectTabHeight+Layout::frame}));
+  }
+  const auto damage=brushPreviewDamage(paletteMousePosition_);
+  if(!damage.isEmpty())invalidateRect(damage);
+}
 void observeToolStatusGesture(ui::Widget&,ui::Message*,TransformPoint,bool);
 namespace {
 // Scale values and nearest-index semantics from Aseprite render/zoom.cpp
@@ -136,13 +155,17 @@ bool Editor::onProcessMessage(ui::Message* msg) {
     // Transform previews depend on the latest pointer/modifiers, unlike lasso
     // and brush paths which must retain every sample. Reuse the native frame
     // boundary already used by pan and popup geometry.
-    if(!selectionSyntheticMove_ && (floatingDragging_ || selectionBoxDragging_) && hasCapture() && currentDocument().layer().kind!="free-tile"){
+    const auto endpointSelection=[&]{return !smoke_&&selectionDragging_&&!selectionBoxDragging_&&(quickSelection_||currentTools().selectionKind<=1||currentTools().selectionKind==3);};
+    if(!selectionSyntheticMove_ && (floatingDragging_ || selectionBoxDragging_ || endpointSelection()) && hasCapture() && currentDocument().layer().kind!="free-tile"){
       if(msg->type()==ui::kMouseMoveMessage){
         auto mouse=static_cast<ui::MouseMessage*>(msg);
         if(!mouse->display() || mouse->display()==display()){
+          // Preserve the gesture's drag threshold even if this sample is
+          // superseded before paint (e.g. drag out and return to the press).
+          selectionMoved_|=std::abs(mouse->position().x-selectionPress_.x)>3 || std::abs(mouse->position().y-selectionPress_.y)>3;
           auto move=std::make_shared<ui::MouseMessage>(ui::kMouseMoveMessage,*mouse,mouse->position());
           NativePointerFrame::queue(*this,[this,move]{
-            if(!hasCapture() || !(floatingDragging_ || selectionBoxDragging_))return;
+            if(!hasCapture() || !(floatingDragging_ || selectionDragging_))return;
             // Run the original handler once with the complete last event.
             struct Restore{bool& value;bool previous;~Restore(){value=previous;}} restore{selectionSyntheticMove_,selectionSyntheticMove_};
             selectionSyntheticMove_=true;selectionAutoPan(move->position());onProcessMessage(move.get());
@@ -315,7 +338,7 @@ bool Editor::onProcessMessage(ui::Message* msg) {
       if(!moveModifierHeld("brushSizeAdjust",*msg)){if(brushFeedback_.modifierBrushSize_)finishModifierBrushSize();}
 
       syncShortcutTools(*msg);
-      if(msg->type()==ui::kKeyDownMessage&&!brushFeedback_.modifierBrushSize_&&paletteMousePosition_&&pending_==Pending::None&&!homeOpen_&&documentOpen_&&!hasCapture()&&!currentDocument().active()&&!shapeDragging_&&!selectionDragging_&&!floatingDragging_&&!gradientDragging_&&!spaceHeld_&&modifierBrushSupported()&&moveModifierHeld("brushSizeAdjust",*msg)&&canvasOwnsPointer(*paletteMousePosition_)&&(currentDocument().layer().kind!="tilemap"||currentDocument().tilemapMode()!=tiles::Mode::Paint)&&(currentDocument().layer().kind!="free-tile"||!currentDocument().freeTilePaintMode())){brushFeedback_.modifierBrushSize_=ModifierBrushSize{*paletteMousePosition_,currentTools().liquifyTool?currentTools().liquifyOptions.radius:currentTools().airbrushTool?currentTools().airbrushSettings.scatterRadius:currentTools().smoothTool?currentTools().smoothBrush.size:currentTools().brushProfiles[currentTools().eraser?1:0].size};captureMouse();eyedropperHeld_=false;}
+      if(msg->type()==ui::kKeyDownMessage&&!brushFeedback_.modifierBrushSize_&&paletteMousePosition_&&pending_==Pending::None&&!homeOpen_&&documentOpen_&&!hasCapture()&&!currentDocument().active()&&!shapeDragging_&&!selectionDragging_&&!floatingDragging_&&!gradientDragging_&&!smoothDragging_&&!spaceHeld_&&modifierBrushSupported()&&moveModifierHeld("brushSizeAdjust",*msg)&&canvasOwnsPointer(*paletteMousePosition_)&&(currentDocument().layer().kind!="tilemap"||currentDocument().tilemapMode()!=tiles::Mode::Paint)&&(currentDocument().layer().kind!="free-tile"||!currentDocument().freeTilePaintMode())){brushFeedback_.modifierBrushSize_=ModifierBrushSize{*paletteMousePosition_,modifierBrushSize()};captureMouse();eyedropperHeld_=false;}
       updateNavigationCursor();
 
     }
@@ -437,7 +460,9 @@ bool Editor::onProcessMessage(ui::Message* msg) {
       // Legacy keeps it registered through menu/window focus changes until a choice/context invalidates it.
       // Playback is not a pointer gesture. A queued focus transfer from the
       // canvas to its Play button must not cancel the playback just started.
-      const bool hasGesture=hasCapture()||currentDocument().active()||
+      // The dialog owns its draft across focus changes and canvas navigation.
+      const bool dialogTextDraft=hasProperty("moonsprite.text-dialog-open")&&currentDocument().textDraftActive();
+      const bool hasGesture=hasCapture()||(currentDocument().active()&&!dialogTextDraft)||
         currentTools().temporaryBrushCapture||navigation_.pan_.active||sliceDrag_||moveDragging_||
         liquifyDragging_||smoothDragging_||airbrushDragging_||magicEraserDragging_||
         shapeDragging_||shapeRequest_||gradientDragging_||gradientPending_||gradientRequest_||fillDragging_||
@@ -531,7 +556,7 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
         if((key->ctrlPressed() || key->cmdPressed()) && key->scancode()>=ui::kKey1 && key->scancode()<=ui::kKey3){if(!key->repeat()){currentTools().brushProfiles[currentTools().eraser?1:0].shape=BrushShape(key->scancode()-ui::kKey1);if(currentTools().pencilImageBrush){currentTools().pencilImageBrushId.clear();currentTools().pencilImageBrush.reset();}saveBrushPreferences();refresh();}return true;}
 
-        if(!key->ctrlPressed() && !key->cmdPressed() && (key->scancode()==ui::kKeyOpenbrace || key->scancode()==ui::kKeyClosebrace)){if(!currentTools().pencilImageBrush || !currentTools().pencilImageBrush->intrinsicSize){setModifierBrushSize((currentTools().liquifyTool?currentTools().liquifyOptions.radius:currentTools().airbrushTool?currentTools().airbrushSettings.scatterRadius:currentTools().smoothTool?currentTools().smoothBrush.size:currentTools().brushProfiles[currentTools().eraser?1:0].size)+(key->scancode()==ui::kKeyClosebrace?1:-1));}return true;}
+        if(!key->ctrlPressed() && !key->cmdPressed() && (key->scancode()==ui::kKeyOpenbrace || key->scancode()==ui::kKeyClosebrace)){if(modifierBrushSupported()||currentTools().shapeTool)setModifierBrushSize(modifierBrushSize()+(key->scancode()==ui::kKeyClosebrace?1:-1));return true;}
 
       }
 
@@ -757,15 +782,23 @@ bool Editor::onProcessMessage(ui::Message* msg) {
           // Wheel sizing operates on the stored tool, before the Ctrl quick Move overlay.
           const bool restoreQuick=bool(shortcutTemporaryRestore_);
           if(restoreQuick){shortcutTemporaryRestore_();shortcutTemporaryRestore_={};shortcutTemporaryId_.clear();}
-          if((currentDocument().layer().kind!="tilemap"||currentDocument().tilemapMode()!=tiles::Mode::Paint) && modifierBrushSupported() && !currentDocument().active() && !selectionDragging_ && !floatingDragging_ && !shapeDragging_)
-            {setProperty(std::make_shared<ui::Property>("moonsprite.brush-wheel-sizing"));setModifierBrushSize((currentTools().liquifyTool?currentTools().liquifyOptions.radius:currentTools().airbrushTool?currentTools().airbrushSettings.scatterRadius:currentTools().smoothTool?currentTools().smoothBrush.size:currentTools().brushProfiles[currentTools().eraser?1:0].size)+(mouse->wheelDelta().y<0?1:-1)*(runtimePreferences_.flag("editing.brushSizeWheelReversed")?-1:1));updateNavigationCursor();}
-          if(restoreQuick){syncShortcutTools(*mouse);refresh(RefreshScope(unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));updateNavigationCursor();}
+          if((currentDocument().layer().kind!="tilemap"||currentDocument().tilemapMode()!=tiles::Mode::Paint) &&
+             modifierBrushSupported()&&!currentDocument().active()&&!smoothDragging_&&!selectionDragging_&&!floatingDragging_&&!shapeDragging_){
+            if(!hasProperty("moonsprite.brush-wheel-sizing"))
+              setProperty(std::make_shared<ui::Property>("moonsprite.brush-wheel-sizing"));
+            const int step=(mouse->wheelDelta().y<0?1:-1)*(runtimePreferences_.flag("editing.brushSizeWheelReversed")?-1:1);
+            updatePaletteMouse(mouse->position());
+            NativePointerFrame::flush(*this);
+            setModifierBrushSize(modifierBrushSize()+step);
+          }
+          if(restoreQuick){syncShortcutTools(*mouse);refresh(RefreshScope(unsigned(RefreshScope::Tools)|unsigned(RefreshScope::Commands)));}
+          updateNavigationCursor();
           return true;
         }
 
         // Keep the coordinate mapping stable until the current stroke ends.
 
-        if(!smoothDragging_ && (!currentDocument().active() || (currentDocument().floating() && !floatingDragging_ && !selectionDragging_)) && !navigation_.pan_.active && !navigation_.zoomDragging_ && runtimePreferences_.flag("editing.wheelZoomEnabled") && mouse->wheelDelta().y!=0)
+        if(!smoothDragging_ && (!currentDocument().active() || currentDocument().textDraftActive() || (currentDocument().floating() && !floatingDragging_ && !selectionDragging_)) && !navigation_.pan_.active && !navigation_.zoomDragging_ && runtimePreferences_.flag("editing.wheelZoomEnabled") && mouse->wheelDelta().y!=0)
 
         {
           auto anchor=mouse->position();
@@ -804,19 +837,19 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
       if(brushFeedback_.modifierBrushSize_ && hasCapture()){
 
-        if(msg->type()==ui::kMouseMoveMessage){if(canvasViewport().contains(mouse->position())){if(currentTools().smoothTool)smoothPointer_=mouse->position();if(currentTools().selectionTool&&currentTools().selectionKind==5)selectionBrushPointer_=mouse->position();}const int value=modifierBrushDragSize(*brushFeedback_.modifierBrushSize_,mouse->position().x);if(mouse->display()){const auto identity=currentDocument().identity();NativePointerFrame::queue(*this,[this,value,identity]{if(brushFeedback_.modifierBrushSize_&&hasCapture()&&currentDocument().identity()==identity)setModifierBrushSize(value);});}else setModifierBrushSize(value);}
+        if(msg->type()==ui::kMouseMoveMessage){if(canvasViewport().contains(mouse->position())&&currentTools().selectionTool&&currentTools().selectionKind==5)selectionBrushPointer_=mouse->position();const int value=modifierBrushDragSize(*brushFeedback_.modifierBrushSize_,mouse->position().x);if(mouse->display()){const auto identity=currentDocument().identity();NativePointerFrame::queue(*this,[this,value,identity]{if(brushFeedback_.modifierBrushSize_&&hasCapture()&&currentDocument().identity()==identity)setModifierBrushSize(value);});}else setModifierBrushSize(value);}
 
         if(msg->type()==ui::kMouseUpMessage && (mouse->left() || mouse->button()==ui::kButtonNone))finishModifierBrushSize();return true;
 
       }
 
-      if(!currentDocument().active() && !shapeDragging_ && !selectionDragging_ && !floatingDragging_ && !gradientDragging_ && !spaceHeld_ && (currentDocument().layer().kind!="tilemap"||currentDocument().tilemapMode()!=tiles::Mode::Paint) && (currentDocument().layer().kind!="free-tile"||!currentDocument().freeTilePaintMode()) && modifierBrushSupported() && moveModifierHeld("brushSizeAdjust",*mouse) && canvasViewport().contains(mouse->position())){
+      if(!currentDocument().active() && !shapeDragging_ && !selectionDragging_ && !floatingDragging_ && !gradientDragging_ && !smoothDragging_ && !spaceHeld_ && (currentDocument().layer().kind!="tilemap"||currentDocument().tilemapMode()!=tiles::Mode::Paint) && (currentDocument().layer().kind!="free-tile"||!currentDocument().freeTilePaintMode()) && modifierBrushSupported() && moveModifierHeld("brushSizeAdjust",*mouse) && canvasViewport().contains(mouse->position())){
 
         if(msg->type()==ui::kMouseMoveMessage || (msg->type()==ui::kMouseDownMessage && mouse->left())){
 
-          if(!brushFeedback_.modifierBrushSize_)brushFeedback_.modifierBrushSize_=ModifierBrushSize{mouse->position(),(currentTools().liquifyTool?currentTools().liquifyOptions.radius:currentTools().airbrushTool?currentTools().airbrushSettings.scatterRadius:currentTools().smoothTool?currentTools().smoothBrush.size:currentTools().brushProfiles[currentTools().eraser?1:0].size)};
+          if(!brushFeedback_.modifierBrushSize_)brushFeedback_.modifierBrushSize_=ModifierBrushSize{mouse->position(),modifierBrushSize()};
 
-          if(msg->type()==ui::kMouseDownMessage){brushFeedback_.modifierBrushSize_->start=mouse->position();brushFeedback_.modifierBrushSize_->size=(currentTools().liquifyTool?currentTools().liquifyOptions.radius:currentTools().airbrushTool?currentTools().airbrushSettings.scatterRadius:currentTools().smoothTool?currentTools().smoothBrush.size:currentTools().brushProfiles[currentTools().eraser?1:0].size);brushFeedback_.modifierBrushSize_->pressed=true;requestFocus();captureMouse();}
+          if(msg->type()==ui::kMouseDownMessage){brushFeedback_.modifierBrushSize_->start=mouse->position();brushFeedback_.modifierBrushSize_->size=modifierBrushSize();brushFeedback_.modifierBrushSize_->pressed=true;requestFocus();captureMouse();}
 
           else {if(!hasCapture())captureMouse();setModifierBrushSize(modifierBrushDragSize(*brushFeedback_.modifierBrushSize_,mouse->position().x));}
 
@@ -930,13 +963,15 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
       if(currentTools().fillTool && msg->type()==ui::kMouseDownMessage && (mouse->left() || mouse->right()) && !spaceHeld_ && !currentTools().handTool && canvasViewport().contains(mouse->position()) && canvasDocumentContains(mouse->position())){hideTimelineSelectionGuides();paletteFocused_=false;currentDocument().clearPaletteSelection();requestFocus();currentPlayback().playing=false;strokeButton_=mouse->button();try{Point fillPoint=p;if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);if(!mapped)return true;fillPoint={int(mapped->local.x),int(mapped->local.y)};}fillPoint=gridSnapPoint(fillPoint);fillCommitted_=currentDocument().fillPatternPixels(fillPoint,mouse->right()?currentDocument().palette().secondary:ink_,currentTools().fillPattern,currentTools().fillOptions);if(fillCommitted_){recentDrag_.reset();paintedRecent(RecentPaintKind::Fill,mouse->right()?currentDocument().palette().secondary:ink_,true);publishNativeOperation(*this,"fill.completed",currentDocument().identity());}fillDragging_=fillCommitted_;if(fillDragging_)captureMouse();}catch(const std::exception& e){diagnostics::recordGlobal("error","fill.failed",{{"message",std::string(e.what())},{"canvasWidth",std::int64_t(currentDocument().width())},{"canvasHeight",std::int64_t(currentDocument().height())}});status_=U"填充失败："+unicodeText(e.what());}refresh();return true;}
 
-      if(msg->type()==ui::kMouseDownMessage && (!currentDocument().active() || currentDocument().floating()) && !selectionDragging_ && !floatingDragging_ && canvasViewport().contains(mouse->position()) &&
+      if(msg->type()==ui::kMouseDownMessage && (!currentDocument().active() || currentDocument().floating() || currentDocument().textDraftActive()) && !selectionDragging_ && !floatingDragging_ && canvasViewport().contains(mouse->position()) &&
 
          (mouse->middle() || (mouse->left() && (spaceHeld_ || currentTools().handTool)))) {
 
-        requestFocus();captureMouse();
-
         navigation_.pan_.begin({mouse->position().x,mouse->position().y},{currentView().canvas.x,currentView().canvas.y});
+        navigation_.panNeedsCleanFrame_=true;
+        // Finish queued hover with navigation already owning the pointer.
+        NativePointerFrame::flush(*this);
+        captureMouse();requestFocus();
         for(auto bar:quickBars_)if(bar&&bar->isVisible())bar->invalidate();
 
         invalidateRect(canvasViewport()); // Remove the old brush preview before reuse.
@@ -954,7 +989,7 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
           else if(transformHandle_.rfind("shear-",0)==0)target=shearSelectionTransform(transformGestureStart_,{current.x-transformPointerStart_.x,current.y-transformPointerStart_.y},transformHandle_.back(),selectionPivotStart_,symmetryHas(currentDocument().symmetryAxes)&&currentDocument().activeMaskId().empty()&&currentDocument().layer().kind!="tilemap");
 
-          else if(transformHandle_.rfind("rotate-",0)==0){const double cx=selectionPivotStart_.x,cy=selectionPivotStart_.y;const double delta=(std::atan2(current.y-cy,current.x-cx)-std::atan2(transformPointerStart_.y-cy,transformPointerStart_.x-cx))*180/3.141592653589793;target.angle=transformGestureStart_.angle+delta;if(moveModifierHeld("snapSelectionRotation",*mouse))target.angle=std::floor(target.angle/45+.5)*45;const double radians=(target.angle-transformGestureStart_.angle)*3.141592653589793/180,dx=transformGestureStart_.x+target.width/2-cx,dy=transformGestureStart_.y+target.height/2-cy;target.x=cx+dx*std::cos(radians)-dy*std::sin(radians)-target.width/2;target.y=cy+dx*std::sin(radians)+dy*std::cos(radians)-target.height/2;}else {target=resizeSelectionTransform(transformGestureStart_,{double(p.x-selectionStart_.x),double(p.y-selectionStart_.y)},transformHandle_,moveModifierHeld("proportionalSelectionTransform",*mouse),moveModifierHeld("integerSelectionScale",*mouse),mouse->altPressed()||tabletAssist_.modifier(currentDocument().identity(),1),selectionPivotStart_);if(currentView().pivot && !mouse->altPressed()&&!tabletAssist_.modifier(currentDocument().identity(),1)){const auto local=transformLocalPoint(transformGestureStart_,selectionPivotStart_);currentView().pivot=transformPoint(target,(local.x-transformGestureStart_.x)/transformGestureStart_.width,(local.y-transformGestureStart_.y)/transformGestureStart_.height);}}currentDocument().transformFloatingPaste(target,currentTools().selectionRotSprite);}else if(floatingDragging_&&currentDocument().paintCellMoving()){Point delta{p.x-selectionStart_.x,p.y-selectionStart_.y};if(selectionBefore_){const auto mapped=symmetrySelectionDragDelta(*selectionBefore_,{selectionStart_.x,selectionStart_.y},{delta.x,delta.y},currentDocument().width(),currentDocument().height(),currentDocument().symmetryAxes,currentDocument().symmetryCenter());delta={mapped.x,mapped.y};}const auto distance=constrainedSelectionDelta(delta,moveModifierHeld("constrainAxis",*mouse));currentDocument().updatePaintCellMove(distance.x,distance.y);if(currentView().pivot&&currentDocument().selection())currentView().pivot=TransformPoint{selectionPivotStart_.x+currentDocument().selection()->x-transformGestureStart_.x,selectionPivotStart_.y+currentDocument().selection()->y-transformGestureStart_.y};}else if(floatingDragging_){Point dragPoint=p;if(currentDocument().freeTileSelectionPlacementMoving()&&tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat,true);if(!mapped)return true;dragPoint={int(mapped->local.x),int(mapped->local.y)};}int dx=dragPoint.x-selectionStart_.x,dy=dragPoint.y-selectionStart_.y;const auto mappedDistance=currentDocument().symmetryContentDragDelta({dx,dy});const auto rawDistance=constrainedSelectionDelta({mappedDistance.x,mappedDistance.y},moveModifierHeld("constrainAxis",*mouse));const auto box=transformBounds(transformGestureStart_);const auto distance=gridSnapMove(rawDistance,{double(box.x),double(box.y),double(box.width),double(box.height)});dx=distance.x;dy=distance.y;auto target=transformGestureStart_;target.x+=dx;target.y+=dy;if(target.quad)for(auto& point:*target.quad){point.x+=dx;point.y+=dy;}if(currentView().pivot)currentView().pivot=TransformPoint{selectionPivotStart_.x+dx,selectionPivotStart_.y+dy};if(target.flipOriginX)*target.flipOriginX+=dx;if(target.flipOriginY)*target.flipOriginY+=dy;currentDocument().transformFloatingPaste(target,currentTools().selectionRotSprite);}else if(selectionBoxDragging_){int dx=p.x-selectionStart_.x,dy=p.y-selectionStart_.y;const bool symmetric=currentDocument().layer().kind!="tilemap"&&symmetryHas(currentDocument().symmetryAxes);if(symmetric){const auto mapped=symmetrySelectionDragDelta(*selectionBefore_,{selectionStart_.x,selectionStart_.y},{dx,dy},currentDocument().width(),currentDocument().height(),currentDocument().symmetryAxes,currentDocument().symmetryCenter());dx=mapped.x;dy=mapped.y;}const auto distance=gridSnapMove(constrainedSelectionDelta({dx,dy},moveModifierHeld("constrainAxis",*mouse)),{double(selectionBefore_->x),double(selectionBefore_->y),double(selectionBefore_->width),double(selectionBefore_->height)});dx=distance.x;dy=distance.y;auto moved=selectionBefore_;if(symmetric)moved=translateSymmetrySelection(*selectionBefore_,{selectionStart_.x,selectionStart_.y},{dx,dy},currentDocument().width(),currentDocument().height(),currentDocument().symmetryAxes,currentDocument().symmetryCenter(),false);else{moved->x+=dx;moved->y+=dy;}currentDocument().previewSelection(std::move(moved));}else updateSelectionCreation(p,tabletAssist_.modifier(currentDocument().identity(),0)||(mouse->shiftPressed() && !(selectionBefore_ && gestureSelectionMode_==1)),tabletAssist_.modifier(currentDocument().identity(),1)||mouse->ctrlPressed() || mouse->cmdPressed(),tabletAssist_.modifier(currentDocument().identity(),2)||mouse->altPressed());if(localMove){if(!oldFeedback.isEmpty())invalidateRect(oldFeedback);const auto next=feedbackBounds();if(!next.isEmpty())invalidateRect(next);}else invalidateRect(canvasViewport());return true;}
+          else if(transformHandle_.rfind("rotate-",0)==0){const double cx=selectionPivotStart_.x,cy=selectionPivotStart_.y;const double delta=(std::atan2(current.y-cy,current.x-cx)-std::atan2(transformPointerStart_.y-cy,transformPointerStart_.x-cx))*180/3.141592653589793;target.angle=transformGestureStart_.angle+delta;if(moveModifierHeld("snapSelectionRotation",*mouse))target.angle=std::floor(target.angle/45+.5)*45;const double radians=(target.angle-transformGestureStart_.angle)*3.141592653589793/180,dx=transformGestureStart_.x+target.width/2-cx,dy=transformGestureStart_.y+target.height/2-cy;target.x=cx+dx*std::cos(radians)-dy*std::sin(radians)-target.width/2;target.y=cy+dx*std::sin(radians)+dy*std::cos(radians)-target.height/2;}else {target=resizeSelectionTransform(transformGestureStart_,{double(p.x-selectionStart_.x),double(p.y-selectionStart_.y)},transformHandle_,moveModifierHeld("proportionalSelectionTransform",*mouse),moveModifierHeld("integerSelectionScale",*mouse),mouse->altPressed()||tabletAssist_.modifier(currentDocument().identity(),1),selectionPivotStart_);if(currentView().pivot && !mouse->altPressed()&&!tabletAssist_.modifier(currentDocument().identity(),1)){const auto local=transformLocalPoint(transformGestureStart_,selectionPivotStart_);currentView().pivot=transformPoint(target,(local.x-transformGestureStart_.x)/transformGestureStart_.width,(local.y-transformGestureStart_.y)/transformGestureStart_.height);}}currentDocument().transformFloatingPaste(target,currentTools().selectionRotSprite);}else if(floatingDragging_&&currentDocument().paintCellMoving()){Point delta{p.x-selectionStart_.x,p.y-selectionStart_.y};if(selectionBefore_){const auto mapped=symmetrySelectionDragDelta(*selectionBefore_,{selectionStart_.x,selectionStart_.y},{delta.x,delta.y},currentDocument().width(),currentDocument().height(),currentDocument().symmetryAxes,currentDocument().symmetryCenter());delta={mapped.x,mapped.y};}const auto distance=constrainedSelectionDelta(delta,moveModifierHeld("constrainAxis",*mouse));currentDocument().updatePaintCellMove(distance.x,distance.y);if(currentView().pivot&&currentDocument().selection())currentView().pivot=TransformPoint{selectionPivotStart_.x+currentDocument().selection()->x-transformGestureStart_.x,selectionPivotStart_.y+currentDocument().selection()->y-transformGestureStart_.y};}else if(floatingDragging_){Point dragPoint=p;if(currentDocument().freeTileSelectionPlacementMoving()&&tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat,true);if(!mapped)return true;dragPoint={int(mapped->local.x),int(mapped->local.y)};}int dx=dragPoint.x-selectionStart_.x,dy=dragPoint.y-selectionStart_.y;const auto mappedDistance=currentDocument().symmetryContentDragDelta({dx,dy});const auto rawDistance=constrainedSelectionDelta({mappedDistance.x,mappedDistance.y},moveModifierHeld("constrainAxis",*mouse));const auto box=transformBounds(transformGestureStart_);const auto distance=gridSnapMove(rawDistance,{double(box.x),double(box.y),double(box.width),double(box.height)});dx=distance.x;dy=distance.y;auto target=transformGestureStart_;target.x+=dx;target.y+=dy;if(target.quad)for(auto& point:*target.quad){point.x+=dx;point.y+=dy;}if(currentView().pivot)currentView().pivot=TransformPoint{selectionPivotStart_.x+dx,selectionPivotStart_.y+dy};if(target.flipOriginX)*target.flipOriginX+=dx;if(target.flipOriginY)*target.flipOriginY+=dy;currentDocument().transformFloatingPaste(target,currentTools().selectionRotSprite);}else if(selectionBoxDragging_){int dx=p.x-selectionStart_.x,dy=p.y-selectionStart_.y;const bool symmetric=currentDocument().layer().kind!="tilemap"&&symmetryHas(currentDocument().symmetryAxes);if(symmetric){const auto mapped=symmetrySelectionDragDelta(*selectionBefore_,{selectionStart_.x,selectionStart_.y},{dx,dy},currentDocument().width(),currentDocument().height(),currentDocument().symmetryAxes,currentDocument().symmetryCenter());dx=mapped.x;dy=mapped.y;}const auto distance=gridSnapMove(constrainedSelectionDelta({dx,dy},moveModifierHeld("constrainAxis",*mouse)),{double(selectionBefore_->x),double(selectionBefore_->y),double(selectionBefore_->width),double(selectionBefore_->height)});dx=distance.x;dy=distance.y;std::optional<SelectionMask> moved;if(symmetric)moved=translateSymmetrySelection(*selectionBefore_,{selectionStart_.x,selectionStart_.y},{dx,dy},currentDocument().width(),currentDocument().height(),currentDocument().symmetryAxes,currentDocument().symmetryCenter(),false);else{moved=selectionBefore_;moved->x+=dx;moved->y+=dy;}currentDocument().previewSelection(std::move(moved));}else updateSelectionCreation(p,tabletAssist_.modifier(currentDocument().identity(),0)||(mouse->shiftPressed() && !(selectionBefore_ && gestureSelectionMode_==1)),tabletAssist_.modifier(currentDocument().identity(),1)||mouse->ctrlPressed() || mouse->cmdPressed(),tabletAssist_.modifier(currentDocument().identity(),2)||mouse->altPressed());if(localMove){if(!oldFeedback.isEmpty())invalidateRect(oldFeedback);const auto next=feedbackBounds();if(!next.isEmpty())invalidateRect(next);}else invalidateRect(canvasViewport());return true;}
 
       if((selectionDragging_ || floatingDragging_) && msg->type()==ui::kMouseUpMessage){if(polygonPending_){if(hasCapture())releaseMouse();return true;}if(selectionDragging_ && !selectionBoxDragging_ && currentTools().selectionKind==4){if(hasCapture())releaseMouse();if(wand_.release())endSelectionGesture(false);else wandTick();return true;}endSelectionGesture(false);return true;}
 
@@ -984,6 +1019,7 @@ bool Editor::onProcessMessage(ui::Message* msg) {
         // Source content transforms need their own shared-source transaction.
         // Do not let the ordinary raster path consume the derived free-tile cache.
         beginAlignmentMove(hit==2 || (copy && hit==1) || !handle.empty());
+        removeProperty("moonsprite.selection-drag-raster");
         if(!handle.empty()){const bool freeTransformBeforeCapture=currentView().freeTransform;if(!currentDocument().beginSelectionContentMove(copy,currentView().frameSelection,0,0,p,false,!currentView().freeTransform&&handle.rfind("rotate-",0)!=0&&handle.rfind("shear-",0)!=0,!currentView().freeTransform&&handle.rfind("rotate-",0)==0,!currentView().freeTransform&&handle.rfind("shear-",0)==0)){status_=U"目标图层隐藏或锁定";refresh();return true;}currentView().freeTransform=freeTransformBeforeCapture&&bool(currentDocument().floating());floatingDragging_=true;transformHandle_=handle;transformGestureStart_=*currentDocument().floatingTransform();transformPointerStart_=transformCanvasPoint(mouse->position());if(tileRepeatIdentity_==currentDocument().identity()){const auto local=repeat::wrap({transformPointerStart_.x,transformPointerStart_.y},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);transformPointerStart_={local.x,local.y};}selectionPivotBeforeGesture_=currentView().pivot;selectionPivotStart_=selectionPivotPoint();selectionMoved_=false;selectionStart_=p;selectionPress_=mouse->position();currentPlayback().playing=false;captureMouse();invalidateRect(canvasViewport());return true;}
 
         if(hit==2 || (copy && hit==1)){const bool freeTransformBeforeCapture=currentView().freeTransform;const bool paintCells=currentDocument().layer().kind=="tilemap"&&currentDocument().tilemapMode()==tiles::Mode::Paint&&!currentView().freeTransform&&!currentDocument().floating();selectionCopyDrag_=copy && !currentDocument().floating();if(!(paintCells?currentDocument().beginPaintCellMove(copy):currentDocument().beginSelectionContentMove(copy,currentView().frameSelection,0,0,[&]{auto seed=p;if(tileRepeatIdentity_==currentDocument().identity()){const auto local=repeat::wrap({double(p.x),double(p.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);seed={int(local.x),int(local.y)};}return seed;}(),true))){status_=U"目标图层隐藏或锁定";refresh();return true;}currentView().freeTransform=freeTransformBeforeCapture&&bool(currentDocument().floating());floatingDragging_=true;if(currentDocument().paintCellMoving()){selectionBefore_=currentDocument().selection();const auto& selected=*currentDocument().selection();transformGestureStart_={double(selected.x),double(selected.y),double(selected.width),double(selected.height)};}else transformGestureStart_=*currentDocument().floatingTransform();selectionPivotBeforeGesture_=currentView().pivot;selectionPivotStart_=selectionPivotPoint();floatingStart_={int(std::floor(transformGestureStart_.x)),int(std::floor(transformGestureStart_.y))};currentPlayback().playing=false;}
@@ -1095,21 +1131,7 @@ bool Editor::onProcessMessage(ui::Message* msg) {
 
         if(ordinaryBrushTool() && (changed || !brushLineAnchor())){const auto last=brushFeedback_.brushStrokeLast_;const auto local=repeat::wrap({double(last.x),double(last.y)},currentDocument().width(),currentDocument().height(),tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);brushFeedback_.brushLineAnchors_[currentTools().eraser?1:0]=BrushLineAnchor{{int(local.x),int(local.y)},currentDocument().identity(),currentDocument().revision(),currentDocument().activeMaskId().empty()?currentDocument().layer().id:currentDocument().activeMaskId(),currentDocument().frame().id,{},true,std::move(baseline)};}
 
-        releaseMouse();layoutCanvasScrollBars();
-
-        if(changed){syncHistoryPanel();layoutLayers();invalidateTimelineGrid();}
-        if(currentDocument().layer().kind=="free-tile")syncTilesetPanel();
-
-        commands_[3]->setEnabled(currentDocument().canUndo());commands_[4]->setEnabled(currentDocument().canRedo());
-
-        if(previewPanel_ && previewPanel_->isVisible())previewPanel_->invalidate();
-
-        if(wasDirty!=currentDocument().dirty()){
-          layoutDocumentTab();
-          invalidateRect(toDisplay({0,Layout::documentY,uiLogical(clientBounds()).w,Layout::projectTabHeight+Layout::frame}));
-        }
-
-        const auto damage=brushPreviewDamage(paletteMousePosition_);if(!damage.isEmpty())invalidateRect(damage);
+        finishBrushStrokeUi(changed,wasDirty);
 
         return true;}
 

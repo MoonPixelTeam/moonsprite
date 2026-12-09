@@ -23,7 +23,7 @@ inline winrt::Windows::Data::Json::JsonObject eventJson(const RuntimeEvent& even
  else if(event.type=="interaction"){if(event.kind!="pointer"&&event.kind!="keyboard")throw std::invalid_argument("Unknown interaction kind");text(L"kind",event.kind);}
  else if(event.type=="clock")result.Insert(L"timestamp",JsonValue::CreateNumberValue(double(event.timestamp)));
  else if(event.type=="document-saved")project();
- else if(event.type=="export-complete"){project();if(event.format)text(L"format",*event.format);}
+ else if(event.type=="export-complete"){project();if(event.format)text(L"format",*event.format);if(!event.payload.empty())result.Insert(L"export",payload());}
  else if(event.type=="files-dropped"){JsonArray files;for(const auto& file:event.files){JsonObject item;item.Insert(L"name",JsonValue::CreateStringValue(winrt::to_hstring(file.name)));JsonArray bytes;for(auto byte:file.bytes)bytes.Append(JsonValue::CreateNumberValue(byte));item.Insert(L"bytes",bytes);files.Append(item);}result.Insert(L"files",files);}
  else if(event.type=="editor-event"){
   text(L"name",event.name);result.Insert(L"timestamp",JsonValue::CreateNumberValue(double(event.timestamp)));if(event.projectId)text(L"projectId",*event.projectId);JsonObject detail;

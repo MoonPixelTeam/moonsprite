@@ -1,6 +1,7 @@
 #pragma once
 #include "extension_request_host.h"
 #include "clip/clip.h"
+#include <shellapi.h>
 #include <algorithm>
 #include <vector>
 
@@ -34,7 +35,7 @@ inline HostServices nativeHostServices(std::function<void(const winrt::hstring&)
   return winrt::to_hstring(value);
  },[write=std::move(write)](const winrt::hstring& value){
   if(!write(winrt::to_string(value)))throw std::runtime_error("无法写入系统文本剪贴板。");
- }};
+ },[](const winrt::hstring& url){if(reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)throw std::runtime_error("无法打开链接。");}};
 }
 inline DiagnosticServices nativeDiagnosticServices(std::shared_ptr<diagnostics::Recorder> recorder,
  std::string extensionId,std::function<void(const winrt::hstring&)> status){

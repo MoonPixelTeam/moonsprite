@@ -16,7 +16,7 @@
 #include "javascript_text.h"
 #include "selection_pattern_brush.h"
 #include <cmath>
-#include <charconv>
+#include "javascript_number_string.h"
 #include <unordered_set>
 namespace moon::script {
 namespace {
@@ -52,23 +52,13 @@ const std::unordered_set<std::wstring> paths={
  L"freeTiles.createSource",L"freeTiles.createLayer",L"freeTiles.place",L"freeTiles.edit",L"brushes.importImage",L"brushes.createFromSelection",L"brushes.remove",
  L"selection.set",L"selection.clear",L"selection.invert",L"selection.transform",L"slices.create",L"slices.update",L"slices.remove",
  L"styles.apply",L"styles.copy",L"styles.paste",L"styles.clear",L"styles.setEnabled",L"workspace.setPanel",L"workspace.showPanel",L"workspace.hidePanel",L"io.export",L"io.save",L"io.open",L"ui.notify"};
-// Same native ECMAScript number-length adaptation as local_history_diff.cpp
-// scalarLength, from legacy local-history JSON/string primitive accounting.
-std::size_t numberUnits(double n){
- if(!std::isfinite(n))return 4;if(n==0)return 1;
- char buffer[64];const auto encoded=std::to_chars(buffer,buffer+64,std::abs(n),std::chars_format::general);if(encoded.ec!=std::errc())invalid();
- std::string raw(buffer,encoded.ptr);const auto e=raw.find('e');const int exponent=e==std::string::npos?0:std::stoi(raw.substr(e+1));const auto mantissa=raw.substr(0,e);const auto dot=mantissa.find('.');std::string digits=mantissa;if(dot!=std::string::npos)digits.erase(dot,1);
- int decimal=int(dot==std::string::npos?mantissa.size():dot)+exponent;while(digits.size()>1&&digits.front()=='0'){digits.erase(digits.begin());--decimal;}while(digits.size()>1&&digits.back()=='0')digits.pop_back();
- const std::size_t sign=n<0?1:0;if(std::abs(n)>=1e-6&&std::abs(n)<1e21){if(decimal<=0)return sign+2+std::size_t(-decimal)+digits.size();if(decimal>=int(digits.size()))return sign+std::size_t(decimal);return sign+digits.size()+1;}
- return sign+digits.size()+(digits.size()>1?1:0)+2+std::to_string(std::abs(decimal-1)).size();
-}
 // JSON.stringify counts UTF16 units, not UTF8 bytes. Encode JSON strings with
 // ECMAScript escapes (WinRT Stringify may escape additional characters).
 std::size_t jsonUnits(const IJsonValue& value){
  switch(value.ValueType()){
  case JsonValueType::Null:return 4;
  case JsonValueType::Boolean:return value.GetBoolean()?4:5;
- case JsonValueType::Number:return numberUnits(value.GetNumber());
+ case JsonValueType::Number:{const auto n=value.GetNumber();return std::isfinite(n)?javascriptNumberToString(n).size():4;}
  case JsonValueType::String:{std::size_t n=2;const auto s=value.GetString();for(std::size_t i=0;i<s.size();++i){const auto c=s[i];if(c=='"'||c=='\\'||c=='\b'||c=='\f'||c=='\n'||c=='\r'||c=='\t')n+=2;else if(c<0x20)n+=6;else if(c>=0xd800&&c<=0xdbff&&i+1<s.size()&&s[i+1]>=0xdc00&&s[i+1]<=0xdfff){n+=2;++i;}else if(c>=0xd800&&c<=0xdfff)n+=6;else ++n;}return n;}
  case JsonValueType::Array:{std::size_t n=2;bool comma=false;for(const auto& item:value.GetArray()){n+=comma?1:0;comma=true;n+=jsonUnits(item);}return n;}
  case JsonValueType::Object:{std::size_t n=2;bool comma=false;for(const auto& pair:value.GetObject()){n+=comma?1:0;comma=true;n+=jsonUnits(JsonValue::CreateStringValue(pair.Key()))+1+jsonUnits(pair.Value());}return n;}

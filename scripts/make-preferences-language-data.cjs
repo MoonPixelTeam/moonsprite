@@ -1,6 +1,9 @@
 const fs=require('node:fs'),path=require('node:path');const {createLegacySourceLoader}=require('./legacy-source-loader.cjs');
 const root=path.resolve(__dirname,'..'),base=path.join(root,'legacy/src/renderer/src'),loader=createLegacySourceLoader(base),locales=['zh-CN','en-US','ja-JP','ko-KR','fr-FR','de-DE','es-ES','pt-BR','ru-RU'];
 const catalogs=locales.map(locale=>Object.values(loader.load(path.join(base,'locales',locale+'.ts'))).find(c=>c&&'preferences.title' in c));
+const {paletteCopy}=require('./native-palette-copy.cjs');
+for(let i=0;i<catalogs.length;i++)for(const key of Object.keys(catalogs[i]))catalogs[i][key]=paletteCopy(catalogs[i][key],i);
+const extractionLimitLabels=['数量限制','Color Limit','色数上限','색상 제한','Nb de couleurs','Farblimit','Límite de color','Limite de cores','Лимит цветов'];for(let i=0;i<catalogs.length;i++)catalogs[i]['palette.extract.limit']=extractionLimitLabels[i];
 const aliases={'快捷命令':'preferences.sections.quickCommands','数位板':'preferences.sections.tablet','文件':'preferences.sections.files','指针':'preferences.sections.cursor','Pen input test':'tablet.test','Clear test strokes':'tablet.clear','笔输入测试区':'tablet.test','清空测试笔迹':'tablet.clear','卸载扩展':'preferences.extensions.uninstall','双指轻点撤销／三指轻点重做':'tablet.gestureUndo','接近直角时吸附旋转':'tablet.rotationSnap','导航模式下单指长按取色':'tablet.longPress','最小 · 50%':'preferences.eyedropperMagnifierSize.minimum','较小 · 75%':'preferences.eyedropperMagnifierSize.small','中等 · 100%':'preferences.eyedropperMagnifierSize.medium','较大 · 125%':'preferences.eyedropperMagnifierSize.large','搜索设置':'preferences.search','展开指令列表':'quickCommands.expand','折叠指令列表':'quickCommands.collapse'};
 const interfaceFontLabels={
  '界面字体':['界面字体','Interface font','UIフォント','인터페이스 글꼴','Police de l’interface','Oberflächenschrift','Fuente de interfaz','Fonte da interface','Шрифт интерфейса'],
@@ -8,7 +11,7 @@ const interfaceFontLabels={
  '系统字体':['系统字体','System font','システムフォント','시스템 글꼴','Police système','Systemschrift','Fuente del sistema','Fonte do sistema','Системный шрифт']
 };
 const normalize=s=>s.replace(/[\s／/·（）()：:]/g,'');const keys=Object.keys(catalogs[0]).sort((a,b)=>Number(b.startsWith('preferences.'))-Number(a.startsWith('preferences.')));
-Object.assign(aliases,{'快速 · 80 ms':'preferences.moveLayerClickFlashDuration.fast','较长 · 180 ms':'preferences.moveLayerClickFlashDuration.long','合成图像':'toolOptions.eyedropperSourceComposite','调色板':'panel.palette'});
+Object.assign(aliases,{'快速 · 80 ms':'preferences.moveLayerClickFlashDuration.fast','较长 · 180 ms':'preferences.moveLayerClickFlashDuration.long','合成图像':'toolOptions.eyedropperSourceComposite','色板':'panel.palette'});
 const nativeLabels={'默认快捷指令栏':'Default quick command bar','编辑快捷指令栏':'Editing quick command bar','快捷指令栏1':'Quick command bar 1','快捷指令栏2':'Quick command bar 2','棋盘格：恢复主题颜色':'Checkerboard: restore theme colors','像素网格：恢复主题颜色':'Pixel grid: restore theme colors','网格：恢复主题颜色':'Grid: restore theme colors','动画播放':'Animation playback','结束后返回':'Return after playback','灰色项尚未接入':'Gray settings are not connected yet','搜索：不匹配项已淡化':'Search: unmatched settings are dimmed'};
 const raw=fs.readFileSync(path.join(root,'src/preferences_catalog.h'),'utf8');const values=[...new Set([...raw.matchAll(/U"([^"]+)"/g)].map(m=>m[1]).concat(Object.keys(aliases),['确定','取消','应用','首选项','常规','快捷命令','外观','主题','指针','编辑','工具','撤销','文件','颜色与图层','预设','扩展','数位板','重置','灰色项尚未接入','搜索：不匹配项已淡化']))];const rows=[],unmapped=[];
 for(const value of values){let key=aliases[value];if(key&&!catalogs[0][key])key=undefined;key??=keys.find(k=>catalogs[0][k]===value);key??=keys.find(k=>normalize(catalogs[0][k])===normalize(value));
@@ -82,6 +85,8 @@ const nativeRailIds=[...fs.readFileSync(path.join(root,'src/legacy_tools.h'),'ut
 for(const id of nativeRailIds){const dot=id.indexOf('.'),kind=dot<0?null:id.slice(0,dot),variant=dot<0?id:id.slice(dot+1);const table=kind==='selection'?toolCopy.selectionToolCopyByLocale:kind==='shape'?toolCopy.shapeToolCopyByLocale:kind==='line'?toolCopy.lineToolCopyByLocale:kind==='fill'?toolCopy.fillToolCopyByLocale:kind==='move'?toolCopy.moveToolCopyByLocale:toolCopy.editorToolCopyByLocale;
  for(const field of ['label','description']){const values=locales.map(locale=>{const value=table[locale]?.[variant]?.[field];if(typeof value!=='string'||!value)throw Error('Missing actual rail copy '+id+' '+locale+' '+field);return value;});rows.push({source:'native.tool.'+id+'.'+field,values});}}
 // ToolRailSlots explicitly uses this bilingual group expansion instruction.
+// User-requested universal tool owns the old smooth rail slot and shortcut ID.
+for(const row of rows){if(row.source==='native.tool.smooth.label')row.values=['万能笔刷','Universal brush','万能ブラシ','만능 브러시','Brosse universelle','Universalpinsel','Pincel universal','Pincel universal','Универсальная кисть'];if(row.source==='native.tool.smooth.description')row.values=locales.map(locale=>locale==='zh-CN'?'切换描边、平滑、填充、降噪、色板与形态笔刷':'Choose outline, smooth, fill, denoise, palette or morphology brushes');}
 rows.push({source:'native.tool.groupHint',values:locales.map(locale=>locale==='zh-CN'?'长按或右键展开工具组':'Hold or right-click to open the group')});
 // Native keyed callers must use actual legacy catalog values, not a manually
 // maintained second list. Literal keys in their local option/label arrays are
@@ -92,6 +97,13 @@ function collectNativeMessages(directory){for(const entry of fs.readdirSync(dire
  for(const match of source.matchAll(/preferenceMessage\([^,\n]+,\s*U"([^"]+)"(?=\s*[,\)])/g)){const key=match[1];if(!nativeDirectMessages.has(key))nativeDirectMessages.set(key,new Set());nativeDirectMessages.get(key).add(relative);}
 }}
 collectNativeMessages(path.join(root,'src'));
+for(const [source,values] of Object.entries({
+ 'native.palette.createMode':['创建新色板','New Palette','新規パレット','새 팔레트','Nouvelle palette','Neue Palette','Nueva paleta','Nova paleta','Новая палитра'],
+ 'native.palette.replaceMode':['替换当前色板','Replace','置き換え','교체','Remplacer','Ersetzen','Reemplazar','Substituir','Заменить'],
+ 'native.palette.appendMode':['追加颜色','Add Colors','色を追加','색 추가','Ajouter des couleurs','Farben hinzufügen','Añadir colores','Adicionar cores','Добавить цвета']
+}))rows.push({source,values});
+rows.push({source:'native.palette.lockHint',values:['锁定时，修改前景色或背景色不会改变色板；解锁后会更新已绑定的色板颜色。','Locked: changing foreground or background leaves the palette unchanged. Unlock to edit linked palette colors.','ロック中は前景色・背景色を変更してもパレットは変わりません。解除すると関連色を編集します。','잠그면 전경색·배경색을 바꿔도 팔레트는 유지됩니다. 잠금을 해제하면 연결된 색을 편집합니다.','Le verrouillage protège la palette lors du changement des couleurs. Déverrouillez pour modifier les couleurs liées.','Gesperrt bleibt die Palette bei Farbänderungen unverändert. Entsperren bearbeitet verknüpfte Farben.','El bloqueo protege la paleta al cambiar colores. Desbloquea para editar los colores vinculados.','O bloqueio protege a paleta ao mudar cores. Desbloqueie para editar as cores vinculadas.','Блокировка защищает палитру при смене цветов. Снимите её для изменения связанных цветов.']});
+rows.push({source:'记住颜色',values:['记住颜色','Remember color','色を記憶','색상 기억','Mémoriser la couleur','Farbe merken','Recordar color','Lembrar cor','Запомнить цвет']});
 const registeredKeys=new Set(rows.map(row=>row.source));for(const key of [...nativeCatalogMessages.keys()].sort())if(!registeredKeys.has(key)){rows.push({source:key,values:catalogs.map(c=>c[key]??catalogs[0][key])});registeredKeys.add(key);}
 for(const [key,files] of nativeDirectMessages)if(!registeredKeys.has(key))throw Error(`Unregistered native keyed message ${key}: ${[...files].join(', ')}`);
 const nativeKeyedMessages=[...nativeCatalogMessages].sort(([a],[b])=>a.localeCompare(b)).map(([key,files])=>({key,sources:[...files].sort()}));

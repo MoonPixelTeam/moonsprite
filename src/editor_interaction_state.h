@@ -25,7 +25,7 @@ struct BrushFeedbackState {
 struct CanvasNavigationState {
   CanvasPan pan_;
   ui::MouseButton panButton_=ui::kButtonNone;
-  bool panBlit_=true;
+  bool panBlit_=true,panNeedsCleanFrame_=false;
   unsigned canvasBlitMoves_=0;
   std::uint64_t canvasPanRepaintPixels_=0;
   bool zoomDragging_=false,zoomSmooth_=false;

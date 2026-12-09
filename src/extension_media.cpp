@@ -78,7 +78,7 @@ IJsonValue decodeUpload(const JsonObject& p,const std::shared_ptr<std::atomic<bo
  else if(bytes.size()>=2&&bytes[0]=='B'&&bytes[1]=='M')codec=SkBmpDecoder::Decode(data,&status);
  else if(SkIcoDecoder::IsIco(bytes.data(),bytes.size()))codec=SkIcoDecoder::Decode(data,&status);
  require(bool(codec),"Animation image cannot be decoded");const auto size=codec->dimensions();require(size.width()>0&&size.height()>0&&size.width()<=32768&&size.height()<=32768&&std::uint64_t(size.width())*size.height()<=64ull*1024*1024,"Animation source exceeds native decode budget");
- const bool animated=!p.HasKey(L"animated")||p.GetNamedBoolean(L"animated");const int count=gif&&animated?std::max(1,codec->getFrameCount()):1;require(count<=512,"单个动画最多 512 帧，请缩短素材。");const double factor=std::min(1.,192./std::max(size.width(),size.height()));const int width=std::max(1,int(std::floor(size.width()*factor+.5))),height=std::max(1,int(std::floor(size.height()*factor+.5)));require(std::uint64_t(width)*height*count<=16000000,"动画尺寸或帧数无效。");
+ const bool animated=!p.HasKey(L"animated")||p.GetNamedBoolean(L"animated");const int count=gif&&animated?std::max(1,codec->getFrameCount()):1;require(count<=512,"单个动画最多 512 帧，请缩短素材。");const bool originalSize=p.HasKey(L"originalSize")&&p.GetNamedBoolean(L"originalSize");const double factor=originalSize?1.:std::min(1.,192./std::max(size.width(),size.height()));const int width=std::max(1,int(std::floor(size.width()*factor+.5))),height=std::max(1,int(std::floor(size.height()*factor+.5)));require(std::uint64_t(width)*height*count<=16000000,"动画尺寸或帧数无效。");
  // Admit all decoded/disposal buffers and output together, avoiding a partial
  // reservation while another image operation is waiting for the shared budget.
  auto memory=reserveFormImageMemory(std::uint64_t(size.width())*size.height()*12+std::uint64_t(width)*height*count*12+bytes.size()*4+dataLimit*4,token);check(token);
@@ -92,8 +92,12 @@ IJsonValue images(const std::string& method,const JsonObject& p,const std::share
  if(method=="images.compose")return compose(p,token);
  check(token);const auto src=string(p,L"src");require(src.size()<=dataLimit,"Image source exceeds 8 MiB");auto source=decodeFormImage(src,token);check(token);
  if(method=="images.cover"){
-  const int size=integer(p,L"size",16,512);const int side=std::min(source.width,source.height);auto surface=SkSurfaces::Raster(SkImageInfo::MakeN32Premul(size,size));if(!surface)throw std::bad_alloc();auto canvas=surface->getCanvas();canvas->clear(SK_ColorTRANSPARENT);
-  canvas->drawImageRect(image(source),SkRect::MakeXYWH(float(source.width-side)/2,float(source.height-side)/2,float(side),float(side)),SkRect::MakeWH(float(size),float(size)),SkSamplingOptions(),nullptr,SkCanvas::kStrict_SrcRectConstraint);check(token);return JsonValue::CreateStringValue(png(surface));
+  const int size=integer(p,L"size",16,512);const bool contain=p.GetNamedString(L"fit",L"cover")==L"contain";
+  const int side=std::min(source.width,source.height);const double scale=double(size)/(contain?std::max(source.width,source.height):side);
+  auto surface=SkSurfaces::Raster(SkImageInfo::MakeN32Premul(size,size));if(!surface)throw std::bad_alloc();auto canvas=surface->getCanvas();canvas->clear(SK_ColorTRANSPARENT);
+  const auto srcRect=contain?SkRect::MakeWH(float(source.width),float(source.height)):SkRect::MakeXYWH(float(source.width-side)/2,float(source.height-side)/2,float(side),float(side));
+  const float width=contain?float(source.width*scale):float(size),height=contain?float(source.height*scale):float(size);
+  canvas->drawImageRect(image(source),srcRect,SkRect::MakeXYWH((size-width)/2,(size-height)/2,width,height),scale<1?SkSamplingOptions(SkFilterMode::kLinear,SkMipmapMode::kLinear):SkSamplingOptions(),nullptr,SkCanvas::kStrict_SrcRectConstraint);check(token);return JsonValue::CreateStringValue(png(surface));
  }
  if(method=="images.inspect"){JsonObject result;result.Insert(L"width",JsonValue::CreateNumberValue(source.width));result.Insert(L"height",JsonValue::CreateNumberValue(source.height));return result;}
  const auto w=integer(p,L"frameWidth",1,512),h=integer(p,L"frameHeight",1,512);require(source.width==w&&source.height%h==0,"Sprite dimensions do not match its frame size");const int count=source.height/h;require(count<=1024&&std::uint64_t(source.width)*source.height<=16000000,"Sprite exceeds legacy pixel/frame limits");

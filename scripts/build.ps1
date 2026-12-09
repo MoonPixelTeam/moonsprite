@@ -7,6 +7,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $nativeRoot = Split-Path $PSScriptRoot -Parent
+& python (Join-Path $PSScriptRoot 'check-ui-dialog-footers.py')
+if ($LASTEXITCODE -ne 0) { throw 'Dialog footer layout check failed.' }
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vs) { throw 'Install Visual Studio 2022 Desktop development with C++ and CMake tools.' }

@@ -5,6 +5,17 @@
 #include <algorithm>
 #include <cmath>
 namespace moon::editor {
+// Cache layout in owner-relative physical pixels. Window::offsetWidgets moves
+// a complete subtree without calling onResize, so cached screen coordinates
+// cannot be used for a later partial repaint or child layout.
+class LocalWidgetRect {
+ gfx::Rect local_;
+public:
+ void assign(gfx::Rect physical,gfx::Point ownerOrigin){local_=physical.offset(-ownerOrigin);}
+ gfx::Rect at(gfx::Point ownerOrigin)const{return gfx::Rect(local_).offset(ownerOrigin);}
+ gfx::Rect local()const{return local_;}
+ bool isEmpty()const{return local_.isEmpty();}
+};
 // ModalShell.initialModalPosition: center, or the 75%-of-stage right position.
 inline gfx::Rect initialDialogBounds(gfx::Rect area,gfx::Rect stage,gfx::Size size,bool right,int margin){
  const int width=std::min(size.w,std::max(1,area.w-2*margin)),height=std::min(size.h,std::max(1,area.h-2*margin));

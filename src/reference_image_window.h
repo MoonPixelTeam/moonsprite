@@ -8,7 +8,7 @@ class ReferenceImageWindow final:public PixelPopupWindow {
 public:
  std::function<void()> changed;
  ReferenceImageWindow(const PixelFont& font,const Skin& skin,const Skin& icons,Document& document,std::function<ReferenceSession&()> session,const std::string& id)
- :PixelPopupWindow("",ClickBehavior::DoNothingOnClick,EnterBehavior::DoNothingOnEnter),skin_(skin),font_(font),session_(std::move(session)),id_(id){setAutoRemap(false);setWantFocus(true);close_=new PixelButton(font,skin,U"",[this]{dismiss();});close_->iconSkin=&icons;close_->icon="close";close_->skinStyle="icon_button";close_->columnHeaderAction=true;panel_=new ReferenceImagePanel(font,skin,icons,document,session_,id);addChild(panel_);addChild(close_);}
+ :PixelPopupWindow(skin,"column_frame","",ClickBehavior::DoNothingOnClick,EnterBehavior::DoNothingOnEnter),skin_(skin),font_(font),session_(std::move(session)),id_(id){setAutoRemap(false);setWantFocus(true);close_=new PixelButton(font,skin,U"",[this]{dismiss();});close_->iconSkin=&icons;close_->icon="close";close_->skinStyle="icon_button";close_->columnHeaderAction=true;panel_=new ReferenceImagePanel(font,skin,icons,document,session_,id);addChild(panel_);addChild(close_);}
  gfx::Rect closeBounds()const{return close_->bounds();}
  ReferenceImagePanel& panel(){return *panel_;}const std::string& id()const{return id_;}bool closed()const{return closed_;}
  bool onProcessMessage(ui::Message* msg)override{if(msg->type()==ui::kCloseMessage){if(!closed_){closed_=true;panel_->releaseDisplayCaches();session_().closeWindow(id_);}return PixelPopupWindow::onProcessMessage(msg);}if((msg->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(msg)->scancode()==ui::kKeyEsc)){dismiss();return true;}return PixelPopupWindow::onProcessMessage(msg);}

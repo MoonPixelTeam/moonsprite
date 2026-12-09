@@ -137,7 +137,7 @@ public:
   bool accepted()const{return accepted_;}
   ~NewDocumentDialog(){if(clipboardTimer_)clipboardTimer_->stop();}
   void stopClipboardProbe(){if(clipboardTimer_)clipboardTimer_->stop();}
-  void smokeLanguages(const std::function<void(int)>& capture){const auto oldName=name_->text();const auto oldBounds=bounds();for(int locale=0;locale<9;++locale){setLanguage(locale);if(fileNameError(U"　").empty()||fileNameError(U"Con.txt").empty()||fileNameError(std::u32string(128,U'🌙')).empty()||!fileNameError(std::u32string(127,U'🌙')+U"a").empty())throw std::runtime_error("New document UTF-16/whitespace/reserved filename contract");for(const auto& name:{U"a/b",U"bad.",U"bad ",U"LPT9"})if(fileNameError(name).empty())throw std::runtime_error("Invalid filename accepted");if(!fileNameError(U"valid name").empty())throw std::runtime_error("Valid filename rejected");const int width=std::max(210*uiScale,minimumDialogSize(210*uiScale).w);setBounds({oldBounds.x,oldBounds.y,width,preferredHeight(width/uiScale)*uiScale});if(create_->bounds().intersects(cancel_->bounds())||save_->bounds().intersects(presetName_->bounds()))throw std::runtime_error("Localized new document controls overlap");capture(locale);}setLanguage(0);name_->setText(oldName);error_.clear();setBounds({oldBounds.x,oldBounds.y,oldBounds.w,preferredHeight(oldBounds.w/uiScale)*uiScale});}
+  void smokeLanguages(const std::function<void(int)>& capture){const auto oldName=name_->text();const auto oldBounds=bounds();for(int locale=0;locale<9;++locale){setLanguage(locale);if(fileNameError(U"　").empty()||fileNameError(U"Con.txt").empty()||fileNameError(std::u32string(128,U'🌙')).empty()||!fileNameError(std::u32string(127,U'🌙')+U"a").empty())throw std::runtime_error("New document UTF-16/whitespace/reserved filename contract");for(const auto& name:{U"a/b",U"bad.",U"bad ",U"LPT9"})if(fileNameError(name).empty())throw std::runtime_error("Invalid filename accepted");if(!fileNameError(U"valid name").empty())throw std::runtime_error("Valid filename rejected");const int width=std::max(210*uiScale,minimumDialogSize(210*uiScale).w);setBounds({oldBounds.x,oldBounds.y,width,preferredHeight(width/uiScale)*uiScale});if(bounds().y2()-create_->bounds().y2()!=DialogLayout::footerInset*uiScale||create_->bounds().y!=cancel_->bounds().y||bounds().x2()-create_->bounds().x2()!=DialogLayout::inset*uiScale)throw std::runtime_error("New document footer must use shared native layout");if(create_->bounds().intersects(cancel_->bounds())||save_->bounds().intersects(presetName_->bounds()))throw std::runtime_error("Localized new document controls overlap");capture(locale);}setLanguage(0);name_->setText(oldName);error_.clear();setBounds({oldBounds.x,oldBounds.y,oldBounds.w,preferredHeight(oldBounds.w/uiScale)*uiScale});}
   void smokeClipboard(){
     if(number(width_)!=23||number(height_)!=17)throw std::runtime_error("Asynchronous clipboard timer did not apply initial size");
     auto check=[](bool value,const char* why){if(!value)throw std::runtime_error(why);};
@@ -169,7 +169,7 @@ public:
     int total=-2;for(auto b:modes_)total+=b->minimumWidth();const int extra=body-total;
     int x=6;for(int i=0;i<3;++i){const int width=modes_[i]->minimumWidth()+extra*(i+1)/3-extra*i/3;place(modes_[i],x,cy+12,width,textControlHeight);x+=width-1;}
     place(recording_,6,cy+34,body,textControlHeight);presetControls_.layout(uiPhysical(gfx::Rect(6,py+12,body,42)).offset(bounds().origin()),font_);
-    const int createWidth=std::max(66,font_.measure(create_->caption)+14),cancelWidth=std::max(66,font_.measure(cancel_->caption)+14),left=w-6-createWidth-cancelWidth-2;place(cancel_,left,r.h/uiScale-textControlHeight-6,cancelWidth,textControlHeight);place(create_,left+cancelWidth+2,r.h/uiScale-textControlHeight-6,createWidth,textControlHeight);
+    const int createWidth=std::max(66,font_.measure(create_->caption)+14),cancelWidth=std::max(66,font_.measure(cancel_->caption)+14),left=w-6-createWidth-cancelWidth-2;place(cancel_,left,DialogLayout::footer(r.h/uiScale),cancelWidth,textControlHeight);place(create_,left+cancelWidth+2,DialogLayout::footer(r.h/uiScale),createWidth,textControlHeight);
   }
   gfx::Size minimumDialogSize(int width)const override {
     int modes=-2;for(auto b:modes_)modes+=b->minimumWidth();
@@ -205,7 +205,7 @@ public:
     if(bounds()!=r)throw std::runtime_error("Popup pointer burst performed eager geometry work");
     send(ui::kMouseUpMessage,from+delta);
     if(step<2 && presetPixels()!=beforePresets)throw std::runtime_error("Moved size presets changed rendered pixels/clipping");
-    if(hasCapture()||bounds().y2()-create_->bounds().y2()!=6*uiScale||cancel_->bounds().x>=create_->bounds().x)throw std::runtime_error("Popup footer/capture invariant");
+    if(hasCapture()||bounds().y2()-create_->bounds().y2()!=DialogLayout::footerInset*uiScale||cancel_->bounds().x>=create_->bounds().x)throw std::runtime_error("Popup footer/capture invariant");
 
     if(step==2&&bounds().w!=minimumDialogSize(bounds().w).w)throw std::runtime_error("Popup content width floor");
     if(step==3&&bounds().h!=minimumDialogSize(bounds().w).h)throw std::runtime_error("Popup responsive height floor");

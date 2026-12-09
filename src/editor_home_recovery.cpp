@@ -24,7 +24,7 @@ void Editor::discardHomeRecovery(const std::string& id){
 }
 void Editor::homeRecoveryTick(){
  if(recoveryCatalogWorker_.valid()&&recoveryCatalogWorker_.wait_for(std::chrono::milliseconds(0))==std::future_status::ready){
-  try{recoveryCatalog_.loaded(recoveryCatalogWorker_.get());if(recoveryCatalog_.visible())status_=U"发现可恢复工程 · 文件 → 恢复工程";}
+  try{recoveryCatalog_.loaded(recoveryCatalogWorker_.get());if(recoveryCatalog_.visible())status_=U"发现可恢复工程 · 首页 → 工程备份";}
   catch(const std::exception&){recoveryCatalog_.loadFailed("Cannot list recovery records");configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));status_=preferenceMessage(*this,U"workspace.recovery.readError");}
   if(homeOpen_)refresh();
  }

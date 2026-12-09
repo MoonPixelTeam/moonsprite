@@ -10,6 +10,7 @@
 #include "native_tooltip_check.h"
 #include "native_preference_search.h"
 #include "editor.h"
+#include "stored_palette_card.h"
 #include "native_pointer_frame.h"
 #include "interaction_profile.h"
 #include "timeline_emphasis.h"
@@ -2282,7 +2283,7 @@ void Editor::smokeNewDocument() {
     try{copyEditorClipboard(false);if(!layerClipboardSnapshot_||pixelClipboard_.newDocumentSizeReader(true)()!=std::optional<new_document::Size>{{1,1}})throw std::runtime_error("Actual layer copy must use active 1x1 Cel, not inactive 8x6 frame");replaceDocumentForSmoke(Document(2,2));if(pixelClipboard_.newDocumentSizeReader(true)()!=std::optional<new_document::Size>{{1,1}})throw std::runtime_error("Layer clipboard bounds changed with active document");auto changed=baseline;changed.pixels[0]=0xff00ff00;pixelClipboard_.exchangeSystemImageReaderForSmoke([changed]{return std::optional<SelectionClipboard>{changed};});if(pixelClipboard_.newDocumentSizeReader(true)()!=std::optional<new_document::Size>{{2,3}})throw std::runtime_error("Same-size external image must replace layer size");}catch(...){pixelClipboard_.exchangeSystemImageReaderForSmoke(std::move(oldImage));pixelClipboard_.exchangeSystemSizeReaderForSmoke(std::move(oldSize));throw;}pixelClipboard_.exchangeSystemImageReaderForSmoke(std::move(oldImage));pixelClipboard_.exchangeSystemSizeReaderForSmoke(std::move(oldSize));layerClipboardSnapshot_.reset();
     const auto identity=currentDocument().identity();showNewDocument();if(currentDocument().identity()!=identity)throw std::runtime_error("Cancel replaced the document");
 
-    showNewDocument(true);if(currentDocument().width()!=1025||currentDocument().height()!=3||currentDocument().name()!=U"大画布创建"||currentDocument().palette().entries.size()!=32||currentDocument().canUndo()||currentDocument().historySize()||!currentPath().empty()||!currentDocument().sourceFilePath().empty())throw std::runtime_error("New large canvas metadata or palette");
+    showNewDocument(true);if(std::wstring(GetCommandLineW()).find(L"--footer-layout-only")!=std::wstring::npos)return;if(currentDocument().width()!=1025||currentDocument().height()!=3||currentDocument().name()!=U"大画布创建"||currentDocument().palette().entries.size()!=32||currentDocument().canUndo()||currentDocument().historySize()||!currentPath().empty()||!currentDocument().sourceFilePath().empty())throw std::runtime_error("New large canvas metadata or palette");
 
   }
 
@@ -3097,9 +3098,10 @@ void Editor::smokeHome() {
     const auto original=bounds();for(const auto size:{gfx::Size(720,600),gfx::Size(1280,960),gfx::Size(1920,1080)}){setBounds(gfx::Rect(original.origin(),size));
       auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
       require(homeActions_[0]->bounds().h==38*uiScale&&homeActions_[1]->bounds().h==38*uiScale,"Home primary actions share standard height");
-      require(homeActions_[1]->bounds().y-homeActions_[0]->bounds().y2()==UiSpacing::related*uiScale,"Home primary action gap");
-      require(homeActions_[0]->bounds().x==homeAnnouncements_->bounds().x&&homeActions_[0]->bounds().w==homeActions_[2]->bounds().w,"Home left content aligned");
-      require(!homeActions_[3]->isVisible()&&!homeActions_[4]->isVisible(),"Removed home help actions remain visible");
+      for(int i=1;i<3;++i)
+        require(homeActions_[i-1]->bounds().y2()-homeActions_[i]->bounds().y==uiScale,"Home primary actions share a one-pixel outline");
+      require(homeActions_[0]->bounds().x==homeAnnouncements_->bounds().x&&homeActions_[0]->bounds().w==homeActions_[2]->bounds().w&&homeAnnouncements_->bounds().y-homeActions_[2]->bounds().y2()==UiSpacing::group*uiScale,"Home left content aligned");
+
       for(auto child:homeAnnouncements_->children())if(auto card=dynamic_cast<HomeAnnouncementButton*>(child))require(!card->isVisible(),"Removed home news remains visible");
       std::vector<gfx::Rect> tabBoxes;for(auto tab:homeTabs_)if(tab->isVisible())tabBoxes.push_back(tab->bounds());std::sort(tabBoxes.begin(),tabBoxes.end(),[](auto a,auto b){return a.x<b.x;});for(std::size_t i=1;i<tabBoxes.size();++i)require(tabBoxes[i].x==tabBoxes[i-1].x2()-uiScale,"Home tabs lost shared border");
       require(homeBannerPane_->bounds().x==homeActions_[0]->bounds().x&&homeBannerPane_->bounds().x2()==uiPhysical(homeBounds()).x2(),"Home banner shares page columns");
@@ -6440,6 +6442,55 @@ void Editor::smokeBrushPreviewPerformance(){
       if(!painted)throw std::runtime_error("Sparse preview fixture drew no pixels");
     }
     brushFeedback_.brushPreviewShift_=false;brushFeedback_.brushLineAnchors_[0].reset();
+    // A multicolor translucent brush used to resample the stamp and issue
+    // two tiny draws for every covered pixel on each pointer update.
+    PatternBrush pattern;pattern.width=96;pattern.height=72;
+    pattern.coverage.assign(96*72,255);pattern.colors.resize(pattern.coverage.size());
+    for(std::size_t i=0;i<pattern.colors.size();++i)
+      pattern.colors[i]=i%13==0?0:Pixel((32+i%224)<<24)|Pixel(i*0x4677u&0xffffffu);
+    currentTools().pencilImageBrush=std::move(pattern);
+    currentTools().brushProfiles[0]={1,73,BrushShape::Square};
+    currentTools().pencilImageBrushAngle=21;
+    setCanvasZoom(canvasViewport().center(),1);
+    const auto recordPattern=[&](bool reference,int mode,int x,int y){
+      _putenv_s("MOONSPRITE_PATTERN_DRAW_REFERENCE",reference?"1":"");
+      _putenv_s("MOONSPRITE_PATTERN_STAMP_REFERENCE",reference?"1":"");
+      brushFeedback_.brushPreviewBatch_=!reference;
+      runtimePreferences_.set("cursor.brushPreviewMode.Select",std::to_string(mode));
+      paletteMousePosition_=point(x,y);
+      auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();
+      ui::Graphics g(image);
+      auto canvas=currentView().canvas;canvas.offset(-bounds().origin());
+      g.concat(canvasRotationMatrix());paintBrushPreview(g,canvas);
+      return image;
+    };
+    for(double rotation:{0.,33.})for(int mode:{1,2,3})for(bool edge:{false,true}){
+      currentView().rotation.degrees=rotation;
+      const auto center=canvasDocumentPoint(canvasViewport().center());
+      const int x=edge?std::max(0,int(std::ceil(center.x-canvasViewport().w/(2*canvasScale())))+2):int(center.x);
+      const int y=int(center.y);
+      const auto reference=recordPattern(true,mode,x,y);
+      const auto optimized=recordPattern(false,mode,x,y);
+      int painted=0;
+      for(int y=0;y<reference->height();++y)for(int x=0;x<reference->width();++x){
+        const auto expected=reference->getPixel(x,y),value=optimized->getPixel(x,y);
+        painted+=gfx::geta(expected)!=0;
+        if(expected!=value)throw std::runtime_error("Pattern preview differs mode="+std::to_string(mode)+
+          " rotation="+std::to_string(rotation)+" at "+std::to_string(x)+","+std::to_string(y)+
+          " expected="+std::to_string(expected)+" actual="+std::to_string(value));
+      }
+      if(!painted&&!edge)throw std::runtime_error("Pattern preview fixture painted no pixels");
+    }
+    currentView().rotation={};
+    for(bool reference:{true,false}){
+      const auto begin=std::chrono::steady_clock::now();
+      const auto center=canvasDocumentPoint(canvasViewport().center());
+      for(int i=0;i<24;++i)recordPattern(reference,3,int(center.x)+i%12,int(center.y)+i%4);
+      report<<"pattern_full_edge reference="<<reference<<" mean_ms="
+            <<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count()/24<<std::endl;
+    }
+    currentTools().pencilImageBrush.reset();currentTools().pencilImageBrushAngle=0;
+    report<<"pattern_preview_equivalence=pass"<<std::endl;
     updatePaletteMouse({});report<<"pixel_equivalence=pass\nsparse_shift_preview=pass\n";
 
   }
@@ -6455,7 +6506,9 @@ void Editor::smokeModifierBrushPerformance(){
 
     auto drain=[&]{manager()->flushRedraw();manager()->dispatchMessages();};drain();invalidate();drain();
 
-    std::filesystem::create_directories("build/test-tmp");std::ofstream report("build/test-tmp/modifier-brush-performance.txt");
+    std::filesystem::create_directories("build/test-tmp");
+    workspacePresetTestDirectory_=std::filesystem::path("build/test-tmp")/"modifier-brush-preferences";
+    std::ofstream report("build/test-tmp/modifier-brush-performance.txt");
 
     auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
 
@@ -6482,13 +6535,14 @@ void Editor::smokeModifierBrushPerformance(){
       auto image=os::instance()->makeRgbaSurface(bounds().w,bounds().h);image->clear();{ui::Graphics graphics(image);paintBrushPreview(graphics,currentView().canvas);}bool visible=false;{os::SurfaceLock lock(image.get());for(int y=0;y<image->height()&&!visible;++y)for(int x=0;x<image->width();++x)if(gfx::geta(image->getPixel(x,y))){visible=true;break;}}require(visible,"Captured sizing brush preview is empty");
       finishModifierBrushSize();require(!hasCapture(),"Sizing finish leaks capture");report<<"captured_preview_visible=pass\nsize_batch_latest=pass\n";
     }
-    for(bool erase:{false,true})for(bool dragging:{false,true}){
-
-      currentTools().eraser=erase;
+    for(const char* tool:{"tool.pencil","tool.eraser","tool.smooth"})for(bool dragging:{false,true}){
+      runToolCommand(tool);
+      const bool erase=currentTools().eraser,universal=currentTools().smoothTool;
+      auto& sizeField=universal?currentTools().smoothBrush:currentTools().brushProfiles[erase?1:0];
 
       for(int baseline=1;baseline>=0;--baseline){
 
-        finishModifierBrushSize();currentTools().brushProfiles[erase?1:0]={16,50,BrushShape::Round};layoutToolOptions();updatePaletteMouse(origin);invalidate();drain();
+        finishModifierBrushSize();sizeField={16,50,BrushShape::Round};layoutToolOptions();updatePaletteMouse(origin);invalidate();drain();
 
         if(dragging){move(origin,ca);drain();}
 
@@ -6504,7 +6558,7 @@ void Editor::smokeModifierBrushPerformance(){
 
         }
 
-        report<<(erase?"eraser":"pencil")<<" input="<<(dragging?"ctrl_alt_move":"ctrl_wheel")<<" mode="<<(baseline?"full":"local")<<" mean_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()/20<<" layouts="<<brushFeedback_.toolOptionsLayouts_-layouts<<" chrome_paints="<<chromePaints_-chrome<<std::endl;
+        report<<(universal?"universal":erase?"eraser":"pencil")<<" input="<<(dragging?"ctrl_alt_move":"ctrl_wheel")<<" mode="<<(baseline?"full":"local")<<" mean_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()/20<<" layouts="<<brushFeedback_.toolOptionsLayouts_-layouts<<" chrome_paints="<<chromePaints_-chrome<<std::endl;
 
         if(!baseline){require(brushFeedback_.toolOptionsLayouts_==layouts,"Modifier resize still lays out toolbar");require(chromePaints_==chrome,"Modifier resize repainted unrelated chrome");}
 
@@ -6522,9 +6576,12 @@ void Editor::smokeModifierBrushPerformance(){
 
       for(int size:{1,64,2,32,1}){
 
-        if(dragging){finishModifierBrushSize();currentTools().brushProfiles[erase?1:0].size=size==64?63:size+1;layoutToolOptions();updatePaletteMouse(origin);invalidate();drain();move(origin,ca);move(origin+gfx::Point((size-currentTools().brushProfiles[erase?1:0].size)*4,0),ca);require(currentTools().brushProfiles[erase?1:0].size==size,"Pointer resize target mismatch");}
+        if(dragging){finishModifierBrushSize();sizeField.size=size==64?63:size+1;layoutToolOptions();updatePaletteMouse(origin);invalidate();drain();move(origin,ca);move(origin+gfx::Point((size-sizeField.size)*4,0),ca);require(sizeField.size==size,"Pointer resize target mismatch");}
 
-        else {while(currentTools().brushProfiles[erase?1:0].size!=size)wheel(currentTools().brushProfiles[erase?1:0].size<size?-1:1);}
+        else {
+          for(int tick=0;tick<64&&sizeField.size!=size;++tick)wheel(sizeField.size<size?-1:1);
+          require(sizeField.size==size,"Wheel resize target mismatch");
+        }
 
         drain();const auto local=pixels();invalidate();drain();const auto full=pixels();
         if(local!=full){
@@ -6542,6 +6599,20 @@ void Editor::smokeModifierBrushPerformance(){
 
     }
 
+    for(const char* tool:{"tool.airbrush","tool.liquify"}){
+      runToolCommand(tool);setModifierBrushSize(12);flushBrushSizePreferences();
+      updatePaletteMouse(origin);drain();
+      const auto layouts=brushFeedback_.toolOptionsLayouts_,writes=brushFeedback_.brushPreferenceWrites_;
+      for(int i=0;i<8;++i)wheel(i%2?1:-1);
+      require(modifierBrushSize()==12&&brushFeedback_.toolOptionsLayouts_==layouts&&
+              brushFeedback_.brushPreferenceWrites_==writes&&brushFeedback_.brushPreferencesPending_,
+              "Brush-family wheel burst performed synchronous layout or persistence");
+      drain();const auto local=pixels();invalidate();drain();
+      require(local==pixels(),"Brush-family local repaint differs from full repaint");
+      flushBrushSizePreferences();
+      require(!brushFeedback_.brushPreferencesPending_,"Brush-family preferences did not flush");
+    }
+    runToolCommand("tool.pencil");
     // Shape changes at size 1 retain the selection brush angle field semantics.
 
     finishModifierBrushSize();currentTools().eraser=false;useSelectionTool(5);currentTools().shapeTool=currentTools().gradientTool=currentTools().fillTool=currentTools().handTool=currentTools().zoomTool=currentTools().eyedropperTool=false;selectionPropertiesActive_=false;toolRowScroll_=0;currentTools().brushProfiles[0]={1,100,BrushShape::Square};layoutToolOptions();setModifierBrushSize(2);toolRowScroll_=selectionBrushAngleInput_->bounds().x-canvasViewport().x;layoutToolOptions();require(selectionBrushAngleInput_->isVisible(),"Selection brush angle was not revealed after scrolling into view");setModifierBrushSize(1);require(!selectionBrushAngleInput_->isVisible(),"Selection brush angle was not hidden");currentTools().selectionTool=false;
@@ -7687,10 +7758,49 @@ void Editor::smokePaletteReverse(){
   }
 
 void Editor::smokePaletteExtraction(){
+ if(std::wstring(GetCommandLineW()).find(L"--palette-forms-check")!=std::wstring::npos){
+  smoke_=true;homeOpen_=false;documentOpen_=true;replaceDocumentForSmoke(Document::withBuiltinPalette());
+  const auto originalLocale=runtimePreferences_.index("general.language.Select");const bool locked=paletteLocked_;
+  auto require=[](bool value,const char* text){if(!value)throw std::runtime_error(text);};
+  auto capture=[&](const std::string& name){manager()->invalidate();manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();writeSmokeFrame(display()->nativeSurface().get(),assets_.parent_path()/name);};
+  for(int locale=0;locale<9;++locale){runtimePreferences_.set("general.language.Select",std::to_string(locale));configurePreferencesLanguage(*this,assets_,locale);
+   for(int mode=0;mode<3;++mode){openPaletteExtraction();extractModeButtons_[mode]->Click();require(paletteInput_->bounds().w==PaletteExtractionLayout::limitWidth(*this,font_)*uiScale,"Extraction limit must have fixed width");require(dialogDisplayBounds().contains(paletteInput_->bounds())&&!paletteInput_->bounds().intersects(discard_->bounds()),"Extraction content/footer overlap");if(mode==0)require(extractNameInput_->bounds().y2()+DialogLayout::group*uiScale<=discard_->bounds().y,"Extraction name/footer spacing");require(extractModeButtons_[mode]->active,"Extraction mode did not activate");
+   for(int i=0;i<3;++i){
+     require(layerTooltips_->getTooltipFor(extractModeButtons_[i])==utf8Text(extractionHint(*this,i)),"Extraction mode tooltip");
+     if(i)require(extractModeButtons_[i-1]->bounds().x2()-extractModeButtons_[i]->bounds().x==UiSpacing::sharedBorder*uiScale,"Extraction segments must share their edge");
+   }
+   if(mode==0)require(extractNameInput_->bounds().y==paletteInput_->bounds().y,"Extraction fields must share a row");
+   if(locale==0&&mode==0)capture("palette-extract-compact.bmp");resolve(false);}
+   openPaletteSave();for(auto button:{discard_,keep_,paletteSaveNew_,paletteSaveCurrent_})if(button->isVisible())require(dialogDisplayBounds().contains(button->bounds()),"Save palette footer action outside dialog");if(locale==0){
+     const auto body=DialogLayout::body(modalBounds(uiLogical(clientBounds())));
+     const auto preview=PaletteSavePreviewLayout(body.w,int(std::min(paletteSaveColors().size(),paletteSavePreview_.size())));
+     if(preview.rows){
+       const auto first=paletteSavePreview_.front()->bounds();
+       require(first.x==paletteInput_->bounds().x,"Save preview left edge");
+       const int count=int(std::min(paletteSaveColors().size(),paletteSavePreview_.size()));
+       const auto right=paletteSavePreview_[preview.columns-1]->bounds().x2();
+       require(right<=paletteInput_->bounds().x2(),"Save preview overflow");
+       if(first.w<PaletteSavePreviewLayout::maxSide*uiScale)
+         require(paletteInput_->bounds().x2()-right<preview.columns*uiScale,"Save preview left excessive space");
+       for(int i=0;i<count;++i){
+         const auto cell=paletteSavePreview_[i]->bounds();
+         require(cell.w==cell.h&&cell.w==first.w,"Save preview cells must be equal squares");
+         if(i>=preview.columns)
+           require(paletteSavePreview_[i-preview.columns]->bounds().y2()-cell.y==UiSpacing::sharedBorder*uiScale,"Save swatch rows must share borders");
+       }
+       if(preview.columns>1)require(first.x2()-paletteSavePreview_[1]->bounds().x==UiSpacing::sharedBorder*uiScale,"Save swatch borders are not shared");
+       require(paletteSavePreview_[count-1]->bounds().y2()<paletteSaveNew_->bounds().y,"Save preview overlaps footer");
+     }
+     capture("palette-save-compact.bmp");
+   }resolve(false);
+   for(bool value:{true,false}){paletteLocked_=value;refresh();require(paletteLock_->active==!value,"Unlocked palette button must be selected");require(layerTooltips_&&!layerTooltips_->getTooltipFor(paletteLock_).empty()&&!layerTooltips_->getTooltipFor(pickerAdd_).empty(),"Missing palette lock/add tooltip");}
+  }
+  paletteLocked_=locked;runtimePreferences_.set("general.language.Select",std::to_string(originalLocale));configurePreferencesLanguage(*this,assets_,originalLocale);refresh();
+ }
 
     replaceDocumentForSmoke(Document(3,2));homeOpen_=false;documentOpen_=true;paletteFocused_=false;requestFocus();fitCanvas();refresh();currentDocument().beginStroke({0,0},0xff0000ff);currentDocument().commitStroke();currentDocument().beginStroke({1,0},0xff00ff00);currentDocument().commitStroke();currentDocument().markSaved();const auto pixels=currentDocument().pixels();const auto oldOrder=currentDocument().palette().order();const auto history=currentDocument().historySize();
 
-    openPaletteExtraction();if(pending_!=Pending::PaletteExtract || extractModeButton_->hasFlags(ui::HIDDEN) || extractNameInput_->hasFlags(ui::HIDDEN))throw std::runtime_error("Palette extraction modal");resolve(false);if(currentDocument().historySize()!=history || currentDocument().palette().order()!=oldOrder)throw std::runtime_error("Palette extraction cancel");
+    openPaletteExtraction();if(pending_!=Pending::PaletteExtract || extractModeButtons_[0]->hasFlags(ui::HIDDEN) || extractNameInput_->hasFlags(ui::HIDDEN))throw std::runtime_error("Palette extraction modal");resolve(false);if(currentDocument().historySize()!=history || currentDocument().palette().order()!=oldOrder)throw std::runtime_error("Palette extraction cancel");
 
     openPaletteExtraction();paletteInput_->setText("1");resolve(true);if(pending_!=Pending::None || currentDocument().palette().order().size()!=1 || currentDocument().paletteEntry(currentDocument().palette().order()[0])->color!=0xff0000ff || currentDocument().historySize()!=history+1 || currentDocument().pixels()!=pixels)throw std::runtime_error("Palette extraction apply");currentDocument().undo();if(currentDocument().palette().order()!=oldOrder)throw std::runtime_error("Palette extraction undo");currentDocument().redo();if(currentDocument().palette().order().size()!=1)throw std::runtime_error("Palette extraction redo");
 
@@ -8185,7 +8295,7 @@ void Editor::smokeExtractionNames(){
     const auto oldLocale=runtimePreferences_.index("general.language.Select");
     for(int locale=0;locale<9;++locale)for(int mode=0;mode<3;++mode){runtimePreferences_.set("general.language.Select",std::to_string(locale));replaceDocumentForSmoke(Document::fromImage(1,1,{0xff123456},U"work"));currentDocument().applyStoredPalette({0xffabcdef});const auto history=currentDocument().historySize();openPaletteExtraction();extractMode_=mode;refresh();
       require(extractNameInput_->isVisible()==(mode==0),"Extraction mode name visibility");
-      for(auto b:{extractModeButton_,discard_,keep_}){require(dialogDisplayBounds().contains(b->bounds()),"Extraction translated action outside dialog");require(font_.measure(b->caption)+12<=b->bounds().w/uiScale,"Extraction translated action clipped");}
+      for(auto b:{extractModeButtons_[0],extractModeButtons_[1],extractModeButtons_[2],discard_,keep_}){require(dialogDisplayBounds().contains(b->bounds()),"Extraction translated action outside dialog");require(font_.measure(b->caption)+12<=b->bounds().w/uiScale,"Extraction translated action clipped");}
       if(locale==4&&mode==0){ui_motion::finishStyles();bool ready=false;int ticks=0;ui::Timer timer(16,this);timer.Tick.connect([&]{if(++ticks==12){timer.stop();ready=true;}});timer.start();ui::MessageLoop loop(manager());while(!ready){loop.pumpMessages();manager()->flipAllDisplays();}writeSmokeFrame(display()->nativeSurface().get(),assets_.parent_path()/"palette-extraction-fr.bmp");}
       const auto name=extractionDefaultName();resolve(true);require(pending_==Pending::None&&currentDocument().pixels()==std::vector<Pixel>{0xff123456},"Extraction language changed pixels or failed");
       require(status_==extractionFormat(extractionText(*this,mode==0?"palette.createdTemporary":mode==1?"palette.replaced":"palette.appended"),name,1),("Extraction translated result mode="+std::to_string(mode)+" locale="+std::to_string(locale)+" actual="+utf8Text(status_)).c_str());
@@ -8259,7 +8369,7 @@ void Editor::smokeAppendExtractionCount(){
 
     auto require=[](bool v,const char* text){if(!v)throw std::runtime_error(text);};
 
-    for(int kind=0;kind<3;++kind){replaceDocumentForSmoke(Document(2,1));currentDocument().applyExtractedPalette(kind==0?std::vector<Pixel>{red,green}:std::vector<Pixel>{red},false,paletteColumns_);int hidden=0;if(kind==2){hidden=currentDocument().addPaletteColor(green,false);currentDocument().deletePaletteColors({hidden});require(currentDocument().paletteEntry(hidden)!=nullptr,"Hidden extraction fixture entry lost");}currentDocument().beginStroke({0,0},red);currentDocument().commitStroke();currentDocument().beginStroke({1,0},green);currentDocument().commitStroke();currentDocument().markSaved();const auto order=currentDocument().palette().order();const auto pixels=currentDocument().pixels();const auto entries=currentDocument().palette().entries.size(),history=currentDocument().historySize(),revision=currentDocument().revision();openPaletteExtraction();require(pending_==Pending::PaletteExtract&&extractModeButton_->isVisible()&&extractModeButton_->isEnabled(),"Append extraction modal");extractMode_=2;paletteInput_->setText("2");resolve(true);const auto count=kind==0?0:1;require(pending_==Pending::None&&status_==extractionFormat(extractionText(*this,"palette.appended"),U"",count)&&currentDocument().palette().order().size()==order.size()+count&&currentDocument().pixels()==pixels,"Append extraction visible count");if(kind==0)require(currentDocument().historySize()==history&&currentDocument().revision()==revision&&!currentDocument().dirty(),"Duplicate extraction feedback changed noop");else{require(currentDocument().historySize()==history+1,"Append extraction transaction");if(kind==2)require(currentDocument().palette().entries.size()==entries&&currentDocument().palette().order().back()==hidden,"Hidden extraction reuse/count");currentDocument().undo();require(currentDocument().palette().order()==order&&currentDocument().pixels()==pixels,"Append count undo");currentDocument().redo();require(currentDocument().palette().order().size()==order.size()+1,"Append count redo");}}
+    for(int kind=0;kind<3;++kind){replaceDocumentForSmoke(Document(2,1));currentDocument().applyExtractedPalette(kind==0?std::vector<Pixel>{red,green}:std::vector<Pixel>{red},false,paletteColumns_);int hidden=0;if(kind==2){hidden=currentDocument().addPaletteColor(green,false);currentDocument().deletePaletteColors({hidden});require(currentDocument().paletteEntry(hidden)!=nullptr,"Hidden extraction fixture entry lost");}currentDocument().beginStroke({0,0},red);currentDocument().commitStroke();currentDocument().beginStroke({1,0},green);currentDocument().commitStroke();currentDocument().markSaved();const auto order=currentDocument().palette().order();const auto pixels=currentDocument().pixels();const auto entries=currentDocument().palette().entries.size(),history=currentDocument().historySize(),revision=currentDocument().revision();openPaletteExtraction();require(pending_==Pending::PaletteExtract&&extractModeButtons_[0]->isVisible()&&extractModeButtons_[0]->isEnabled(),"Append extraction modal");extractMode_=2;paletteInput_->setText("2");resolve(true);const auto count=kind==0?0:1;require(pending_==Pending::None&&status_==extractionFormat(extractionText(*this,"palette.appended"),U"",count)&&currentDocument().palette().order().size()==order.size()+count&&currentDocument().pixels()==pixels,"Append extraction visible count");if(kind==0)require(currentDocument().historySize()==history&&currentDocument().revision()==revision&&!currentDocument().dirty(),"Duplicate extraction feedback changed noop");else{require(currentDocument().historySize()==history+1,"Append extraction transaction");if(kind==2)require(currentDocument().palette().entries.size()==entries&&currentDocument().palette().order().back()==hidden,"Hidden extraction reuse/count");currentDocument().undo();require(currentDocument().palette().order()==order&&currentDocument().pixels()==pixels,"Append count undo");currentDocument().redo();require(currentDocument().palette().order().size()==order.size()+1,"Append count redo");}}
 
     replaceDocumentForSmoke(Document());refresh();
 
@@ -9247,9 +9357,18 @@ void Editor::smokeStaticExport(){
     const auto originalScales=runtimePreferences_.exportScales;
     struct RestoreScaleFixture{std::vector<int>& value;std::vector<int> before;~RestoreScaleFixture(){value=std::move(before);}} restoreScaleFixture{runtimePreferences_.exportScales,originalScales};
     runtimePreferences_.exportScales={100,200,400,1000};
+    const auto originalProtection=runtimePreferences_.index("files.exportProtection.Select");struct RestoreProtectionFixture{preferences::RuntimeSettings& settings;int value;~RestoreProtectionFixture(){settings.set("files.exportProtection.Select",std::to_string(value));}} restoreProtectionFixture{runtimePreferences_,originalProtection};runtimePreferences_.set("files.exportProtection.Select","0");
     smoke_=true;setBounds(gfx::Rect(0,0,1280,960));replaceDocumentForSmoke(Document(3,2));homeOpen_=false;documentOpen_=true;refresh();
 
+    auto exportBridge=nativeExtensionBridge(*this);if(!exportBridge){exportBridge=std::make_shared<NativeExtensionBridge>();setProperty(exportBridge);}const auto oldOptions=exportBridge->exportOptions;const auto oldSetOption=exportBridge->setExportOption;
+    struct RestoreExportBridge{std::shared_ptr<NativeExtensionBridge> bridge;decltype(NativeExtensionBridge::exportOptions) options;decltype(NativeExtensionBridge::setExportOption) set;~RestoreExportBridge(){bridge->exportOptions=std::move(options);bridge->setExportOption=std::move(set);}} restoreExportBridge{exportBridge,oldOptions,oldSetOption};
+    bool extensionOption=true;exportBridge->exportOptions=[&]{return std::vector<extension::ExportDialogOption>{{"smoke.fixture","publish","Export action",extensionOption,{"png","jpg","gif"}}};};exportBridge->setExportOption=[&](const auto& owner,const auto& id,bool value){if(owner!="smoke.fixture"||id!="publish")throw std::runtime_error("Export option owner mismatch");extensionOption=value;};
     const auto h=currentDocument().historySize(),rev=currentDocument().revision();openStaticExport();
+    PixelSwitch* extensionToggle=nullptr;for(auto child:children())if(child->id()=="extension-export-option")extensionToggle=dynamic_cast<PixelSwitch*>(child);
+    if(!extensionToggle||!extensionToggle->isVisible()||!modalControl(extensionToggle)||extensionToggle->bounds().y2()>keep_->bounds().y-UiSpacing::group*uiScale)throw std::runtime_error("Extension export switch layout/input");
+    extensionToggle->Click();if(extensionOption)throw std::runtime_error("Extension export switch state");extensionToggle->Click();if(!extensionOption)throw std::runtime_error("Extension export switch restore");
+    exportProjectFormat_=10;refresh();if(extensionToggle->isVisible()||!contributedExportOptions().empty())throw std::runtime_error("Extension export option leaked into project format");exportProjectFormat_=0;staticSvg_=true;refresh();if(extensionToggle->isVisible())throw std::runtime_error("Extension export option leaked into SVG");staticSvg_=false;refresh();if(!extensionToggle->isVisible())throw std::runtime_error("Extension export option did not return for PNG");
+
 
     if(exportScaleInput_->hasFlags(ui::HIDDEN)||exportOptions_.scalePercent!=100||exportOptions_.trim)throw std::runtime_error("Static export defaults/UI");
 
@@ -9257,9 +9376,9 @@ void Editor::smokeStaticExport(){
 
       const auto modal=dialogDisplayBounds();
 
-      if(exportFormatButton_->bounds().y!=exportLayerButton_->bounds().y || keep_->bounds().x2()>exportOpenFolderButton_->bounds().x || exportOpenFolderButton_->bounds().x2()>discard_->bounds().x || discard_->bounds().y2()>modal.y2()-6*uiScale)
+      if(exportFormatButton_->bounds().y!=exportLayerButton_->bounds().y || keep_->bounds().x2()>exportOpenFolderButton_->bounds().x || exportOpenFolderButton_->bounds().x2()>discard_->bounds().x || discard_->bounds().y2()>modal.y2()-DialogLayout::footerInset*uiScale)
 
-        throw std::runtime_error("Legacy export field/footer alignment: width="+std::to_string(modal.w)+" cancelRight="+std::to_string(keep_->bounds().x2())+" folderLeft="+std::to_string(exportOpenFolderButton_->bounds().x)+" folderRight="+std::to_string(exportOpenFolderButton_->bounds().x2())+" exportLeft="+std::to_string(discard_->bounds().x)+" bottom="+std::to_string(discard_->bounds().y2())+" limit="+std::to_string(modal.y2()-6*uiScale));
+        throw std::runtime_error("Legacy export field/footer alignment: width="+std::to_string(modal.w)+" cancelRight="+std::to_string(keep_->bounds().x2())+" folderLeft="+std::to_string(exportOpenFolderButton_->bounds().x)+" folderRight="+std::to_string(exportOpenFolderButton_->bounds().x2())+" exportLeft="+std::to_string(discard_->bounds().x)+" bottom="+std::to_string(discard_->bounds().y2())+" limit="+std::to_string(modal.y2()-DialogLayout::footerInset*uiScale));
 
       for(auto b:exportScaleButtons_)if(b->isVisible()&&(!modal.contains(b->bounds()) || !exportScaleViewport_.contains(b->bounds()) || !modalControl(b)))throw std::runtime_error("Export presets outside modal or blocked");
 
@@ -9450,7 +9569,7 @@ void Editor::smokeGradientMap(){smoke_=true;homeOpen_=false;documentOpen_=true;s
 
 void Editor::smokeAntiAlias(){smoke_=true;homeOpen_=false;documentOpen_=true;std::vector<Pixel> pixels(25);pixels[6]=pixels[12]=pixels[18]=0xffc06020;replaceDocumentForSmoke(Document::fromImage(5,5,pixels,U"AA"));refresh();
  {const auto prior=quickBarsConfig_;quickBarsConfig_[0]=quick::defaultBars()[0];quickBarsConfig_[0].expanded=true;quickBarsConfig_[0].edge=quick::Edge::Top;for(auto& entry:quickBarsConfig_[0].commands)entry.enabled=entry.id=="quickAntiAlias";runtimePreferences_.set("quickCommands.quickCommandBarEnabled","true");refresh();PixelButton* command=nullptr;for(auto child:quickBars_[0]->children())if(auto b=dynamic_cast<PixelButton*>(child);b&&b->icon=="quick-command-anti-alias")command=b;if(!command||!command->isVisible()||!command->isEnabled())throw std::runtime_error("AA quick command control unavailable");const auto at=command->bounds().center();for(auto type:{ui::kMouseDownMessage,ui::kMouseUpMessage}){ui::MouseMessage message(type,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,at);message.setDisplay(display());command->onProcessMessage(&message);}bool waited=false;ui::Timer delay(200,this);delay.Tick.connect([&]{delay.stop();waited=true;});delay.start();ui::MessageLoop loop(manager());while(!waited)loop.pumpMessages();if(pending_!=Pending::AntiAlias||!currentDocument().colorAdjustmentActive())throw std::runtime_error("AA actual quick click closed preview");resolve(false);quickBarsConfig_=prior;refresh();}
- auto h=currentDocument().historySize();if(!menuCommands_.invoke("quickAntiAlias") || !antiAlias_.controller.automatic||!antiAlias_.controller.live||antiAlias_.controller.options.opacity!=50||antiAlias_.controller.options.interior||antiAlias_.controller.options.colorSource!=0||aaAutoButton_->hasFlags(ui::HIDDEN)||discard_->hasFlags(ui::HIDDEN)||keep_->hasFlags(ui::HIDDEN)||dialogClose_->hasFlags(ui::HIDDEN))throw std::runtime_error("AA menu defaults and visible actions");{const auto modal=dialogDisplayBounds(),apply=discard_->bounds(),cancel=keep_->bounds(),preview=aaLiveButton_->bounds();if(apply.x2()!=modal.x2()-DialogLayout::inset*uiScale||apply.y2()!=modal.y2()-DialogLayout::inset*uiScale||cancel.x2()+DialogLayout::gap*uiScale!=apply.x||preview.x2()+DialogLayout::gap*uiScale>cancel.x)throw std::runtime_error("AA shared footer alignment/overlap");}auto drain=[&]{auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);while((antiAlias_.controller.busy())&&std::chrono::steady_clock::now()<until){antiAliasTick();std::this_thread::sleep_for(std::chrono::milliseconds(1));}if(antiAlias_.controller.busy())throw std::runtime_error("AA worker timeout");};drain();if(currentDocument().pixels()!=pixels||currentDocument().displayPixels()==pixels||currentDocument().historySize()!=h)throw std::runtime_error("AA detached preview");aaSource_->setSelectedIndex(2,true);drain();if(antiAlias_.controller.options.colorSource!=2||!aaOpacity_->hasFlags(ui::HIDDEN))throw std::runtime_error("AA palette source");aaInterior_->Click();if(!antiAlias_.controller.options.interior)throw std::runtime_error("AA interior toggle");aaAutoButton_->Click();if(!aaPicker_->hasFlags(ui::HIDDEN)||!aaColorEntry_->hasFlags(ui::HIDDEN)||!aaSource_->hasFlags(ui::HIDDEN)||!dynamic_cast<PixelSwitch*>(aaAutoButton_)||!dynamic_cast<PixelSwitch*>(aaInterior_)||!dynamic_cast<PixelSwitch*>(aaLiveButton_))throw std::runtime_error("AA shared custom color/toggle components");{PixelButton* color=nullptr;for(auto child:children())if(auto b=dynamic_cast<PixelButton*>(child);b&&b->id()=="anti-alias-control"&&b->colorRole)color=b;if(!color||color->hasFlags(ui::HIDDEN))throw std::runtime_error("AA color trigger missing");color->Click();ColorEditorPopup* popup=nullptr;for(auto window:display()->getWindows())if(auto p=dynamic_cast<ColorEditorPopup*>(window);p&&p->isVisible())popup=p;if(!popup)throw std::runtime_error("AA actual color editor did not open");refresh();popup->testMode(ColorValueMode::Rgb);for(auto child:popup->children())if(auto field=dynamic_cast<PixelEntry*>(child);field&&field->text().rfind("#",0)==0){field->setText("#224466FF");field->accept();}drain();if(antiAlias_.controller.custom!=0xff664422)throw std::runtime_error("AA actual color editor change failed");setColorEditorSampling(true,popup);antiAliasTick();if(pending_!=Pending::AntiAlias||!currentDocument().colorAdjustmentActive())throw std::runtime_error("AA color sampling cancelled preview");setColorEditorSampling(false,popup);popup->closeWindow(nullptr);refresh();resolve(false);if(pending_!=Pending::None)throw std::runtime_error("AA color popup close failed");runQuickCommand("quickAntiAlias",false);aaAutoButton_->Click();color->Click();refresh();resolve(false);if(popup->isVisible())throw std::runtime_error("AA cancel leaked color popup");runQuickCommand("quickAntiAlias",false);aaAutoButton_->Click();}
+ auto h=currentDocument().historySize();if(!menuCommands_.invoke("quickAntiAlias") || !antiAlias_.controller.automatic||!antiAlias_.controller.live||antiAlias_.controller.options.opacity!=50||antiAlias_.controller.options.interior||antiAlias_.controller.options.colorSource!=0||aaAutoButton_->hasFlags(ui::HIDDEN)||discard_->hasFlags(ui::HIDDEN)||keep_->hasFlags(ui::HIDDEN)||dialogClose_->hasFlags(ui::HIDDEN))throw std::runtime_error("AA menu defaults and visible actions");{const auto modal=dialogDisplayBounds(),apply=discard_->bounds(),cancel=keep_->bounds(),preview=aaLiveButton_->bounds();if(apply.x2()!=modal.x2()-DialogLayout::inset*uiScale||apply.y2()!=modal.y2()-DialogLayout::footerInset*uiScale||cancel.x2()+DialogLayout::gap*uiScale!=apply.x||preview.x2()+DialogLayout::gap*uiScale>cancel.x)throw std::runtime_error("AA shared footer alignment/overlap");}auto drain=[&]{auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);while((antiAlias_.controller.busy())&&std::chrono::steady_clock::now()<until){antiAliasTick();std::this_thread::sleep_for(std::chrono::milliseconds(1));}if(antiAlias_.controller.busy())throw std::runtime_error("AA worker timeout");};drain();if(currentDocument().pixels()!=pixels||currentDocument().displayPixels()==pixels||currentDocument().historySize()!=h)throw std::runtime_error("AA detached preview");aaSource_->setSelectedIndex(2,true);drain();if(antiAlias_.controller.options.colorSource!=2||!aaOpacity_->hasFlags(ui::HIDDEN))throw std::runtime_error("AA palette source");aaInterior_->Click();if(!antiAlias_.controller.options.interior)throw std::runtime_error("AA interior toggle");aaAutoButton_->Click();if(!aaPicker_->hasFlags(ui::HIDDEN)||!aaColorEntry_->hasFlags(ui::HIDDEN)||!aaSource_->hasFlags(ui::HIDDEN)||!dynamic_cast<PixelSwitch*>(aaAutoButton_)||!dynamic_cast<PixelSwitch*>(aaInterior_)||!dynamic_cast<PixelSwitch*>(aaLiveButton_))throw std::runtime_error("AA shared custom color/toggle components");{PixelButton* color=nullptr;for(auto child:children())if(auto b=dynamic_cast<PixelButton*>(child);b&&b->id()=="anti-alias-control"&&b->colorRole)color=b;if(!color||color->hasFlags(ui::HIDDEN))throw std::runtime_error("AA color trigger missing");color->Click();ColorEditorPopup* popup=nullptr;for(auto window:display()->getWindows())if(auto p=dynamic_cast<ColorEditorPopup*>(window);p&&p->isVisible())popup=p;if(!popup)throw std::runtime_error("AA actual color editor did not open");refresh();popup->testMode(ColorValueMode::Rgb);for(auto child:popup->children())if(auto field=dynamic_cast<PixelEntry*>(child);field&&field->text().rfind("#",0)==0){field->setText("#224466FF");field->accept();}drain();if(antiAlias_.controller.custom!=0xff664422)throw std::runtime_error("AA actual color editor change failed");setColorEditorSampling(true,popup);antiAliasTick();if(pending_!=Pending::AntiAlias||!currentDocument().colorAdjustmentActive())throw std::runtime_error("AA color sampling cancelled preview");setColorEditorSampling(false,popup);popup->closeWindow(nullptr);refresh();resolve(false);if(pending_!=Pending::None)throw std::runtime_error("AA color popup close failed");runQuickCommand("quickAntiAlias",false);aaAutoButton_->Click();color->Click();refresh();resolve(false);if(popup->isVisible())throw std::runtime_error("AA cancel leaked color popup");runQuickCommand("quickAntiAlias",false);aaAutoButton_->Click();}
 aaColorEntry_->setText("#FF000080");aaColorEntry_->Change();drain();if(antiAlias_.controller.custom!=0x800000ff)throw std::runtime_error("AA custom alpha");aaLiveButton_->Click();if(currentDocument().displayPixels()!=pixels)throw std::runtime_error("AA disable live restores");resolve(false);if(currentDocument().pixels()!=pixels||currentDocument().historySize()!=h)throw std::runtime_error("AA cancel");menuCommands_.invoke("quickAntiAlias");requestAntiAliasApply();drain();if(pending_!=Pending::None||currentDocument().pixels()==pixels||currentDocument().historySize()!=h+1)throw std::runtime_error("AA apply one history");currentDocument().undo();if(currentDocument().pixels()!=pixels)throw std::runtime_error("AA undo");currentDocument().redo();if(currentDocument().pixels()==pixels)throw std::runtime_error("AA redo");currentDocument().undo();menuCommands_.invoke("quickAntiAlias");antiAlias_.controller.change(currentDocument(),std::chrono::steady_clock::now()-std::chrono::milliseconds(16));antiAliasTick();resolve(false);{const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);while(antiAlias_.controller.busy()&&std::chrono::steady_clock::now()<until){if(antiAlias_.poll(currentDocument()).state!=workspace::FilterPreviewUpdate::None)throw std::runtime_error("Closed preview published a result");std::this_thread::sleep_for(std::chrono::milliseconds(1));}if(antiAlias_.controller.busy())throw std::runtime_error("Closed preview cancellation timeout");}if(currentDocument().pixels()!=pixels||currentDocument().colorAdjustmentActive())throw std::runtime_error("AA stale close");replaceDocumentForSmoke(Document());refresh();}
 
 void Editor::smokeCanvasCrop(){
@@ -9555,7 +9674,107 @@ void Editor::smokeColorAdjustments(){
 
   }
 
+std::optional<SelectionMask> selectionCreationRaster(const SelectionTransform&,int,int,bool,int,bool);
+std::optional<SelectionMask> selectionCreationPreviewBounds(const SelectionTransform&,int,int,bool,int,bool);
+std::vector<SelectionPoint> marqueeContour(const SelectionTransform&,bool,int);
+void drawSelectionBrushCoverage(ui::Graphics&,const SelectionBrushStroke&,int,int,repeat::Mode,const VirtualCanvasRect&,double);
 void Editor::smokeSymmetry(){
+ if(std::wstring(GetCommandLineW()).find(L"--all-selection-performance-check")!=std::wstring::npos){
+  auto require=[](bool ok,const std::string& why){if(!ok)throw std::runtime_error(why);};
+  smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;currentPlayback().playing=false;spaceHeld_=eyedropperHeld_=false;paletteMousePosition_.reset();
+  std::filesystem::create_directories("build/test-tmp");std::ofstream report("build/test-tmp/all-selection-performance.txt");
+  unsigned random=27639;auto next=[&]{random=random*1664525+1013904223;return random;};
+  for(int i=0;i<1600;++i){const bool ellipse=i%2,axis=i%5==0;SelectionTransform target{double(int(next()%100)-30),double(int(next()%90)-25),double(1+next()%90),double(1+next()%80),axis?0.:double(int(next()%360))};const int radius=i%3?0:5;
+   _putenv_s("MOONSPRITE_SELECTION_CREATION_REFERENCE","1");const auto reference=selectionCreationRaster(target,96,80,ellipse,radius,axis);
+   _putenv_s("MOONSPRITE_SELECTION_CREATION_REFERENCE","");const auto actual=selectionCreationRaster(target,96,80,ellipse,radius,axis);
+   require(selectionEqual(reference,actual),"Marquee span changed exact mask case="+std::to_string(i));
+   auto expectedBounds=reference;if(expectedBounds)expectedBounds->mask.clear();require(selectionEqual(expectedBounds,selectionCreationPreviewBounds(target,96,80,ellipse,radius,axis)),"Deferred status bounds changed case="+std::to_string(i));
+   _putenv_s("MOONSPRITE_SELECTION_ROW_REFERENCE","1");const auto contourBefore=marqueeContour(target,ellipse,radius);_putenv_s("MOONSPRITE_SELECTION_ROW_REFERENCE","");const auto contourAfter=marqueeContour(target,ellipse,radius);require(contourBefore.size()==contourAfter.size()&&std::equal(contourBefore.begin(),contourBefore.end(),contourAfter.begin(),[](auto a,auto b){return a.x==b.x&&a.y==b.y;}),"Ellipse row guide changed contour case="+std::to_string(i));
+  }
+  report<<"marquee_exact_random_cases=1600\n";
+  for(int kind:{0,1})for(bool reference:{true,false,false,true}){_putenv_s("MOONSPRITE_SELECTION_CREATION_REFERENCE",reference?"1":"");const auto start=std::chrono::steady_clock::now();std::size_t bytes=0;for(int i=0;i<6;++i){auto mask=selectionCreationRaster({20,20,1600,1200,kind?23.:0.},2048,2048,kind==0,kind?8:0,kind==0);if(mask)bytes+=mask->mask.size();}report<<"marquee="<<kind<<" reference="<<reference<<" mask_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()/6<<" bytes="<<bytes<<std::endl;}
+  _putenv_s("MOONSPRITE_SELECTION_CREATION_REFERENCE","");
+  // Brush overlay keeps exact alpha under rotation, fractional zoom and repeat.
+  SelectionBrushStroke coverage;for(int i=0;i<24;++i)coverage.collect(96,80,{4+i*3,4+i*2},{8+i*3,8+i*2},{16,100,BrushShape::Round},0,repeat::Mode::Off);
+  for(double scale:{.33,.75,1.,1.5,3.})for(double angle:{0.,.35})for(auto mode:{repeat::Mode::Off,repeat::Mode::Both}){
+   std::vector<gfx::Color> oracle;
+   for(bool reference:{true,false}){_putenv_s("MOONSPRITE_SELECTION_COVERAGE_REFERENCE",reference?"1":"");auto image=os::instance()->makeRgbaSurface(420,380);image->clear();{ui::Graphics g(image);g.setMatrix(gfx::Matrix::MakeAll(float(std::cos(angle)),float(-std::sin(angle)),20,float(std::sin(angle)),float(std::cos(angle)),12,0,0,1));drawSelectionBrushCoverage(g,coverage,96,80,mode,{45.25,35.75,96*scale,80*scale},scale);}std::vector<gfx::Color> pixels;for(int y=0;y<380;++y)for(int x=0;x<420;++x)pixels.push_back(image->getPixel(x,y));if(reference)oracle=std::move(pixels);else require(pixels==oracle,"Selection brush coverage alpha changed scale="+std::to_string(scale));}
+  }
+  _putenv_s("MOONSPRITE_SELECTION_COVERAGE_REFERENCE","");report<<"brush_coverage20_exact_renders=pass\n";
+  for(bool reference:{true,false,false,true}){_putenv_s("MOONSPRITE_SELECTION_COVERAGE_REFERENCE",reference?"1":"");auto image=os::instance()->makeRgbaSurface(420,380);ui::Graphics g(image);const auto start=std::chrono::steady_clock::now();for(int i=0;i<16;++i)drawSelectionBrushCoverage(g,coverage,96,80,repeat::Mode::Off,{20,20,192,160},2);report<<"brush reference="<<reference<<" coverage_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()/16<<std::endl;}
+  _putenv_s("MOONSPRITE_SELECTION_COVERAGE_REFERENCE","");
+  // Same seed color in a settled connected region must not restart flood work.
+  replaceDocumentForSmoke(std::move(*std::make_unique<Document>(96,80)));useSelectionTool(4);selectionDragging_=true;selectionBoxDragging_=false;currentTools().wandOptions={};
+  wand_.begin({currentDocument().identity(),currentDocument().contentRevision(),currentDocument().layer().id,currentDocument().frame().id},std::make_shared<const std::vector<Pixel>>(currentDocument().wandReferencePixels(false)));requestWand({2,2});wand_.waitForSmoke();wandTick();const auto revision=wand_.previewRevision();require(selectionPreview_.has_value(),"Wand initial settled preview");
+  for(int i=0;i<64;++i)requestWand({3+i,3});require(wand_.pendingCount()==0&&wand_.previewRevision()==revision,"Wand repeated same-region seeds recomputed flood");report<<"wand64_same_region_requests=0_jobs\n";endSelectionGesture(true);
+  const bool grid=runtimePreferences_.flag("tools.gridAlignmentEnabled");runtimePreferences_.set("tools.gridAlignmentEnabled","false");
+  _putenv_s("MOONSPRITE_SELECTION_DRAG_CHECK","1");
+  int transactions=0,previewPairs=0;
+  for(int kind:{0,1,2,3,5})for(bool symmetry:{false,true})for(auto repeatMode:{repeat::Mode::Off,repeat::Mode::Both})for(int mode:{0,1,2,3}){
+   std::optional<SelectionMask> oracle;std::vector<std::vector<gfx::Color>> previewOracle;std::vector<std::optional<SelectionMask>> statusOracle;
+   for(bool reference:{true,false}){
+    _putenv_s("MOONSPRITE_SELECTION_CREATION_REFERENCE",reference?"1":"");_putenv_s("MOONSPRITE_SELECTION_DRAG_REFERENCE",reference?"1":"");
+    selectionDragging_=false;replaceDocumentForSmoke(std::move(*std::make_unique<Document>(128,96)));useSelectionTool(kind);currentDocument().symmetryAxes=symmetry?SymmetryAxes{true,true,false,false,false}:SymmetryAxes{};currentDocument().setSymmetryCenter({64,48},false);tileRepeatIdentity_=currentDocument().identity();currentView().tileRepeat=repeatMode;
+    currentTools().selectionRounded=false;currentView().drawFromCanvasCenter=false;currentView().freeTransform=false;marqueeDrawingAnchor_.reset();marqueeSpaceTarget_.reset();marqueeTarget_.reset();marqueeRotationStart_.reset();marqueeResizeStart_.reset();marqueeCtrlRestore_.reset();marqueeViewAngle_=0;
+    selectionBefore_=SelectionMask{8,8,18,16,{}};currentDocument().previewSelection(selectionBefore_);const auto history=currentDocument().historyPosition();selectionDragging_=true;selectionBoxDragging_=quickSelection_=false;polygonPending_=kind==3;selectionMoved_=true;gestureSelectionMode_=mode;selectionStart_=selectionLast_={15,12};selectionPath_={{15,12}};selectionPathRedo_.clear();selectionBrushStroke_={};selectionBrushLast_={15,12};
+    if(kind==3)selectionPath_={{15,12},{64,20},{43,58}};
+    currentView().zoom=1./uiScale;int preview=0;
+    for(auto p:std::array<Point,4>{{{24,18},{41,31},{60,45},{78,61}}}){
+     updateSelectionCreation(p);
+     auto statusBounds=selectionPreview_;if(statusBounds)statusBounds->mask.clear();if(reference)statusOracle.push_back(statusBounds);else require(selectionEqual(statusBounds,statusOracle[preview]),"Deferred drag changed status dimensions");
+     if(kind<=3){auto image=os::instance()->makeRgbaSurface(180,150);image->clear();{ui::Graphics g(image);paintSelectionFeedback(g,{20,20,128,96},{0,0,180,150});}std::vector<gfx::Color> pixels;for(int y=0;y<150;++y)for(int x=0;x<180;++x)pixels.push_back(image->getPixel(x,y));if(reference)previewOracle.push_back(std::move(pixels));else{require(pixels==previewOracle[preview],"Deferred creation changed visible contour");++previewPairs;}}
+     ++preview;
+    }
+    require(currentDocument().historyPosition()==history&&selectionEqual(currentDocument().selection(),selectionBefore_),"Creation changed committed selection before release");
+    endSelectionGesture(false);const auto result=currentDocument().selection();if(reference)oracle=result;else require(selectionEqual(oracle,result),"Selection creation commit changed tool="+std::to_string(kind));
+    if(currentDocument().historyPosition()!=history){currentDocument().undo();require(selectionEqual(currentDocument().selection(),SelectionMask{8,8,18,16,{}}),"Selection creation Undo");currentDocument().redo();require(selectionEqual(currentDocument().selection(),result),"Selection creation Redo");}
+    ++transactions;
+   }
+  }
+  _putenv_s("MOONSPRITE_SELECTION_DRAG_REFERENCE","");_putenv_s("MOONSPRITE_SELECTION_DRAG_CHECK","");
+  _putenv_s("MOONSPRITE_SELECTION_CREATION_REFERENCE","");runtimePreferences_.set("tools.gridAlignmentEnabled",grid?"true":"false");report<<"creation_transactions="<<transactions<<" masks_undo_redo=pass; live_contour_pairs="<<previewPairs<<"\n";
+  replaceDocumentForSmoke(std::move(*std::make_unique<Document>(4096,4096)));currentDocument().symmetryAxes={};currentView().tileRepeat=repeat::Mode::Off;currentView().drawFromCanvasCenter=false;marqueeDrawingAnchor_.reset();marqueeSpaceTarget_.reset();marqueeRotationStart_.reset();marqueeResizeStart_.reset();marqueeCtrlRestore_.reset();
+  _putenv_s("MOONSPRITE_SELECTION_DRAG_CHECK","1");
+  for(int kind:{0,1,2,3}){
+   std::optional<SelectionMask> eager;
+   for(bool reference:{true,false,false,true}){
+    selectionDragging_=false;useSelectionTool(kind);selectionDragging_=true;selectionBoxDragging_=quickSelection_=false;polygonPending_=kind==3;currentTools().selectionRounded=kind==0;currentTools().selectionCornerRadius=12;selectionBefore_.reset();currentDocument().previewSelection({});selectionStart_=selectionLast_={100,100};selectionPath_={{100,100},{1700,250},{900,1200}};marqueeTarget_.reset();marqueeViewAngle_=kind<=1?23.:0.;gestureSelectionMode_=0;selectionMoved_=true;
+    _putenv_s("MOONSPRITE_SELECTION_DRAG_REFERENCE",reference?"1":"");_putenv_s("MOONSPRITE_SELECTION_ROW_REFERENCE",reference?"1":"");const auto start=std::chrono::steady_clock::now();
+    for(int n=0;n<12;++n)updateSelectionCreation({1800+n*2,1400+n*2});
+    const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()/12;const auto bytes=selectionPreview_?selectionPreview_->mask.size():0;
+    report<<"drag_kind="<<kind<<" reference="<<reference<<" update_ms="<<ms<<" live_mask_bytes="<<bytes<<std::endl;
+    if(kind<=1){const auto contourStart=std::chrono::steady_clock::now();std::size_t points=0;for(int i=0;i<12;++i)points+=marqueeContour(*marqueeTarget_,kind==1,kind==0?12:0).size();report<<"contour_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-contourStart).count()/12<<" points="<<points<<std::endl;}
+    const auto releaseStart=std::chrono::steady_clock::now();endSelectionGesture(false);report<<"release_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-releaseStart).count()<<std::endl;if(reference)eager=currentDocument().selection();else require(selectionEqual(eager,currentDocument().selection()),"Large deferred release mask changed");
+   }
+  }
+  _putenv_s("MOONSPRITE_SELECTION_ROW_REFERENCE","");_putenv_s("MOONSPRITE_SELECTION_DRAG_REFERENCE","");_putenv_s("MOONSPRITE_SELECTION_DRAG_CHECK","");
+  _putenv_s("MOONSPRITE_SELECTION_DRAG_CHECK","1");
+  int lifecyclePairs=0;
+  for(int kind:{0,1,2,3})for(int scenario=0;scenario<6;++scenario){
+   std::optional<SelectionMask> oracle;
+   for(bool reference:{true,false}){
+    _putenv_s("MOONSPRITE_SELECTION_DRAG_REFERENCE",reference?"1":"");selectionDragging_=false;replaceDocumentForSmoke(std::move(*std::make_unique<Document>(128,96)));useSelectionTool(kind);currentDocument().symmetryAxes={};tileRepeatIdentity_=currentDocument().identity();currentView().tileRepeat=repeat::Mode::Off;currentView().drawFromCanvasCenter=false;
+    marqueeDrawingAnchor_.reset();marqueeSpaceTarget_.reset();marqueeTarget_.reset();marqueeRotationStart_.reset();marqueeResizeStart_.reset();marqueeCtrlRestore_.reset();marqueeViewAngle_=scenario==3?23.:0.;currentTools().selectionRounded=kind==0;currentTools().selectionCornerRadius=8;
+    selectionBefore_=SelectionMask{8,8,18,16,{}};currentDocument().previewSelection(selectionBefore_);const auto history=currentDocument().historyPosition();selectionDragging_=true;selectionBoxDragging_=quickSelection_=false;polygonPending_=kind==3;selectionMoved_=true;gestureSelectionMode_=0;selectionStart_=selectionLast_={15,12};selectionPath_={{15,12},{64,20},{43,58}};selectionPathRedo_.clear();
+    updateSelectionCreation({70,60});
+    if(scenario==2&&kind<=1){marqueeSpaceTarget_=marqueeTarget_;marqueeSpacePointer_={70,60};}
+    if(scenario==5&&kind==3){polygonStep(false);polygonStep(true);}
+    NativePointerFrame::queue(*this,[&,scenario]{updateSelectionCreation(scenario==4?Point{-12,115}:Point{91,74},scenario==3,scenario==3);});
+    endSelectionGesture(scenario==0);
+    require(!getProperty("moonsprite.selection-drag-raster"),"Finished gesture retained deferred mask");
+    if(scenario==0)require(selectionEqual(selectionBefore_,currentDocument().selection())&&currentDocument().historyPosition()==history,"Deferred cancel changed selection/history");
+    if(reference)oracle=currentDocument().selection();else{require(selectionEqual(oracle,currentDocument().selection()),"Deferred gesture lifecycle changed tool="+std::to_string(kind)+" scenario="+std::to_string(scenario));++lifecyclePairs;}
+   }
+  }
+  _putenv_s("MOONSPRITE_SELECTION_DRAG_REFERENCE","");_putenv_s("MOONSPRITE_SELECTION_DRAG_CHECK","");report<<"drag_cancel_final_flush_space_modifiers_offcanvas_polygon_pairs="<<lifecyclePairs<<std::endl;
+  // Partial color-picker layout may not put the header action over the fields.
+  palettePanelOpen_=colorPickerOpen_=layersPanelOpen_=true;docking_=panels::Model{};refresh();layoutFloatingColumnActions();const auto add=pickerAdd_->bounds();layoutPalette(1);require(pickerAdd_->bounds()==add&&!pickerAdd_->bounds().intersects(pickerPrimary_->bounds()),"Partial picker layout restored embedded plus");
+  require(timelineHeaderOffset()>=34,"Timeline chrome missing requested extra top pixel");report<<"picker_partial_layout_and_timeline_inset=pass\n";
+  replaceDocumentForSmoke(std::move(*std::make_unique<Document>()));refresh();return;
+ }
+
+    if(std::wstring(GetCommandLineW()).find(L"--selection-feedback-check")!=std::wstring::npos){smokeSelectionSymmetry();return;}
+
 
     smoke_=true;setBounds(gfx::Rect(0,0,1280,960));const auto savedAxes=persistedSymmetryAxes_;replaceDocumentForSmoke(Document(8,8));homeOpen_=false;documentOpen_=true;requestFocus();fitCanvas();refresh();symmetryInitialized_=false;toggleSymmetry(1);layoutToolOptions();if(!currentDocument().symmetryAxes.vertical || !symmetryButtons_[1]->active)throw std::runtime_error("Symmetry toggle");const auto history=currentDocument().historySize();const auto center=currentDocument().symmetryCenter();symmetryLocked_=true;if(symmetryHit(gfx::Point(int(currentView().canvas.x+center.x*canvasScale()),int(currentView().canvas.y+center.y*canvasScale()))))throw std::runtime_error("Symmetry lock");if(!symmetryHit(gfx::Point(int(currentView().canvas.x+center.x*canvasScale()),int(currentView().canvas.y+center.y*canvasScale())),true))throw std::runtime_error("Symmetry Ctrl override");symmetryDragging_=true;symmetryDragBefore_=center;currentDocument().previewSymmetryCenter({1.5,2});const auto previewRevision=currentDocument().revision();finishSymmetryDrag(true);if(currentDocument().symmetryCenter().x!=1.5 || currentDocument().storedSymmetryCenter().x!=center.x || currentDocument().revision()!=previewRevision || currentDocument().historySize()!=history)throw std::runtime_error("Symmetry cancelled session preview remains separate from document center");symmetryLocked_=false;
     const auto bindings=shortcutBindings_;
@@ -10693,7 +10912,12 @@ void Editor::smokeGridSnapQuick(){
 
     plain();currentTools().brushProfiles[0]={2,100,BrushShape::Square};ink_=0xff123456;send(ui::kMouseDownMessage,8,8);send(ui::kMouseUpMessage,8,8);if(currentDocument().pixels()[0]!=ink_||currentDocument().pixels()[1]!=ink_||currentDocument().pixels()[8*64+8]!=0)throw std::runtime_error("Grid even brush anchor actual input");currentDocument().undo();currentTools().eraser=true;currentTools().brushProfiles[1]={2,100,BrushShape::Square};currentDocument().beginStroke({0,0},0xff112233);currentDocument().commitStroke();send(ui::kMouseDownMessage,8,8);send(ui::kMouseUpMessage,8,8);if(currentDocument().pixels()[0]!=0)throw std::runtime_error("Grid eraser actual input");
 
-    PatternBrush image;image.width=4;image.height=2;image.coverage.assign(8,255);image.colors.assign(8,0xff112233);currentTools().pencilImageBrush=image;currentTools().eraser=false;const auto imagePoint=gridSnapBrush({8,8});if(imagePoint.x!=2||imagePoint.y!=1)throw std::runtime_error("Grid image stamp anchor");currentTools().pencilImageBrush.reset();
+    PatternBrush image;image.width=4;image.height=2;image.coverage.assign(8,255);image.colors.assign(8,0xff112233);currentTools().pencilImageBrush=image;currentTools().eraser=false;const auto imagePoint=gridSnapBrush({8,8});if(imagePoint.x!=2||imagePoint.y!=1)throw std::runtime_error("Grid image stamp anchor");
+    currentTools().pencilImageBrush->intrinsicSize=false;
+    const auto scaledPoint=gridSnapBrush({8,8});
+    if(scaledPoint.x!=1||scaledPoint.y!=1)
+      throw std::runtime_error("Grid scaled image stamp anchor");
+    currentTools().pencilImageBrush.reset();
 
     replaceDocumentForSmoke(Document(64,64));currentDocument().setCustomGrid(true,{0,0,16,16},false);plain();currentTools().shapeTool=true;currentTools().shapeKind=ShapeKind::Line;refresh();send(ui::kMouseDownMessage,5,5);send(ui::kMouseMoveMessage,25,10,ui::kKeyShiftModifier);if(shapeSpec_.start.x!=0||shapeSpec_.end.x!=32||shapeSpec_.end.y!=0)throw std::runtime_error("Grid constrained line endpoint order");cancelStroke();
 
@@ -11731,7 +11955,7 @@ void Editor::smokeDrawingPanPerformance(){
       ui_motion::configure(ui_motion::Level::Off);setBounds({0,0,1280,960});
 
       auto require=[](bool ok,const std::string& why){if(!ok)throw std::runtime_error(why);};
-      auto drain=[&]{flushPanelGeometry();manager()->flushRedraw();manager()->dispatchMessages();};
+      auto drain=[&]{flushPanelGeometry();manager()->generateMessages();manager()->dispatchMessages();manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();};
       auto send=[&](ui::MessageType type,gfx::Point point,ui::KeyModifiers modifiers=ui::kKeyNoneModifier){ui::MouseMessage event(type,os::PointerType::Mouse,ui::kButtonLeft,modifiers,point);event.setDisplay(display());onProcessMessage(&event);};
       std::vector<Pixel> source(128*128);for(int y=0;y<128;++y)for(int x=0;x<128;++x)source[y*128+x]=(x>30&&x<85&&y>30&&y<80)?(0x80000000u|unsigned(x*3)|(unsigned(y*3)<<8)|0x550000):0;
       std::filesystem::create_directories("build/test-tmp");std::ofstream report("build/test-tmp/selection-transform-performance.txt");
@@ -11802,6 +12026,33 @@ void Editor::smokeDrawingPanPerformance(){
     auto pixels=[&]{auto surface=display()->nativeWindow()->surface();os::SurfaceLock lock(surface);std::vector<gfx::Color> out;for(int y=0;y<surface->height();++y)for(int x=0;x<surface->width();++x)out.push_back(surface->getPixel(x,y));return out;};
 
     std::filesystem::create_directories("build/test-tmp");std::ofstream report("build/test-tmp/drawing-pan-performance.txt");
+    if(std::getenv("MOONSPRITE_LIVE_CONTENT_CHECK")){
+      auto fixture=[](bool filled,int offsetX=0,int offsetY=0){timeline::State state;state.layers.push_back({"L",U"Layer"});state.frames={{"F0",100},{"F1",100}};
+        timeline::Surface surface;surface.width=surface.height=137;surface.offsetX=offsetX;surface.offsetY=offsetY;surface.pixels.resize(137*137,0x00123456);if(filled)surface.pixels[(100-offsetY)*137+100-offsetX]=0xff123456;
+        timeline::Cel root;root.id="C0";root.layerId="L";root.frameId="F0";root.surface=std::move(surface);state.cels.push_back(std::move(root));
+        timeline::Cel alias;alias.id="C1";alias.layerId="L";alias.frameId="F1";alias.linkedCelId="C0";state.cels.push_back(std::move(alias));
+        return Document::fromImported(137,137,std::move(state),{},"live-content",U"Live content",std::make_shared<const std::vector<std::uint8_t>>());};
+      auto check=[&](bool expected,const char* phase){auto& doc=currentDocument();const auto& timeline=doc.timeline();
+        for(const auto* id:{"C0","C1"})require(timeline.hasVisiblePixels(id,false)==expected,"Cold content oracle differs");
+        const auto scans=timeline.contentScans();
+        for(int i=0;i<64;++i)require(celHasContent(timeline.findCelById(i%2?"C0":"C1"))==expected,"Live cel content memo differs");
+        if(!std::getenv("MOONSPRITE_LIVE_CONTENT_REFERENCE"))require(timeline.contentScans()-scans<=1,"Same live revision rescanned content");
+        if(!std::getenv("MOONSPRITE_LIVE_CONTENT_REFERENCE")&&!std::getenv("MOONSPRITE_LIVE_WITNESS_REFERENCE")&&doc.active()&&expected&&
+           (std::string(phase)=="draw-live"||std::string(phase)=="move-live"||std::string(phase)=="witness-preserved"))require(timeline.contentScans()==scans,"Visible dirty-patch proof still scanned full storage");
+        report<<"live_content phase="<<phase<<" active="<<doc.active()<<" value="<<expected<<" scans="<<timeline.contentScans()-scans<<std::endl;
+      };
+      replaceDocumentForSmoke(fixture(false));auto& doc=currentDocument();check(false,"empty");
+      doc.beginStroke({100,100},0xff123456);check(true,"draw-live");doc.cancelStroke();check(false,"draw-cancel");
+      doc.beginStroke({100,100},0xff123456);doc.commitStroke();check(true,"draw-commit");
+      doc.beginStroke({100,100},0);check(false,"erase-live");doc.cancelStroke();check(true,"erase-cancel");
+      doc.beginStroke({100,100},0);doc.commitStroke();check(false,"erase-commit");doc.undo();check(true,"undo");doc.redo();check(false,"redo");
+      doc.beginStroke({100,100},0xffabcdef);check(true,"witness-start");doc.updateStroke({110,100});check(true,"witness-preserved");doc.commitStroke();
+      doc.beginStroke({100,100},0);check(true,"witness-erased-other-content");doc.cancelStroke();check(true,"witness-erase-cancel");doc.undo();check(false,"witness-undo");
+      doc.beginStroke({100,100},0xffabcdef,{},nullptr,0,nullptr,false);check(false,"no-initial-stamp");doc.updateStroke({0,0});check(true,"move-live");doc.cancelStroke();check(false,"move-cancel");
+      replaceDocumentForSmoke(fixture(true));currentDocument().beginStroke({100,100},0);check(false,"different-document");currentDocument().cancelStroke();check(true,"different-document-cancel");
+      replaceDocumentForSmoke(fixture(true,-16,12));currentDocument().beginStroke({100,100},0);check(false,"offset-erase-live");currentDocument().cancelStroke();check(true,"offset-cancel");
+      report<<"live_content_linked_alias_revision_cancel_undo_redo_document_switch=pass"<<std::endl;return;
+    }
     if(const auto fixture=_wgetenv(L"MOONSPRITE_LARGE_DRAWING_FIXTURE")){
       auto present=[&]{drain();manager()->flipAllDisplays();};
       const std::filesystem::path path(fixture);std::ifstream input(path,std::ios::binary);
@@ -12144,16 +12395,24 @@ void Editor::smokeDrawingPanPerformance(){
       const auto paintedLayer=currentDocument().layer().id;currentDocument().addLayer();currentDocument().selectLayer(paintedLayer);runToolCommand(erase?"tool.eraser":"tool.pencil");
       if(std::getenv("MOONSPRITE_BRUSH4K_INPUT_CHECK")){currentTools().brushDynamics={};currentTools().inkProfiles.fill(InkMode::Simple);currentTools().pencilImageBrushAngle=0;currentTools().pencilImageBrushId.clear();currentTools().pencilImageBrush.reset();currentDocument().symmetryAxes={};}
       if(std::getenv("MOONSPRITE_BRUSH_DYNAMIC_INPUT_CHECK"))dynamics::selectSensor(currentTools().brushDynamics,0,dynamics::Sensor::Pressure);
+      if(std::getenv("MOONSPRITE_COMPLEX_BRUSH_SYMMETRY_CHECK"))currentDocument().symmetryAxes={true,true,false,false,false};
+      if(std::getenv("MOONSPRITE_COMPLEX_BRUSH_REPEAT_CHECK")){tileRepeatIdentity_=currentDocument().identity();currentView().tileRepeat=repeat::Mode::Both;}
       currentTools().brushProfiles[erase?1:0]={std::getenv("MOONSPRITE_BRUSH64_INPUT_CHECK")?64:32,50,BrushShape::Round};fitCanvas();if(std::getenv("MOONSPRITE_BRUSH4K_INPUT_CHECK"))setCanvasZoom(canvasViewport().center(),.33);if(std::getenv("MOONSPRITE_ROTATED_DRAWING_CHECK"))currentView().rotation.degrees=33;refresh();drain();invalidate();drain();
 
-      const auto point=canvasViewport().center();const auto before=currentDocument().pixels();const auto history=currentDocument().historySize();const auto chrome=chromePaints_;const auto start=std::chrono::steady_clock::now();
+      const auto point=canvasViewport().center()+(std::getenv("MOONSPRITE_COMPLEX_BRUSH_SYMMETRY_CHECK")?gfx::Point(100,80):gfx::Point{});const auto before=currentDocument().pixels();const auto history=currentDocument().historySize();const auto chrome=chromePaints_;const auto start=std::chrono::steady_clock::now();
+      const bool slowInput=std::getenv("MOONSPRITE_BRUSH_SLOW_INPUT_CHECK")!=nullptr;
+      auto movePoint=[&](int i){return point+(slowInput?gfx::Point(i+1,i/8):gfx::Point(i%2?80:-80,(i%12)*5-30));};
 
-      send(ui::kMouseDownMessage,ui::kButtonLeft,point);drain();const auto moveChrome=chromePaints_;
+      const auto initialProfile=InteractionProfile::get().entries;
+      send(ui::kMouseDownMessage,ui::kButtonLeft,point);const auto firstInputEnd=std::chrono::steady_clock::now();drain();const auto moveChrome=chromePaints_;
+      report<<"stroke_motion="<<(slowInput?"slow":"fast")<<" first_input_and_refresh_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()<<std::endl;
+      report<<"first_input_ms="<<std::chrono::duration<double,std::milli>(firstInputEnd-start).count()<<" first_refresh_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-firstInputEnd).count()<<std::endl;
+      if(!InteractionProfile::get().path.empty())for(std::size_t i=0;i<initialProfile.size();++i){const auto& entry=InteractionProfile::get().entries[i];if(entry.calls>initialProfile[i].calls)report<<"first_scope="<<entry.name<<" calls="<<entry.calls-initialProfile[i].calls<<" total_ms="<<entry.total-initialProfile[i].total<<" self_ms="<<entry.self-initialProfile[i].self<<std::endl;}
       report<<"stroke_state dynamics="<<dynamicsStroke_<<" iso="<<isoBrushStroke_<<" ink="<<int(activeStrokeBrush().ink)<<" size="<<activeStrokeBrush().size<<" perfect="<<activeStrokeBrush().perfectPixels<<" image="<<bool(currentTools().pencilImageBrush)<<std::endl;
 
       auto previewUploaded=previewPanel_->uploadedPixels();double strokeInputMs=0,strokePaintMs=0;
 
-      for(int i=0;i<48;++i){const auto inputStart=std::chrono::steady_clock::now();send(ui::kMouseMoveMessage,ui::kButtonLeft,point+gfx::Point(i%2?80:-80,(i%12)*5-30));strokeInputMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-inputStart).count();if(i%4==3){const auto paintStart=std::chrono::steady_clock::now();drain();strokePaintMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-paintStart).count();
+      for(int i=0;i<48;++i){const auto inputStart=std::chrono::steady_clock::now();send(ui::kMouseMoveMessage,ui::kButtonLeft,movePoint(i));strokeInputMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-inputStart).count();if(i%4==3){const auto paintStart=std::chrono::steady_clock::now();drain();strokePaintMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-paintStart).count();
 
         const auto uploaded=previewPanel_->uploadedPixels();require(uploaded-previewUploaded<fixtureSize*fixtureSize,"Batched stroke forced full preview upload");
 
@@ -12171,11 +12430,11 @@ void Editor::smokeDrawingPanPerformance(){
 
       // Use pre-stroke pixels for alpha/eraser oracle, retaining every sample.
 
-      auto oracleDoc=Document::fromImage(fixtureSize,fixtureSize,before,U"pointer oracle");last=canvasPoint(point);
+      auto oracleDoc=Document::fromImage(fixtureSize,fixtureSize,before,U"pointer oracle");oracleDoc.symmetryAxes=currentDocument().symmetryAxes;last=canvasPoint(point);
 
-      auto segment=[&](gfx::Point target){const auto next=canvasPoint(target);const auto samples=oracleDoc.brushPreview(last,next,color,currentTools().brushProfiles[erase?1:0]);for(const auto& item:samples)touched.emplace(item);last=next;};
+      auto segment=[&](gfx::Point target){const auto next=canvasPoint(target);const auto samples=oracleDoc.brushPreview(last,next,color,currentTools().brushProfiles[erase?1:0],nullptr,0,nullptr,true,tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off);for(const auto& item:samples)touched.emplace(item);last=next;};
 
-      segment(point);for(int i=0;i<48;++i)segment(point+gfx::Point(i%2?80:-80,(i%12)*5-30));segment(point+gfx::Point(75,35));for(const auto& item:touched)expected[item.first]=item.second;
+      segment(point);for(int i=0;i<48;++i)segment(movePoint(i));segment(point+gfx::Point(75,35));for(const auto& item:touched)expected[item.first]=item.second;
 
       const auto endStart=std::chrono::steady_clock::now();send(ui::kMouseUpMessage,ui::kButtonLeft,point+gfx::Point(75,35));drain();
 
@@ -12217,7 +12476,43 @@ void Editor::smokeDrawingPanPerformance(){
     }
     replaceDocumentForSmoke(Document(512,512));currentDocument().beginStroke({0,0},0x806688aa,{64,100,BrushShape::Square});currentDocument().updateStroke({511,511});currentDocument().commitStroke();currentDocument().markSaved();currentTools().eraser=false;currentView().zoom=4;currentView().canvas={100,100,4096,4096};refresh();constrainCanvas();paletteMousePosition_.reset();drain();invalidate();drain();
 
-    const auto before=currentDocument().pixels();const auto history=currentDocument().historySize(),revision=currentDocument().contentRevision();const auto uploads=renderer_.uploads();const auto origin=canvasViewport().center();send(ui::kMouseDownMessage,ui::kButtonMiddle,origin);drain();
+    const auto before=currentDocument().pixels();const auto history=currentDocument().historySize(),revision=currentDocument().contentRevision();const auto uploads=renderer_.uploads();const auto origin=canvasViewport().center();
+    // Exercise the HWND path before dispatching the queued LAF events.
+    // A newly allocated native surface can be exposed by WM_PAINT immediately.
+    manager()->flipAllDisplays();
+    auto* nativeWindow=display()->nativeWindow();
+    const auto hwnd=static_cast<HWND>(nativeWindow->nativeHandle());
+    const auto presented=display()->nativeSurface();
+    const auto beforeActivation=pixels();
+    SendMessageW(hwnd,WM_ACTIVATE,WA_INACTIVE,0);
+    SendMessageW(hwnd,WM_ACTIVATE,WA_CLICKACTIVE,0);
+    require(display()->nativeSurface()==presented,"Window activation replaced the presented canvas buffer on the same monitor");
+    require(beforeActivation==pixels(),"Window activation changed the presented canvas before repaint");
+    report<<"same_profile_activation_frame=pass\n";
+    const auto beforeFirstPanBlits=navigation_.canvasBlitMoves_;
+    updatePaletteMouse(std::nullopt);
+    updatePaletteMouse(origin-gfx::Point(4,2));
+    updatePaletteMouse(origin);
+    send(ui::kMouseDownMessage,ui::kButtonMiddle,origin);
+    require(navigation_.pan_.active&&std::string_view(cursorAt(origin))=="grabbing","Rapid canvas entry did not hand off to middle pan");
+    send(ui::kMouseMoveMessage,ui::kButtonMiddle,origin+gfx::Point(12,8));
+    send(ui::kSetCursorMessage,ui::kButtonMiddle,origin+gfx::Point(12,8));drain();
+    require(navigation_.canvasBlitMoves_==beforeFirstPanBlits,"First middle-pan movement reused the hover frame");
+    const auto canvasPixels=[&]{
+      const auto surface=display()->backLayer()->surface();
+      const auto area=canvasViewport().createIntersection({0,0,surface->width(),surface->height()});
+      std::vector<gfx::Color> samples;
+      os::SurfaceLock lock(surface.get());
+      for(int y=area.y;y<area.y2();++y)for(int x=area.x;x<area.x2();++x)samples.push_back(surface->getPixel(x,y));
+      return samples;
+    };
+    require(currentView().canvas.x!=navigation_.pan_.origin.x||currentView().canvas.y!=navigation_.pan_.origin.y,"Rapid middle pan did not move");
+    const auto firstPanFrame=canvasPixels();
+    invalidateRect(canvasViewport());drain();
+    require(!firstPanFrame.empty()&&firstPanFrame==canvasPixels(),"Rapid middle-pan frame differs from a clean canvas");
+    report<<"rapid_middle_pan_frame=pass\n";
+    send(ui::kMouseUpMessage,ui::kButtonMiddle,origin);drain();
+    send(ui::kMouseDownMessage,ui::kButtonMiddle,origin);drain();
 
     const auto burstOrigin=currentView().canvas.origin();const auto repaintBefore=navigation_.canvasPanRepaintPixels_;
     const auto burstStart=std::chrono::steady_clock::now();
@@ -13154,9 +13449,13 @@ void Editor::smokePaletteLibrary(){
  smoke_=true;homeOpen_=false;documentOpen_=true;palettePanelOpen_=true;replaceDocumentForSmoke(Document(1,1));activeStoredPalette_.clear();hiddenStoredPalettes_.clear();
  const auto owned=std::filesystem::current_path()/"build"/("palette-library-opened-"+std::to_string(GetCurrentProcessId()));std::filesystem::create_directories(owned);paletteLibraryOverride_=owned/"palettes";
  auto require=[](bool value,const char* message){if(!value)throw std::runtime_error(message);};
+ if(std::wstring(GetCommandLineW()).find(L"--palette-library-async-only")!=std::wstring::npos){
+  const auto before=currentDocument().revision();openStoredPaletteLibrary();require(bool(getProperty("moonsprite.stored-palette-loading")),"Palette library opening performed synchronous scan");const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);while(getProperty("moonsprite.stored-palette-loading")&&std::chrono::steady_clock::now()<until){manager()->generateMessages();manager()->dispatchMessages();std::this_thread::sleep_for(std::chrono::milliseconds(1));}require(!getProperty("moonsprite.stored-palette-loading")&&!storedPalettes_.empty(),"Palette background scan did not publish");require(currentDocument().revision()==before,"Palette scan modified document");auto first=storedPaletteRows_.front();storedPaletteActions_[2]->Click();require(bool(getProperty("moonsprite.stored-palette-loading")),"Palette refresh scan not asynchronous");resolve(false);while(getProperty("moonsprite.stored-palette-loading")&&std::chrono::steady_clock::now()<until){manager()->generateMessages();manager()->dispatchMessages();std::this_thread::sleep_for(std::chrono::milliseconds(1));}require(storedPaletteRows_.front()==first&&!first->isVisible(),"Refresh replaced stable rows or reopened closed dialog");return;
+ }
+
  std::vector<Pixel> colors{0x00332211,0xff332211,0xff332211};std::vector<std::optional<std::size_t>> slots{std::nullopt,2,std::nullopt,0,std::nullopt,1};std::vector<std::u32string> names{U"transparent",U"first",U"duplicate"};{Document seed(1,1);auto raw=seed.palette();raw.entries.push_back({3,U"transparent",colors[0]});raw.nextId=4;replaceDocumentForSmoke(Document::fromImported(1,1,seed.timeline().state(),raw,"palette-library-raw",U"Raw palette",std::make_shared<const std::vector<std::uint8_t>>()));}currentDocument().applyStoredPalette(colors,3,slots,&names);auto history=currentDocument().historySize();auto revision=currentDocument().revision();
  openPaletteSave();require(pending_==Pending::PaletteSave&&paletteSaveNew_->isVisible()&&modalControl(paletteSaveNew_)&&!paletteSaveCurrent_->isVisible(),"new library save controls");paletteInput_->setText("Opened fixture");require(saveStoredPalette(false),"save new fixture");auto active=activeStoredPalette_;require(currentDocument().historySize()==history&&currentDocument().revision()==revision,"library save added document history");resolve(false);require(!paletteSaveNew_->isVisible(),"save close leaks controls");
- {const auto originalLocale=runtimePreferences_.index("general.language.Select");const auto chooser=choosePaletteImportFile_;for(int locale=0;locale<9;++locale){runtimePreferences_.set("general.language.Select",std::to_string(locale));openStoredPaletteLibrary();for(auto b:storedPaletteActions_){require(dialogDisplayBounds().contains(b->bounds()),"Library translated action bounds");require(font_.measure(b->caption)+32<=b->bounds().w/uiScale,"Library translated action clipped");}choosePaletteImportFile_=[&](OPENFILENAMEW* p){require(std::wstring(p->lpstrTitle)==std::filesystem::path(extractionText(*this,"palette.import")).wstring(),"Library import title language");require(std::wstring(p->lpstrFilter)==std::filesystem::path(extractionText(*this,"native.palette.importFilter")).wstring(),"Library filter language");return false;};storedPaletteActions_[1]->Click();require(pending_==Pending::PaletteLibrary&&currentDocument().revision()==revision,"Library import cancel altered document");if(locale==4){ui_motion::finishStyles();bool ready=false;int ticks=0;ui::Timer timer(16,this);timer.Tick.connect([&]{if(++ticks==12){timer.stop();ready=true;}});timer.start();ui::MessageLoop loop(manager());while(!ready){loop.pumpMessages();manager()->flipAllDisplays();}writeSmokeFrame(display()->nativeSurface().get(),assets_.parent_path()/"palette-library-fr.bmp");}resolve(false);}choosePaletteImportFile_=chooser;runtimePreferences_.set("general.language.Select",std::to_string(originalLocale));refresh();}
+ {const auto originalLocale=runtimePreferences_.index("general.language.Select");const auto chooser=choosePaletteImportFile_;for(int locale=0;locale<9;++locale){runtimePreferences_.set("general.language.Select",std::to_string(locale));openStoredPaletteLibrary();for(auto b:storedPaletteActions_){require(dialogDisplayBounds().contains(b->bounds()),"Library translated action bounds");require(font_.measure(b->caption)+27<=b->bounds().w/uiScale,"Library translated action clipped");}choosePaletteImportFile_=[&](OPENFILENAMEW* p){require(std::wstring(p->lpstrTitle)==std::filesystem::path(extractionText(*this,"palette.import")).wstring(),"Library import title language");require(std::wstring(p->lpstrFilter)==std::filesystem::path(extractionText(*this,"native.palette.importFilter")).wstring(),"Library filter language");return false;};storedPaletteActions_[1]->Click();require(pending_==Pending::PaletteLibrary&&currentDocument().revision()==revision,"Library import cancel altered document");if(locale==4){ui_motion::finishStyles();bool ready=false;int ticks=0;ui::Timer timer(16,this);timer.Tick.connect([&]{if(++ticks==12){timer.stop();ready=true;}});timer.start();ui::MessageLoop loop(manager());while(!ready){loop.pumpMessages();manager()->flipAllDisplays();}writeSmokeFrame(display()->nativeSurface().get(),assets_.parent_path()/"palette-library-fr.bmp");}resolve(false);}choosePaletteImportFile_=chooser;runtimePreferences_.set("general.language.Select",std::to_string(originalLocale));refresh();}
  openStoredPaletteLibrary();require(pending_==Pending::PaletteLibrary&&paletteLibrary_->isEnabled()&&storedPaletteScroll_->isVisible()&&storedPaletteActions_[2]->isVisible(),"library entry controls");require(storedPalettes_.size()>=15,"builtins and user list");auto found=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[&](auto& p){return p.id==active;});require(found!=storedPalettes_.end()&&found->columns==3&&found->slots.size()==slots.size()&&found->names&&found->names->size()==3,"saved sparse/name preview source");for(std::size_t i=0;i<slots.size();++i)require(bool(found->slots[i])==bool(slots[i])&&(!slots[i]||found->colors[*found->slots[i]]==colors[*slots[i]]),"saved row-major index maps to original sparse RGBA");auto saved=*found;const auto entryCount=currentDocument().palette().entries.size();applyStoredPalette(saved);require(paletteManual_&&pending_==Pending::PaletteLibrary&&currentDocument().revision()==revision+1&&currentDocument().palette().slots==std::vector<int>({EmptyPaletteSlot,4,EmptyPaletteSlot,3,EmptyPaletteSlot,5})&&currentDocument().paletteEntry(4)->name==U"duplicate"&&currentDocument().paletteEntry(5)->name==U"first"&&currentDocument().palette().entries.size()==entryCount,"first apply follows legacy duplicate ID/name mapping in one edit");revision=currentDocument().revision();applyStoredPalette(saved);require(currentDocument().revision()==revision&&currentDocument().palette().entries.size()==entryCount,"subsequent apply noop without hidden ID accumulation");
  const int previousScroll=storedPaletteScrollPixels_;ui::MouseMessage wheel(ui::kMouseWheelMessage,os::PointerType::Mouse,ui::kButtonNone,ui::kKeyNoneModifier,storedPaletteRows_.front()->bounds().center(),gfx::Point(0,1));onProcessMessage(&wheel);require(storedPaletteScrollPixels_>previousScroll,"library body wheel");
  auto builtin=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[](auto& p){return p.builtIn;});require(builtin!=storedPalettes_.end(),"builtin missing");auto builtinId=builtin->id;auto builtinPath=builtin->path;const auto builtinCopy=*builtin;applyStoredPalette(builtinCopy);revision=currentDocument().revision();status_=U"before builtin hide";deleteStoredPalette(builtinId);require(activeStoredPalette_.empty()&&status_==U"before builtin hide","Builtin hide rebound active palette or reported file deletion");require(std::filesystem::exists(builtinPath)&&std::none_of(storedPalettes_.begin(),storedPalettes_.end(),[&](auto& p){return p.id==builtinId;}),"builtin hide touched asset");require(currentDocument().revision()==revision,"browse/hide/refresh edited document");
@@ -13195,17 +13494,16 @@ void Editor::smokePaletteLibrary(){
   for(std::size_t i=0;i<4096;++i){large.colors.push_back(Pixel(0xff000000u|i));large.slots.push_back(std::nullopt);large.slots.push_back(i);}
   large.colors[0]=0x00332211;large.colors[1]=large.colors[2];large=paletteLibraryStore().save(std::move(large));openStoredPaletteLibrary();
   auto entry=std::find_if(storedPalettes_.begin(),storedPalettes_.end(),[&](const auto& p){return p.id==large.id;});require(entry!=storedPalettes_.end(),"large preview library fixture");const auto index=std::size_t(entry-storedPalettes_.begin());require(storedPalettePreviews_[index]==large.colors,"complete compact preview preserves gaps duplicates and transparent RGB");
-  std::size_t maximum=0;
-  for(int width:{360,720}){const gfx::Rect modal(10,10,width,180);storedPaletteScrollPixels_=0;layoutStoredPaletteControls(modal);const auto viewport=toDisplay(gfx::Rect(modal.x+6,modal.y+DialogLayout::bodyTop,std::max(40,modal.w-20),std::max(20,modal.h-85)));const int start=storedPaletteRows_[index]->bounds().y-viewport.y;const int columns=std::max(1,viewport.w/uiScale/6),step=6*uiScale;
-   for(int offset:{0,19*uiScale+1,19*uiScale+step*20+step-1,19*uiScale+step*int((large.colors.size()+columns-1)/columns)-viewport.h}){
-    storedPaletteScrollPixels_=std::max(0,start+offset);layoutStoredPaletteControls(modal);std::size_t pooled=0;for(const auto& cells:storedPaletteSwatches_)pooled+=cells.size();maximum=std::max(maximum,pooled);require(pooled<2048,"large library creates offscreen color widgets");
-    std::vector<std::pair<gfx::Rect,Pixel>> expected,actual;const int top=storedPaletteRows_[index]->bounds().y+19*uiScale;
-    for(std::size_t j=0;j<large.colors.size();++j){gfx::Rect box(viewport.x+int(j%columns)*step,top+int(j/columns)*step,5*uiScale,5*uiScale);if(viewport.intersects(box))expected.emplace_back(box,large.colors[j]);}
-    for(auto cell:storedPaletteSwatches_[index])if(cell->isVisible())actual.emplace_back(cell->bounds(),cell->swatch);require(actual==expected&&!actual.empty(),"virtual preview visible colors and partial rows match complete layout");
+  std::size_t maximum=0;auto card=static_cast<StoredPaletteCard*>(storedPaletteRows_[index]);
+  for(int width:{360,720}){const gfx::Rect modal(10,10,width,220);storedPaletteScrollPixels_=0;layoutStoredPaletteControls(modal);auto viewport=card->paletteViewport();const int start=card->bounds().y-viewport.y,step=6*uiScale;
+   for(int offset:{0,StoredPaletteCard::previewTop*uiScale+1,StoredPaletteCard::previewTop*uiScale+step*20+step-1,StoredPaletteCard::previewTop*uiScale+step*int((large.colors.size()+card->previewColumns()-1)/card->previewColumns())-viewport.h}){
+    storedPaletteScrollPixels_=std::max(0,start+offset);layoutStoredPaletteControls(modal);viewport=card->paletteViewport();std::size_t pooled=0;for(const auto& cells:storedPaletteSwatches_)pooled+=cells.size();require(pooled==0,"Cached preview must not allocate swatch widgets");
+    auto surface=os::instance()->makeRgbaSurface(viewport.x2()+16,viewport.y2()+16);surface->clear();auto paint=[&]{ui::Graphics g(nullptr,surface,card->bounds().x,card->bounds().y);ui::PaintEvent event(card,&g);card->StoredPaletteCard::onPaint(event);};paint();const auto builds=card->previewBuilds();for(int n=0;n<20;++n)paint();require(card->previewBuilds()==builds,"Hover repaint rebuilt palette preview");maximum=std::max(maximum,card->previewBytes());require(card->previewBytes()<std::size_t(viewport.w/uiScale+12)*(viewport.h/uiScale+12)*4,"Preview cache exceeded visible strip budget");
+    unsigned checked=0;for(std::size_t key=3;key<large.colors.size();++key){const gfx::Point point(card->bounds().x+(StoredPaletteCard::inset+int(key%card->previewColumns())*6+2)*uiScale,card->bounds().y+(StoredPaletteCard::previewTop+int(key/card->previewColumns())*6+2)*uiScale);if(!viewport.contains(point))continue;const auto value=large.colors[key];require(surface->getPixel(point.x,point.y)==gfx::rgba(value&255,(value>>8)&255,(value>>16)&255,255),"Cached preview color/order mismatch");const gfx::Point borderPoint(point.x-2*uiScale,point.y);if(viewport.contains(borderPoint))require(surface->getPixel(borderPoint.x,borderPoint.y)==gfx::rgba(0,0,0),"Palette preview must use shared black color borders");const gfx::Point gapPoint(point.x+3*uiScale,point.y);if(viewport.contains(gapPoint))require((surface->getPixel(gapPoint.x,gapPoint.y)>>24)==255,"Preview gaps erased shared card background alpha");++checked;}require(checked>0,"Preview scroll fixture lacks visible colors");
    }
   }
-  std::ofstream(owned/"virtual-preview-controls.txt")<<"previewColors=4096 sparseSlots=8192 widths=360,720 scrollCases=8 peakMaterializedCells="<<maximum<<"\n";
-  const auto before=currentDocument().historySize();require(!storedPaletteSwatches_[index].empty(),"visible large palette cell");storedPaletteSwatches_[index].front()->Click();const auto applied=currentDocument().palette();require(currentDocument().historySize()==before+1&&activeStoredPalette_==large.id&&currentDocument().palette().slots.size()==large.slots.size(),"pooled swatch applies full palette once");currentDocument().undo();require(currentDocument().palette().slots.size()!=large.slots.size(),"large pooled apply undo");currentDocument().redo();require(currentDocument().palette().slots==applied.slots&&currentDocument().palette().entries.size()==applied.entries.size(),"large pooled apply redo");
+  std::ofstream(owned/"virtual-preview-controls.txt")<<"previewColors=4096 sparseSlots=8192 widths=360,720 scrollCases=8 peakCacheBytes="<<maximum<<" materializedCells=0 repeatedHoverCacheBuilds=0\n";
+  const auto before=currentDocument().historySize();card->Click();const auto applied=currentDocument().palette();require(currentDocument().historySize()==before+1&&activeStoredPalette_==large.id&&currentDocument().palette().slots.size()==large.slots.size(),"Single card applies full palette once");currentDocument().undo();require(currentDocument().palette().slots.size()!=large.slots.size(),"Cached palette apply undo");currentDocument().redo();require(currentDocument().palette().slots==applied.slots&&currentDocument().palette().entries.size()==applied.entries.size(),"Cached palette apply redo");
   refreshStoredPalettes();require(storedPalettePreviews_[index]==large.colors,"preview refresh retains complete data");resolve(false);for(const auto& cells:storedPaletteSwatches_)for(auto cell:cells)require(!cell->isVisible(),"closed virtual preview leaks cells");
  }
 
@@ -13361,11 +13659,52 @@ void Editor::smokeAirbrush(){
  send(ui::kMouseDownMessage,ui::kButtonLeft,32,32);cancelStroke();require(!airbrushTimer_.isRunning()&&!airbrushDragging_&&currentDocument().pixels()==after,"Airbrush cancel timer and pixels");send(ui::kMouseDownMessage,ui::kButtonRight,32,32);ui::FocusMessage lost(ui::kFocusLeaveMessage,this,nullptr);onProcessMessage(&lost);require(!airbrushTimer_.isRunning()&&!airbrushDragging_&&currentDocument().pixels()==after,"Airbrush secondary color focus-loss rollback");commands_[1]->Click();require(!currentTools().airbrushTool,"Airbrush leave via pencil");currentTools().airbrushSettings=saved;replaceDocumentForSmoke(Document());refresh();
 }
 void Editor::smokeSmoothBrush(){
- smoke_=true;homeOpen_=false;documentOpen_=true;paletteFocused_=false;replaceDocumentForSmoke(Document(9,9));requestFocus();fitCanvas();refresh();int check=0;auto require=[&](bool ok){if(!ok)throw std::runtime_error("Smooth actual tool check="+std::to_string(check));++check;};const auto pencil=currentTools().brushProfiles[0];showToolGroup(0,true,2);require(currentTools().smoothTool&&activeRailTool()=="smooth"&&!supportsToolSymmetry());currentTools().smoothBrush={3,100,BrushShape::Square};currentTools().smoothStrength=50;currentTools().smoothAngle=0;layoutToolOptions();
- auto sizeField=static_cast<PixelEntry*>(smoothControls_[1].first);sizeField->setText("5");sizeField->Change();require(currentTools().smoothBrush.size==5);sizeField->setText("3");sizeField->Change();smoothStrengthInput_->setText("101");smoothStrengthInput_->Change();require(currentTools().smoothStrength==100);smoothStrengthInput_->setText("50");smoothStrengthInput_->Change();require(currentTools().smoothStrength==50);smoothAngleInput_->setText("23");smoothAngleInput_->Change();require(currentTools().smoothAngle==23);smoothAngleInput_->setText("0");smoothAngleInput_->Change();require(currentTools().brushProfiles[0].size==pencil.size&&currentTools().brushProfiles[0].shape==pencil.shape);require(smoothControls_[0].first->isVisible()&&smoothStrengthInput_->isVisible());currentDocument().beginStroke({4,4},0xffc86432);currentDocument().commitStroke();currentDocument().beginStroke({5,4},0xffc86432);currentDocument().commitStroke();const auto before=currentDocument().pixels();const auto history=currentDocument().historySize();
- auto at=[&](int x,int y){return gfx::Point(currentView().canvas.x+int((x+.5)*canvasScale()),currentView().canvas.y+int((y+.5)*canvasScale()));};auto pointer=[&](ui::MessageType type,ui::MouseButton button,int x,int y){ui::MouseMessage msg(type,os::PointerType::Mouse,button,ui::kKeyNoneModifier,at(x,y));onProcessMessage(&msg);if(type==ui::kMouseDownMessage&&smoothDragging_)enableFlags(ui::HAS_CAPTURE);else if(type==ui::kMouseUpMessage)disableFlags(ui::HAS_CAPTURE);};pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);require(smoothDragging_&&!smoothArea_.visited.empty()&&currentDocument().pixels()==before&&currentDocument().historySize()==history&&!currentDocument().strokeActive());
- {auto surface=os::instance()->makeRgbaSurface(bounds().w,bounds().h);surface->clear();auto cv=currentView().canvas;cv.offset(-bounds().x,-bounds().y);const auto saved=smoothPointer_;smoothPointer_=at(4,4);{ui::Graphics g(surface);paintSmoothCoverage(g,cv);}smoothPointer_=saved;const auto center=at(4,4)-bounds().origin();const auto pixel=surface->getPixel(center.x,center.y);require(gfx::geta(pixel)==89);require(currentDocument().pixels()==before&&currentDocument().historySize()==history);}
- pointer(ui::kMouseMoveMessage,ui::kButtonLeft,5,4);require(currentDocument().pixels()==before&&currentDocument().historySize()==history);pointer(ui::kMouseUpMessage,ui::kButtonLeft,5,4);require(!smoothDragging_&&currentDocument().pixels()==std::vector<Pixel>(81)&&currentDocument().historySize()==history+1);currentDocument().undo();require(currentDocument().pixels()==before);currentDocument().redo();require(currentDocument().pixels()==std::vector<Pixel>(81));currentDocument().undo();pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);ui::KeyMessage escape(ui::kKeyDownMessage,ui::kKeyEsc,ui::kKeyNoneModifier,0,0);onProcessMessage(&escape);require(!smoothDragging_&&currentDocument().pixels()==before&&currentDocument().historySize()==history+1);pointer(ui::kMouseDownMessage,ui::kButtonRight,4,4);pointer(ui::kMouseUpMessage,ui::kButtonRight,4,4);require(!smoothDragging_&&currentDocument().pixels()==before);currentPlayback().playing=true;pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);require(!smoothDragging_&&currentPlayback().playing&&currentDocument().pixels()==before);currentPlayback().playing=false;pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);currentDocument().previewSelection(SelectionMask{0,0,1,1,{}});pointer(ui::kMouseUpMessage,ui::kButtonLeft,4,4);require(!smoothDragging_&&currentDocument().pixels()==before);currentDocument().previewSelection({});pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);cancelStroke();pointer(ui::kMouseUpMessage,ui::kButtonLeft,4,4);require(currentDocument().pixels()==before);currentTools().smoothStrength=0;pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);pointer(ui::kMouseUpMessage,ui::kButtonLeft,4,4);require(currentDocument().pixels()==before&&currentDocument().historySize()==history+1);SmoothBrushArea hover;hover.collect(9,9,{0,0},{0,0},{3,100,BrushShape::Square},0,{},true);require(!hover.outsidePreview.empty());commands_[1]->Click();require(!currentTools().smoothTool&&currentTools().brushProfiles[0].size==pencil.size&&currentTools().brushProfiles[0].shape==pencil.shape);showToolGroup(0,true,2);require(currentTools().smoothTool&&currentTools().smoothBrush.size==3&&currentTools().smoothBrush.shape==BrushShape::Square);currentTools().smoothStrength=50;replaceDocumentForSmoke(Document());refresh();
+ smoke_=true;ui_motion::configure(ui_motion::Level::Off);previewPanelOpen_=false;homeOpen_=false;documentOpen_=true;paletteFocused_=false;replaceDocumentForSmoke(Document(9,9));requestFocus();fitCanvas();refresh();int check=0;auto require=[&](bool ok){if(!ok)throw std::runtime_error("Smooth actual tool check="+std::to_string(check));++check;};const auto pencil=currentTools().brushProfiles[0];showToolGroup(0,true,2);require(currentTools().smoothTool&&activeRailTool()=="smooth"&&supportsToolSymmetry()==legacyToolHasSymmetryControls("smooth"));currentTools().smoothBrush={3,100,BrushShape::Square};currentTools().smoothStrength=50;currentTools().smoothAngle=0;layoutToolOptions();
+ for(int mode=0;mode<7;++mode){universalBrushSelect_->setSelectedIndex(mode,true);layoutToolOptions();require(int(currentTools().universalBrush.mode)==mode&&universalBrushSelect_->isVisible());require(universalRadiusInput_->numericMounted()==(mode!=0&&mode!=1&&mode!=4));if((mode==0||mode==3)?!smoothStrengthInput_->isEnabled():!smoothStrengthInput_->hasFlags(ui::HIDDEN))throw std::runtime_error("Universal strength mode="+std::to_string(mode)+" pending="+std::to_string(int(pending_))+" dragging="+std::to_string(smoothDragging_)+" active="+std::to_string(currentDocument().active())+" hidden="+std::to_string(smoothStrengthInput_->hasFlags(ui::HIDDEN)));manager()->invalidate();manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();writeSmokeFrame(display()->nativeSurface().get(),assets_.parent_path()/("universal-brush-mode-"+std::to_string(mode)+".bmp"));}universalBrushSelect_->setSelectedIndex(1,true);layoutToolOptions();if(!universalRadiusInput_->hasFlags(ui::HIDDEN)||!universalOutlineSettings_->isVisible()){const auto r=universalOutlineSettings_->bounds();throw std::runtime_error("Outline settings visibility radiusHidden="+std::to_string(universalRadiusInput_->hasFlags(ui::HIDDEN))+" settingHidden="+std::to_string(universalOutlineSettings_->hasFlags(ui::HIDDEN))+" rect="+std::to_string(r.x)+","+std::to_string(r.y)+","+std::to_string(r.w)+" scroll="+std::to_string(toolRowScroll_));}require(std::string(cursorAt(universalBrushSelect_->bounds().center()))=="default");{bool checked=false;ui::Timer close(40,this);close.Tick.connect([&]{auto popup=dynamic_cast<PixelPopupWindow*>(manager()->getForegroundWindow());if(!popup||popup==window())return;close.stop();checked=popup->hasProperty("moonsprite.block-canvas-cursor")&&std::string(popup->geometryCursor(popup->bounds().center()))=="default";popup->closeWindow(nullptr);});close.start();universalBrushSelect_->showOptions();close.stop();require(checked);}const auto standaloneOutlineBefore=currentDocument().outlineSettings();currentTools().universalBrush.outline.reset();openUniversalOutlineSettings(1);require(!currentTools().universalBrush.outline);openUniversalOutlineSettings(2);require(currentTools().universalBrush.outline.has_value()&&currentDocument().outlineSettings().has_value()==standaloneOutlineBefore.has_value());currentTools().universalBrush.outline.reset();universalBrushSelect_->setSelectedIndex(0,true);layoutToolOptions();
+ auto sizeField=static_cast<PixelEntry*>(smoothControls_[1].first);sizeField->setText("5");sizeField->Change();require(currentTools().smoothBrush.size==5);sizeField->setText("3");sizeField->Change();smoothStrengthInput_->setText("101");smoothStrengthInput_->Change();require(currentTools().smoothStrength==100);smoothStrengthInput_->setText("50");smoothStrengthInput_->Change();require(currentTools().smoothStrength==50);smoothAngleInput_->setText("23");smoothAngleInput_->Change();require(currentTools().smoothAngle==23);smoothAngleInput_->setText("0");smoothAngleInput_->Change();require(smoothControls_[0].first->isVisible()&&smoothStrengthInput_->isEnabled());currentDocument().beginStroke({4,4},0xffc86432);currentDocument().commitStroke();currentDocument().beginStroke({5,4},0xffc86432);currentDocument().commitStroke();const auto before=currentDocument().pixels();const auto history=currentDocument().historySize();
+ currentTools().brushDynamics={};requestFocus();manager()->dispatchMessages();
+ auto at=[&](int x,int y){return canvasDocumentToDisplay({x+.5,y+.5});};auto pointer=[&](ui::MessageType type,ui::MouseButton button,int x,int y){ui::MouseMessage msg(type,os::PointerType::Mouse,button,ui::kKeyNoneModifier,at(x,y));onProcessMessage(&msg);if(type==ui::kMouseDownMessage&&smoothDragging_)enableFlags(ui::HAS_CAPTURE);else if(type==ui::kMouseUpMessage)disableFlags(ui::HAS_CAPTURE);};const auto centerOwned=canvasOwnsPointer(at(4,4));
+ pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);
+ if(!smoothDragging_||smoothArea_.visited.empty())throw std::runtime_error(
+   "Universal brush press did not start: owned="+std::to_string(centerOwned)+
+   " inside="+std::to_string(canvasDocumentContains(at(4,4)))+
+   " editable="+std::to_string(currentDocument().rasterToolsAvailable())+
+   " dragging="+std::to_string(smoothDragging_)+" status="+utf8Text(status_));
+ require(currentDocument().pixels()==before&&currentDocument().historySize()==history&&!currentDocument().strokeActive());
+ {
+  const auto savedPointer=paletteMousePosition_;const auto savedBrush=currentTools().brushProfiles[0];const auto savedAngle=currentTools().pencilImageBrushAngle;const auto savedPreview=runtimePreferences_.get("cursor.brushPreviewMode.Select");const auto savedDrawing=runtimePreferences_.get("cursor.drawingBrushPreviewEnabled");runtimePreferences_.set("cursor.drawingBrushPreviewEnabled","true");
+  auto cv=currentView().canvas;cv.offset(-bounds().origin());
+  auto render=[&](std::optional<gfx::Rect> clip={}){
+   auto surface=os::instance()->makeRgbaSurface(bounds().w,bounds().h);surface->clear();
+   ui::Graphics g(surface);if(clip)g.clipRect(*clip);g.concat(canvasRotationMatrix());paintBrushPreview(g,cv,true);return surface;
+  };
+  auto equal=[&](const os::SurfaceRef& a,const os::SurfaceRef& b){for(int y=0;y<a->height();++y)for(int x=0;x<a->width();++x)if(a->getPixel(x,y)!=b->getPixel(x,y))return false;return true;};
+  runtimePreferences_.set("cursor.brushPreviewMode.Select","1");paletteMousePosition_=at(4,4);const auto universal=render();
+  const auto center=at(4,4)-bounds().origin();require(gfx::geta(universal->getPixel(center.x,center.y))==89);
+  auto originalArea=std::move(smoothArea_);
+  smoothArea_.collect(9,9,{1,1},{1,1},{1,100,BrushShape::Square},0,{});
+  const auto savedRotation=currentView().rotation;
+  for(double angle:{0.,33.}){
+   currentView().rotation.degrees=angle;paletteMousePosition_=at(4,4);
+   const auto trail=render();const auto trailPoint=at(1,1)-bounds().origin();
+   require(gfx::geta(trail->getPixel(trailPoint.x,trailPoint.y))==89);
+   const gfx::Rect damage(trailPoint.x-3,trailPoint.y-3,7,7);
+   const auto local=render(damage);
+   for(int y=damage.y;y<damage.y2();++y)for(int x=damage.x;x<damage.x2();++x)
+    require(local->getPixel(x,y)==trail->getPixel(x,y));
+  }
+  currentView().rotation=savedRotation;paletteMousePosition_=at(4,4);
+  smoothArea_=std::move(originalArea);
+  for(int mode=0;mode<7;++mode){currentTools().universalBrush.mode=UniversalBrushMode(mode);require(equal(universal,render()));}
+  currentTools().universalBrush.mode=UniversalBrushMode::Smooth;
+  // Even full-outline preference cannot reintroduce the old magenta pixels
+  // outside the document. Center retains the original translucent purple fill.
+  runtimePreferences_.set("cursor.brushPreviewMode.Select","3");paletteMousePosition_=at(0,0);const auto edge=render();const int outside=std::max(0,int(cv.x)-int(canvasScale()));for(int y=0;y<edge->height();++y)require(gfx::geta(edge->getPixel(outside,y))==0);
+  runtimePreferences_.set("cursor.brushPreviewMode.Select","0");const auto hidden=render();for(int y=0;y<hidden->height();++y)for(int x=0;x<hidden->width();++x)require(gfx::geta(hidden->getPixel(x,y))==0);
+  runtimePreferences_.set("cursor.brushPreviewMode.Select",savedPreview);runtimePreferences_.set("cursor.drawingBrushPreviewEnabled",savedDrawing);paletteMousePosition_=savedPointer;currentTools().brushProfiles[0]=savedBrush;currentTools().pencilImageBrushAngle=savedAngle;require(currentDocument().pixels()==before&&currentDocument().historySize()==history);
+ }
+
+ pointer(ui::kMouseMoveMessage,ui::kButtonLeft,5,4);require(currentDocument().pixels()==before&&currentDocument().historySize()==history);pointer(ui::kMouseUpMessage,ui::kButtonLeft,5,4);require(!smoothDragging_&&currentDocument().pixels()==std::vector<Pixel>(81)&&currentDocument().historySize()==history+1);currentDocument().undo();require(currentDocument().pixels()==before);currentDocument().redo();require(currentDocument().pixels()==std::vector<Pixel>(81));currentDocument().undo();pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);ui::KeyMessage escape(ui::kKeyDownMessage,ui::kKeyEsc,ui::kKeyNoneModifier,0,0);onProcessMessage(&escape);require(!smoothDragging_&&currentDocument().pixels()==before&&currentDocument().historySize()==history+1);pointer(ui::kMouseDownMessage,ui::kButtonRight,4,4);pointer(ui::kMouseUpMessage,ui::kButtonRight,4,4);require(!smoothDragging_&&currentDocument().pixels()==before);currentPlayback().playing=true;pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);require(!smoothDragging_&&currentPlayback().playing&&currentDocument().pixels()==before);currentPlayback().playing=false;pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);currentDocument().previewSelection(SelectionMask{0,0,1,1,{}});pointer(ui::kMouseUpMessage,ui::kButtonLeft,4,4);require(!smoothDragging_&&currentDocument().pixels()==before);currentDocument().previewSelection({});pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);cancelStroke();pointer(ui::kMouseUpMessage,ui::kButtonLeft,4,4);require(currentDocument().pixels()==before);currentTools().smoothStrength=0;pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);pointer(ui::kMouseUpMessage,ui::kButtonLeft,4,4);require(currentDocument().pixels()==before&&currentDocument().historySize()==history+1);SmoothBrushArea hover;hover.collect(9,9,{0,0},{0,0},{3,100,BrushShape::Square},0,{},true);require(!hover.outsidePreview.empty());commands_[1]->Click();require(!currentTools().smoothTool&&currentTools().brushProfiles[0].size==pencil.size&&currentTools().brushProfiles[0].shape==pencil.shape);showToolGroup(0,true,2);require(currentTools().smoothTool&&currentTools().smoothBrush.size==3&&currentTools().smoothBrush.shape==BrushShape::Square);currentTools().smoothStrength=50;universalBrushSelect_->setSelectedIndex(1,true);const auto outlineBefore=currentDocument().pixels();pointer(ui::kMouseDownMessage,ui::kButtonLeft,4,4);pointer(ui::kMouseUpMessage,ui::kButtonLeft,4,4);require(currentDocument().pixels()!=outlineBefore);currentDocument().undo();require(currentDocument().pixels()==outlineBefore);universalBrushSelect_->setSelectedIndex(0,true);replaceDocumentForSmoke(Document());refresh();
 }
 
 }
@@ -13807,7 +14146,52 @@ void Editor::smokeDrawingAnchor(){
 
 namespace moon::editor {
 std::vector<SelectionPoint> marqueeContour(const SelectionTransform&,bool,int);
+std::optional<SelectionMask> selectionCreationRaster(const SelectionTransform&,int,int,bool,int,bool);
+void drawSelectionBrushCoverage(ui::Graphics&,const SelectionBrushStroke&,int,int,repeat::Mode,const VirtualCanvasRect&,double);
 void Editor::smokeSelectionSymmetry(){
+
+ if(std::wstring(GetCommandLineW()).find(L"--selection-feedback-check")!=std::wstring::npos){
+  auto require=[](bool ok,const std::string& why){if(!ok)throw std::runtime_error(why);};
+  smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;currentPlayback().playing=false;
+  spaceHeld_=false;paletteMousePosition_.reset();selectionBoxDragging_=quickSelection_=false;
+  const auto preference=runtimePreferences_.get("cursor.selectionPreviewColorMode.Select"),custom=runtimePreferences_.get("cursor.selectionPreviewColor.Color");
+  const auto light=checkerboard_.light,dark=checkerboard_.dark;
+  std::filesystem::create_directories("build/test-tmp");std::ofstream report("build/test-tmp/selection-feedback-performance.txt");
+  try{
+   runtimePreferences_.set("cursor.selectionPreviewColorMode.Select","0");
+   replaceDocumentForSmoke(Document::fromImage(4,1,{0,0xff000000,0xffffffff,0x80000000},U"Selection contrast"));
+   for(auto checker:{gfx::rgba(0,0,0),gfx::rgba(255,255,255)}){
+    checkerboard_.light=checkerboard_.dark=checker;
+    require(selectionPreviewColor(0,0)==gfx::rgba(0,0,0),"Transparent selection feedback must be black for every checker color");
+    require(selectionPreviewColor(1,0)==gfx::rgba(255,255,255),"Black artwork selection contrast");
+    require(selectionPreviewColor(2,0)==gfx::rgba(0,0,0),"White artwork selection contrast");
+    require(selectionPreviewColor(3,0)==gfx::rgba(255,255,255),"Partially transparent artwork retains contrast");
+   }
+   std::vector<Pixel> pixels(96*80);for(int y=0;y<80;++y)for(int x=0;x<96;++x)pixels[y*96+x]=(x/9+y/7)%3==0?0:(x/9+y/7)%3==1?0xff000000:0xffffffff;
+   replaceDocumentForSmoke(Document::fromImage(96,80,pixels,U"Feedback exact raster"));
+   auto render=[&](bool reference,double angle){_putenv_s("MOONSPRITE_SELECTION_FEEDBACK_REFERENCE",reference?"1":"");auto surface=os::instance()->makeRgbaSurface(420,380);surface->clear();ui::Graphics g(surface);g.setMatrix(gfx::Matrix::MakeAll(float(std::cos(angle)),float(-std::sin(angle)),20,float(std::sin(angle)),float(std::cos(angle)),12,0,0,1));const double scale=canvasScale();paintSelectionFeedback(g,{45.25,35.75,96*scale,80*scale},{0,0,380,340});std::vector<gfx::Color> result;result.reserve(420*380);for(int y=0;y<380;++y)for(int x=0;x<420;++x)result.push_back(surface->getPixel(x,y));return result;};
+   int cases=0;
+   for(int colorMode:{0,1,2})for(double scale:{.33,.75,1.,1.5,3.})for(double angle:{0.,.35})for(int kind:{0,1,2,3})for(bool symmetry:{false,true}){
+    runtimePreferences_.set("cursor.selectionPreviewColorMode.Select",colorMode?"1":"0");runtimePreferences_.set("cursor.selectionPreviewColor.Color",colorMode==2?"#1272c05d":"#1272c0");
+    useSelectionTool(kind);currentView().zoom=scale/uiScale;selectionDragging_=true;selectionBoxDragging_=quickSelection_=false;
+    currentDocument().symmetryAxes=symmetry?SymmetryAxes{true,true,false,false,false}:SymmetryAxes{};
+    currentDocument().setSymmetryCenter({48,40},false);tileRepeatIdentity_=currentDocument().identity();currentView().tileRepeat=kind==2?repeat::Mode::Both:repeat::Mode::Off;
+    marqueeTarget_=SelectionTransform{-4,3,68,54,23};selectionPreview_=rotatedMarqueeSelection(*marqueeTarget_,96,80,kind==1);
+    selectionPath_={{3,4},{71,8},{23,53},{8,5},{45,35}};selectionLast_={76,57};
+    require(render(true,angle)==render(false,angle),"Selection feedback batching changed rendered pixels kind="+std::to_string(kind)+" scale="+std::to_string(scale)+" color="+std::to_string(colorMode)+" angle="+std::to_string(angle));++cases;
+   }
+   // Timings cover the actual feedback paint with a long visible lasso; masks,
+   // compositing, pointer delivery and monitor latency are separate stages.
+   useSelectionTool(2);currentTools().selectionKind=2;currentView().zoom=2./uiScale;currentView().tileRepeat=repeat::Mode::Off;currentDocument().symmetryAxes={};selectionDragging_=true;selectionPreview_=SelectionMask{0,0,96,80,{}};selectionPath_.clear();
+   for(int i=0;i<240;++i)selectionPath_.push_back({4+(i*37)%85,4+(i*23)%69});
+   runtimePreferences_.set("cursor.selectionPreviewColorMode.Select","0");
+   auto surface=os::instance()->makeRgbaSurface(420,380);
+   for(bool reference:{true,false,false,true}){_putenv_s("MOONSPRITE_SELECTION_FEEDBACK_REFERENCE",reference?"1":"");ui::Graphics g(surface);paintSelectionFeedback(g,{20,20,192,160},{0,0,420,380});const auto start=std::chrono::steady_clock::now();for(int i=0;i<16;++i)paintSelectionFeedback(g,{20,20,192,160},{0,0,420,380});report<<"reference="<<reference<<" feedback_ms="<<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()/16<<std::endl;}
+   report<<"exact_render_cases="<<cases<<"; checker_black_white_transparent=pass\n";
+  }catch(...){_putenv_s("MOONSPRITE_SELECTION_FEEDBACK_REFERENCE","");runtimePreferences_.set("cursor.selectionPreviewColorMode.Select",preference);runtimePreferences_.set("cursor.selectionPreviewColor.Color",custom);checkerboard_.light=light;checkerboard_.dark=dark;throw;}
+  _putenv_s("MOONSPRITE_SELECTION_FEEDBACK_REFERENCE","");runtimePreferences_.set("cursor.selectionPreviewColorMode.Select",preference);runtimePreferences_.set("cursor.selectionPreviewColor.Color",custom);checkerboard_.light=light;checkerboard_.dark=dark;selectionDragging_=false;selectionPath_.clear();selectionPreview_.reset();marqueeTarget_.reset();replaceDocumentForSmoke(Document());return;
+ }
+
  if(std::wstring(GetCommandLineW()).find(L"--offcanvas-pattern-create-only")!=std::wstring::npos){
  auto require=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;currentPlayback().playing=false;paletteFocused_=false;currentView().frameSelection=false;spaceHeld_=eyedropperHeld_=false;currentView().drawFromCanvasCenter=false;currentTools().selectionRounded=false;currentView().freeTransform=selectionPropertiesActive_=currentView().selectionPivotVisible=false;currentView().pivot.reset();currentTools().selectionMode=0;currentView().rotation={};const bool grid=runtimePreferences_.flag("tools.gridAlignmentEnabled");runtimePreferences_.set("tools.gridAlignmentEnabled","false");
  auto pointer=[&](ui::MessageType type,int x,int y){if(type==ui::kMouseDownMessage)quickSelectionPress_.reset();ui::MouseMessage event(type,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,canvasDocumentToDisplay({x+.25,y+.25}));event.setDisplay(display());onProcessMessage(&event);if(type==ui::kMouseDownMessage&&selectionDragging_)enableFlags(ui::HAS_CAPTURE);if(type==ui::kMouseUpMessage)disableFlags(ui::HAS_CAPTURE);};

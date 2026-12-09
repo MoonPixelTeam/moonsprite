@@ -5,12 +5,99 @@
 #include "project_manifest.h"
 #include "project_file.h"
 #include "brush_library_delete_dialog.h"
+#include "folder_browser_panel.h"
+#include "native_folder_picker.h"
+#include "modal_shade.h"
 #include "ui/property.h"
 #include <thread>
 #include <future>
 #include <deque>
 namespace moon::editor {
 namespace {
+class BrushImagePicker final:public PixelDialog {
+ const PixelFont& font_;
+ const Skin& skin_;
+ std::u32string title_;
+ FolderBrowserPanel* browser_;
+ PixelButton *cancel_,*accept_,*close_;
+ std::vector<std::filesystem::path> paths_;
+ void accept(std::vector<std::filesystem::path> files){
+  if(files.empty())return;
+  paths_=std::move(files);
+  closeWindow(nullptr);
+ }
+public:
+ BrushImagePicker(const PixelFont& font,const Skin& skin,const Skin& icons,
+                  ui::Widget& language,const std::filesystem::path& initial)
+   :PixelDialog(skin,""),font_(font),skin_(skin),title_(preferenceMessage(language,U"brush.importImage")){
+  setAutoRemap(false);
+  attachModalShade(*this);
+  browser_=new FolderBrowserPanel(font,skin,icons,{});
+  browser_->multipleFiles=true;
+  browser_->fileFilter=[](const auto& path){
+   auto ext=path.extension().wstring();
+   std::transform(ext.begin(),ext.end(),ext.begin(),::towlower);
+   return ext==L".png"||ext==L".jpg"||ext==L".jpeg"||ext==L".bmp"||ext==L".gif"||ext==L".webp";
+  };
+  browser_->chooseDirectory=[this]{
+   if(auto folder=chooseNativeFolder(GetActiveWindow(),L"选择要浏览的文件夹",browser_->directory()))
+    browser_->navigate(*folder);
+  };
+  browser_->openFile=[this](const auto& path){accept({path});};
+  addChild(browser_);
+  browser_->setVisible(true);
+  cancel_=new PixelButton(font,skin,preferenceMessage(language,U"common.cancel"),[this]{closeWindow(nullptr);});
+  accept_=new PixelButton(font,skin,preferenceMessage(language,U"shortcuts.import"),[this]{accept(browser_->selectedFiles());});
+  close_=new PixelButton(font,skin,U"",[this]{closeWindow(nullptr);});
+  close_->iconSkin=&icons;close_->icon="close";close_->skinStyle="icon_button";
+  addChild(cancel_);addChild(accept_);addChild(close_);
+  accept_->setEnabled(false);
+  browser_->selectionChanged=[this]{accept_->setEnabled(browser_->hasSelectedFiles());};
+  browser_->navigate(initial);
+ }
+ const auto& paths()const{return paths_;}
+ void checkSelection(const std::filesystem::path& directory){
+  browser_->checkFileSelection(directory);
+  if(!accept_->isEnabled())throw std::runtime_error("Brush picker did not enable import");
+  accept_->Click();
+  if(paths_.size()!=2)throw std::runtime_error("Brush picker did not return selected paths");
+ }
+ gfx::Size minimumDialogSize(int)const override{return {250*uiScale,175*uiScale};}
+ void onResize(ui::ResizeEvent& event)override{
+  setBoundsQuietly(event.bounds());
+  const auto r=bounds();
+  auto body=DialogLayout::body(uiLogical(clientBounds()));
+  const auto header=uiDisplayRect({body.x,body.y,body.w,UiSpacing::iconSize},r.origin());
+  body.y+=UiSpacing::iconSize+DialogLayout::gap;
+  body.h-=UiSpacing::iconSize+DialogLayout::gap;
+  browser_->setChromeBounds(header,uiDisplayRect(body,r.origin()));
+  layoutHeaderButton(close_);
+  int right=r.w/uiScale-DialogLayout::inset;
+  for(auto* button:{accept_,cancel_}){
+   const int width=std::max(54,font_.measure(button->caption)+16);
+   right-=width;
+   button->setBounds(uiDisplayRect({right,DialogLayout::footer(r.h/uiScale),width,textControlHeight},r.origin()));
+   right-=DialogLayout::gap;
+  }
+ }
+ void paintDialogContents(ui::PaintEvent& event)override{
+  auto& g=*event.graphics();UiPaintScale scale(g);
+  const auto r=uiLogical(clientBounds());
+  drawDialogTitle(font_,g,r,title_);
+  auto body=DialogLayout::body(r);
+  body.y+=UiSpacing::iconSize+DialogLayout::gap;
+  body.h-=UiSpacing::iconSize+DialogLayout::gap;
+  skin_.draw(g,"panel_content",body);
+ }
+ bool onProcessMessage(ui::Message* message)override{
+  if(message->type()==ui::kKeyDownMessage){
+   const auto key=static_cast<ui::KeyMessage*>(message)->scancode();
+   if(key==ui::kKeyEsc){closeWindow(nullptr);return true;}
+   if(key==ui::kKeyEnter&&accept_->isEnabled()){accept(browser_->selectedFiles());return true;}
+  }
+  return PixelDialog::onProcessMessage(message);
+ }
+};
 struct BrushImportResult {
  int success=0,failed=0;std::string error;
  std::uint64_t documentIdentity=0;std::filesystem::path directory;
@@ -212,16 +299,37 @@ void Editor::selectBrushLibraryItem(const std::string& id,bool ctrl,bool shift){
   }
   if(!selection.active.empty()&&!active)throw std::runtime_error("Active brush is not selected");
   if(active&&!currentTools().temporaryBrushReturnProfile)currentTools().temporaryBrushReturnProfile=currentTools().brushProfiles[0];
+  if(currentTools().pencilImageBrushId!=selection.active)currentTools().pencilImageBrushAngle=0;
   currentTools().temporaryBrushActive=false;currentTools().fillLibrarySelection=std::move(selection);currentTools().fillPattern.brushes=std::move(brushes);currentTools().fillImageName=std::move(name);currentTools().pencilImageBrushId=currentTools().fillLibrarySelection.active;currentTools().pencilImageBrush=std::move(active);
   saveBrushPreferences();status_=currentTools().fillLibrarySelection.ids.empty()?U"已停用图像笔刷":U"已选择图案："+currentTools().fillImageName;
  }catch(const std::exception& e){status_=U"图案选择失败："+unicodeText(e.what());}refresh();
 }
 void Editor::showPencilImageBrushes(){if(currentDocument().active())return;PixelMenu menu(skin_);auto clear=new PixelMenuItem(font_,skin_,U"普通笔刷");clear->Click.connect([this]{currentTools().temporaryBrushActive=false;currentTools().pencilImageBrushId.clear();currentTools().pencilImageBrush.reset();saveBrushPreferences();refresh();});menu.addChild(clear);syncBrushLibraryPanel();auto scan=requestBrushMenuScan(this);syncBrushLibraryPanel();
  const bool ready=scan&&scan->loaded&&scan->loadedDocument==currentDocument().identity()&&scan->loadedDirectory==fillBrushLibraryDirectory();
- if(ready){if(!scan->pending)scan->menuRequested=false;for(const auto& item:scan->loaded->local){auto row=new PixelMenuItem(font_,skin_,item.name);row->checked=[this,id=item.id]{return currentTools().pencilImageBrushId==id;};row->Click.connect([this,id=item.id,brush=item.brush,identity=currentDocument().identity(),directory=fillBrushLibraryDirectory()]{if(identity!=currentDocument().identity()||directory!=fillBrushLibraryDirectory())return;workspace::rememberPatternBrushReturn(currentTools());if(!currentTools().temporaryBrushReturnProfile)currentTools().temporaryBrushReturnProfile=currentTools().brushProfiles[0];currentTools().temporaryBrushActive=false;currentTools().pencilImageBrushId=id;currentTools().pencilImageBrush=brush;saveBrushPreferences();refresh();});menu.addChild(row);}}
+ if(ready){if(!scan->pending)scan->menuRequested=false;for(const auto& item:scan->loaded->local){auto row=new PixelMenuItem(font_,skin_,item.name);row->checked=[this,id=item.id]{return currentTools().pencilImageBrushId==id;};row->Click.connect([this,id=item.id,brush=item.brush,identity=currentDocument().identity(),directory=fillBrushLibraryDirectory()]{if(identity!=currentDocument().identity()||directory!=fillBrushLibraryDirectory())return;workspace::rememberPatternBrushReturn(currentTools());if(!currentTools().temporaryBrushReturnProfile)currentTools().temporaryBrushReturnProfile=currentTools().brushProfiles[0];currentTools().temporaryBrushActive=false;if(currentTools().pencilImageBrushId!=id)currentTools().pencilImageBrushAngle=0;currentTools().pencilImageBrushId=id;currentTools().pencilImageBrush=brush;saveBrushPreferences();refresh();});menu.addChild(row);}}
  else{auto loading=new PixelMenuItem(font_,skin_,U"笔刷库加载中…");loading->setEnabled(false);menu.addChild(loading);}
- for(const auto& item:currentDocument().projectBrushes()){auto row=new PixelMenuItem(font_,skin_,U"工程："+unicodeText(item.metadata.name));row->checked=[this,id=item.metadata.id]{return currentTools().pencilImageBrushId=="project:"+id;};row->Click.connect([this,id=item.metadata.id,identity=currentDocument().identity()]{if(identity!=currentDocument().identity())return;currentTools().pencilImageBrushId="project:"+id;resolvePencilImageBrush();saveBrushPreferences();refresh();});menu.addChild(row);}
- menu.addChild(new PixelMenuSeparator(skin_));auto angleLabel=new PixelMenuItem(font_,skin_,U"角度（度）");angleLabel->setEnabled(false);menu.addChild(angleLabel);auto angle=new PixelEntry(font_,skin_);angle->numeric=true;angle->setText(std::to_string(int(currentTools().pencilImageBrushAngle)));menu.addChild(angle);angle->Change.connect([this,angle]{try{std::size_t used=0;double value=std::stod(angle->text(),&used);if(used==angle->text().size() && std::isfinite(value)){currentTools().pencilImageBrushAngle=std::clamp(value,-180.0,180.0);saveBrushPreferences();}}catch(...){} });auto at=imageBrushButton_->bounds();menu.showPopup({at.x,at.y2()},display());requestFocus();}
+ for(const auto& item:currentDocument().projectBrushes()){auto row=new PixelMenuItem(font_,skin_,U"工程："+unicodeText(item.metadata.name));row->checked=[this,id=item.metadata.id]{return currentTools().pencilImageBrushId=="project:"+id;};row->Click.connect([this,id=item.metadata.id,identity=currentDocument().identity()]{if(identity!=currentDocument().identity())return;if(currentTools().pencilImageBrushId!="project:"+id)currentTools().pencilImageBrushAngle=0;currentTools().pencilImageBrushId="project:"+id;resolvePencilImageBrush();saveBrushPreferences();refresh();});menu.addChild(row);}
+ auto at=imageBrushButton_->bounds();menu.showPopup({at.x,at.y2()},display());requestFocus();}
+
+void Editor::importFillImage(){
+ if(pending_!=Pending::None||!documentOpen_||currentDocument().active())return;
+ try{
+  configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
+  const auto initial=galleryDirectory();
+  std::filesystem::create_directories(initial);
+  const auto folder=fillFolder_;
+  BrushImagePicker picker(font_,skin_,toolIcons_,*this,initial);
+  picker.setDisplay(display(),false);
+  const auto area=display()->bounds();
+  picker.setBounds(initialDialogBounds(area,area,
+   {std::min(380*uiScale,area.w),std::min(290*uiScale,area.h)},false,0));
+  picker.openWindowInForeground();
+  if(!picker.paths().empty())importBrushLibraryImages(picker.paths(),folder);
+ }catch(const std::exception& error){
+  status_=U"无法打开图案文件选择："+unicodeText(error.what());
+  invalidate();
+ }
+}
 
 void Editor::importBrushLibraryImages(const std::vector<std::filesystem::path>& paths,const std::string& targetFolder){
  auto work=std::dynamic_pointer_cast<BrushImportWork>(getProperty("moonsprite.brush-import"));
@@ -248,6 +356,7 @@ void Editor::importBrushLibraryImages(const std::vector<std::filesystem::path>& 
    PatternBrushSelection selection;selection.ids={last->id};selection.active=selection.anchor=last->id;
    std::vector<PatternBrush> patterns{*loaded};auto active=*loaded;auto name=unicodeText(std::filesystem::u8path(last->filePath).stem().u8string());
    workspace::rememberPatternBrushReturn(currentTools());if(!currentTools().temporaryBrushReturnProfile)currentTools().temporaryBrushReturnProfile=currentTools().brushProfiles[0];
+   if(currentTools().pencilImageBrushId!=selection.active)currentTools().pencilImageBrushAngle=0;
    currentTools().temporaryBrushActive=false;currentTools().fillLibrarySelection=std::move(selection);currentTools().fillPattern.brushes=std::move(patterns);currentTools().pencilImageBrushId=last->id;currentTools().pencilImageBrush=std::move(active);currentTools().fillImageName=std::move(name);saveBrushPreferences();
   }
   status_=U"已导入图案："+unicodeText(std::to_string(result.success));if(result.failed)status_+=U" · 失败 "+unicodeText(std::to_string(result.failed))+U"："+unicodeText(result.error);
@@ -283,7 +392,29 @@ void Editor::showFillLibraryMenu(){
 
 void Editor::showFillFolderMenu(){PixelMenu menu(skin_);syncBrushLibraryPanel();auto scan=requestBrushMenuScan(this);syncBrushLibraryPanel();try{if(!scan||!scan->loaded||scan->loadedDocument!=currentDocument().identity()||scan->loadedDirectory!=fillBrushLibraryDirectory())throw std::runtime_error("Brush library is loading");if(!scan->pending)scan->menuRequested=false;const auto& listing=scan->loaded->listing;auto root=new PixelMenuItem(font_,skin_,U"根文件夹");root->Click.connect([this]{fillFolder_.clear();refresh();});menu.addChild(root);for(const auto& folder:listing.folders){auto row=new PixelMenuItem(font_,skin_,unicodeText(folder.id));row->checked=[this,id=folder.id]{return fillFolder_==id;};row->Click.connect([this,id=folder.id]{fillFolder_=id;refresh();});menu.addChild(row);}auto create=new PixelMenuItem(font_,skin_,U"新建子文件夹…");create->Click.connect([this]{editFillFolder(false);});menu.addChild(create);if(!fillFolder_.empty()){auto rename=new PixelMenuItem(font_,skin_,U"重命名当前文件夹…");rename->Click.connect([this]{editFillFolder(true);});menu.addChild(rename);auto remove=new PixelMenuItem(font_,skin_,U"删除当前文件夹…");remove->Click.connect([this]{confirmFillFolderDelete();});menu.addChild(remove);}if(!currentTools().fillLibrarySelection.ids.empty()){auto move=new PixelMenuItem(font_,skin_,U"移动选中图案到根文件夹");move->Click.connect([this]{moveFillBrushes({});});menu.addChild(move);for(const auto& folder:listing.folders){auto row=new PixelMenuItem(font_,skin_,U"移动选中图案到 "+unicodeText(folder.id));row->Click.connect([this,id=folder.id]{moveFillBrushes(id);});menu.addChild(row);}}}catch(const std::exception& e){status_=U"文件夹读取失败："+unicodeText(e.what());}auto at=brushLibraryPanel_&&brushLibraryPanel_->isVisible()?brushLibraryActions_[2]->bounds():fillImageButton_->bounds();menu.showPopup({at.x,at.y2()},display());requestFocus();}
 
-void Editor::showBrushLibraryActions(){PixelMenu menu(skin_);auto add=[&](std::u32string label,std::function<void()> action){auto row=new PixelMenuItem(font_,skin_,std::move(label));row->Click.connect(std::move(action));menu.addChild(row);return row;};add(U"文件夹…",[this]{showFillFolderMenu();});add(U"删除选中图案…",[this]{confirmFillLibraryDelete();})->setEnabled(!currentTools().fillLibrarySelection.ids.empty());add(U"刷新",[this]{syncBrushLibraryPanel(true);refresh();});menu.addChild(new PixelMenuSeparator(skin_));const int sizes[]{30,40,52};const char* ids[]{"brushSwatchSmall","brushSwatchMedium","brushSwatchLarge"};const char32_t* labels[]{U"小",U"中",U"大"};for(int i=0;i<3;++i){auto row=add(labels[i],[this,id=std::string(ids[i])]{menuCommands_.invoke(id);});row->checked=[this,value=sizes[i]]{return brushLibraryPanel_->swatchSize()==value;};}auto at=brushLibraryActions_[2]->bounds();menu.showPopup({at.x,at.y2()},display());requestFocus();}
+void Editor::showBrushLibraryActions(){
+ configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
+ PixelMenu menu(skin_);
+ auto add=[&](const char32_t* key,const char* command,const char* icon=nullptr){
+  auto* row=new PixelMenuItem(font_,skin_,preferenceMessage(*this,key));
+  if(icon){row->iconSkin=&toolIcons_;row->icon=icon;}
+  row->Click.connect([this,command]{menuCommands_.invoke(command);});
+  menu.addChild(row);
+  return row;
+ };
+ const char* sizes[]{"brushSwatchSmall","brushSwatchMedium","brushSwatchLarge"};
+ const char32_t* labels[]{U"palette.size.small",U"palette.size.medium",U"palette.size.large"};
+ for(int i=0;i<3;++i){
+  const auto* id=sizes[i];
+  add(labels[i],id)->checked=[this,id]{return menuCommands_.checked(id);};
+ }
+ menu.addChild(new PixelMenuSeparator(skin_));
+ add(U"brush.openFolder","openBrushFolder","folderOpen");
+ add(U"common.refresh","refreshBrushLibrary","refresh");
+ const auto at=brushLibraryActions_[2]->bounds();
+ menu.showPopup({at.x,at.y2()},display());
+ requestFocus();
+}
 void Editor::smokeBrushLibraryPanel(){
  auto require=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};smoke_=true;documentOpen_=true;homeOpen_=false;pending_=Pending::None;currentPlayback().playing=false;replaceDocumentForSmoke(Document(4,4));currentDocument().markSaved();
  const auto stamp=createPatternBrushFromRgba(2,1,{255,0,0,255,0,0,255,128});const auto dir=assets_.parent_path()/"brush-library-panel-owned"/std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count());brushLibraryTestDirectory_=dir;PatternBrushLibrary library(dir);const auto first=library.save("first",encodePatternBrushPng(stamp)),second=library.save("second",encodePatternBrushPng(stamp));const auto folder=library.createFolder("Actors");library.move(second.id,folder.id);
@@ -293,6 +424,37 @@ void Editor::smokeBrushLibraryPanel(){
   require(grid.x==content.x&&grid.w==content.w&&grid.y>=content.y+(textControlHeight+UiSpacing::related)*uiScale,"Brush selector must be a sibling above the list frame");
   manager()->invalidate();manager()->flushRedraw();manager()->dispatchMessages();
   writeSmokeFrame(display()->nativeSurface().get(),assets_.parent_path()/"brush-library-layout.bmp");return;
+ }
+ {
+  const auto input=dir/"picker-fixture";
+  std::filesystem::create_directories(input);
+  const auto png=encodePatternBrushPng(stamp);
+  writeExportBytesAtomic(input/"one.png",png);
+  writeExportBytesAtomic(input/"two.PNG",png);
+  std::ofstream(input/"excluded.moonsprite")<<"not an importable brush";
+  BrushImagePicker picker(font_,skin_,toolIcons_,*this,input);
+  picker.setDisplay(display(),false);
+  const auto area=display()->bounds();
+  picker.setBounds(initialDialogBounds(area,area,{350*uiScale,245*uiScale},false,0));
+  ui::Timer check(20,&picker);
+  std::exception_ptr failure;
+  check.Tick.connect([&]{check.stop();try{picker.checkSelection(input);}catch(...){failure=std::current_exception();picker.closeWindow(nullptr);}});
+  check.start();picker.openWindowInForeground();check.stop();
+  if(failure)std::rethrow_exception(failure);
+  require(picker.paths().size()==2,"Brush picker did not use the resource browser");
+ }
+ {
+  runToolCommand("tool.pencil");
+  currentTools().fillLibrarySelection={};
+  selectBrushLibraryItem(first.id,false,false);
+  auto* angle=findChildT<PixelEntry>("basic-brush-angle");
+  require(angle&&angle->isVisible()&&!brushSizeInput_->isVisible(),"Pattern brush needs angle instead of size");
+  angle->setText("90");angle->Change();
+  require(currentTools().pencilImageBrushAngle==90.,"Pattern angle field did not update the stamp");
+  selectBrushLibraryItem(first.id,false,false);
+  selectBrushLibraryItem(first.id,false,false);
+  require(currentTools().pencilImageBrushAngle==0.,"New pattern selection inherited a rotation");
+  selectBrushLibraryItem(first.id,false,false);
  }
  // Exercise production polling, not the deterministic fixture wait branch.
  {smoke_=false;syncBrushLibraryPanel(true);auto scan=std::dynamic_pointer_cast<BrushScanWork>(getProperty("moonsprite.brush-scan"));require(scan&&scan->pending,"Background scan did not launch");const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);while(scan->pending&&std::chrono::steady_clock::now()<deadline){syncBrushLibraryPanel();Sleep(1);}require(!scan->pending,"Background scan failed to publish");
@@ -372,7 +534,7 @@ void Editor::smokeBrushLibraryPanel(){
   currentTools().pencilImageBrushId="missing-resource.png";saveBrushPreferences();loadSessionToolPreferences(false);require(currentTools().pencilImageBrushId.empty()&&!currentTools().pencilImageBrush,"Missing persisted brush did not fall back");
   currentTools().pencilImageBrushId=second.id;resolvePencilImageBrush();saveBrushPreferences();loadSessionToolPreferences(false);workspacePresetTestDirectory_=oldRoot;}
  // Esc exits a stored pattern without leaving bucket mode or editing artwork.
- {const auto root=workspacePresetTestDirectory_;workspacePresetTestDirectory_=dir/"escape-preferences";useFillTool();currentTools().pencilImageBrushId=second.id;resolvePencilImageBrush();currentTools().brushProfiles[0].imagePaintMode=PatternPaintMode::Source;requestFocus();ui::KeyMessage esc(ui::kKeyDownMessage,ui::kKeyEsc,ui::kKeyNoneModifier,0,0);onProcessMessage(&esc);require(currentTools().fillTool&&!currentTools().pencilImageBrush&&currentTools().pencilImageBrushId.empty()&&currentTools().fillPattern.brushes.empty()&&currentTools().brushProfiles[0].imagePaintMode==PatternPaintMode::Source,"Pattern Esc lost bucket or sampling mode");loadSessionToolPreferences(false);require(currentTools().pencilImageBrushId.empty(),"Esc-cleared pattern was restored from preferences");workspacePresetTestDirectory_=root;currentTools().pencilImageBrushId=second.id;resolvePencilImageBrush();currentTools().fillLibrarySelection.ids={second.id};currentTools().fillLibrarySelection.active=second.id;applyFillLibrarySelection();}
+ {const auto root=workspacePresetTestDirectory_;workspacePresetTestDirectory_=dir/"escape-preferences";useFillTool();currentTools().pencilImageBrushId=second.id;resolvePencilImageBrush();currentTools().fillPattern.paintMode=PatternPaintMode::Source;requestFocus();ui::KeyMessage esc(ui::kKeyDownMessage,ui::kKeyEsc,ui::kKeyNoneModifier,0,0);onProcessMessage(&esc);require(currentTools().fillTool&&!currentTools().pencilImageBrush&&currentTools().pencilImageBrushId.empty()&&currentTools().fillPattern.brushes.empty()&&currentTools().fillPattern.paintMode==PatternPaintMode::Source,"Pattern Esc lost bucket or sampling mode");loadSessionToolPreferences(false);require(currentTools().pencilImageBrushId.empty(),"Esc-cleared pattern was restored from preferences");workspacePresetTestDirectory_=root;currentTools().pencilImageBrushId=second.id;resolvePencilImageBrush();currentTools().fillLibrarySelection.ids={second.id};currentTools().fillLibrarySelection.active=second.id;applyFillLibrarySelection();}
  // A corrupt newly selected resource must not replace any live selection data.
  {const auto ids=currentTools().fillLibrarySelection.ids;const auto active=currentTools().pencilImageBrushId;const auto image=currentTools().pencilImageBrush;const auto patterns=currentTools().fillPattern.brushes;const auto name=currentTools().fillImageName;auto broken=library.save("corrupt-choice",encodePatternBrushPng(stamp));writeExportBytesAtomic(std::filesystem::u8path(broken.filePath),{1,2,3});fillFolder_.clear();selectBrushLibraryItem(broken.id,true,false);require(currentTools().fillLibrarySelection.ids==ids&&currentTools().pencilImageBrushId==active&&currentTools().pencilImageBrush&&currentTools().pencilImageBrush->colors==image->colors&&currentTools().fillPattern.brushes.size()==patterns.size()&&currentTools().fillImageName==name,"Failed choice changed live resource set");fillFolder_=folder.id;}
  // Worker executes the complete sequential import with its own COM scope.
@@ -466,8 +628,16 @@ void Editor::smokeBrushLibraryPanel(){
   pointer(ui::kMouseUpMessage,8,8);require(currentDocument().canvasPixels()==beforeCancel&&currentDocument().historyPosition()==cancelHistory,"Late image release committed a canceled preview");
   // An inactive pencil pattern is retained while using eraser or selection.
   auto selectPattern=[&]{currentTools().fillLibrarySelection={};selectBrushLibraryItem(value.id,false,false);require(bool(currentTools().pencilImageBrush),"Cannot restore saved pattern fixture");};
-  selectPattern();currentTools().eraser=true;const auto eraserPattern=currentTools().pencilImageBrushId;onProcessMessage(&escape);require(currentTools().eraser&&currentTools().pencilImageBrush&&currentTools().pencilImageBrushId==eraserPattern,"Eraser Escape discarded inactive pencil pattern");currentTools().eraser=false;
-  currentTools().selectionTool=true;onProcessMessage(&escape);require(currentTools().selectionTool&&currentTools().pencilImageBrush,"Selection Escape discarded inactive pencil pattern");currentTools().selectionTool=false;
+  selectPattern();
+  const auto pencilPattern=currentTools().pencilImageBrushId;
+  for(const auto* tool:{"tool.eraser","tool.selection"}){
+   runToolCommand(tool);
+   onProcessMessage(&escape);
+   require(currentTools().eraser||currentTools().selectionTool,"Escape changed the selected tool");
+   runToolCommand("tool.pencil");
+   require(currentTools().pencilImageBrush&&currentTools().pencilImageBrushId==pencilPattern,
+    "Escape in another tool discarded the pencil pattern");
+  }
   onProcessMessage(&escape);require(!currentTools().pencilImageBrush&&currentTools().pencilImageBrushId.empty(),"Idle pencil Escape did not exit saved pattern");
   // A real bucket preview must cancel before exiting its pattern while keeping
   // the bucket selected (legacy capture listener then App escape handler).

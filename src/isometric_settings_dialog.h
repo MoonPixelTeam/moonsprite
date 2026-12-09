@@ -1,6 +1,7 @@
 #pragma once
 #include "native_global_color_drag.h"
 #include "isometric_settings.h"
+#include "javascript_number_string.h"
 #include "native_widgets.h"
 #include "native_preferences_language.h"
 #include "lua_script_numeric_widgets.h"
@@ -19,7 +20,7 @@ class IsometricSettingsDialog final:public PixelDialog {
  std::unique_ptr<ColorEditorPopup> colorPopup_;std::filesystem::path colorStorage_;std::vector<std::uint32_t> palette_;std::u32string error_;
  int labelWidth_=0,minimumWidth_=310;
  std::u32string text(const char* key)const{return preferenceMessage(const_cast<IsometricSettingsDialog&>(*this),unicodeText(key));}
- std::u32string alignmentTip()const{auto result=text("isoViewSettings.forceLineAlignmentDescription");if(auto at=result.find(U"{step}");at!=std::u32string::npos)result.replace(at,6,unicodeText(iso::detail::number(draft_.stairStep)));return result;}
+ std::u32string alignmentTip()const{auto result=text("isoViewSettings.forceLineAlignmentDescription");if(auto at=result.find(U"{step}");at!=std::u32string::npos)result.replace(at,6,unicodeText(javascriptNumberToString(draft_.stairStep)));return result;}
  std::unique_ptr<ModalGeometryPreferences> geometry_;ui::Timer geometryTimer_{30,this};bool placing_=false;ui::TooltipManager* tips_;
  void rememberGeometry(){if(geometry_&&display())geometry_->remember(bounds(),display()->bounds());}
  void pumpGeometry(){if(!geometry_)return;if(!manager()->getCapture())rememberGeometry();geometry_->pump();if(!geometry_->error().empty()){error_=unicodeText(geometry_->error());invalidate();}}

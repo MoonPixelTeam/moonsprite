@@ -1,8 +1,8 @@
 #pragma once
 // Direct native port of legacy core/isometric.ts. UI/input integration is separate.
+#include "javascript_number_string.h"
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -71,15 +71,6 @@ inline std::optional<EdgeGeometry> edgeGeometry(Point anchor,Direction d,double 
  return EdgeGeometry{{anchor.x+(sx<0?-1:0),anchor.y+(sx<0?sy:0)},{vertex.x+(sx>0?-1:0),vertex.y+(sx>0?-sy:0)},vertex,delta};
 }
 // JS template-number spelling is also the lexical tie breaker for edge keys.
-inline std::string number(double n){
- if(n==0)return "0";if(std::isnan(n))return "NaN";if(std::isinf(n))return n<0?"-Infinity":"Infinity";
- char buffer[64];const auto encoded=std::to_chars(buffer,buffer+64,std::abs(n),std::chars_format::general);std::string raw(buffer,encoded.ptr);
- const auto e=raw.find('e');const int exponent=e==std::string::npos?0:std::stoi(raw.substr(e+1));const auto mantissa=raw.substr(0,e);const auto dot=mantissa.find('.');std::string digits=mantissa;if(dot!=std::string::npos)digits.erase(dot,1);
- int decimal=int(dot==std::string::npos?mantissa.size():dot)+exponent;while(digits.size()>1&&digits.front()=='0'){digits.erase(digits.begin());--decimal;}while(digits.size()>1&&digits.back()=='0')digits.pop_back();
- std::string out=n<0?"-":"";
- if(std::abs(n)>=1e-6&&std::abs(n)<1e21){if(decimal<=0)return out+"0."+std::string(-decimal,'0')+digits;if(decimal>=int(digits.size()))return out+digits+std::string(decimal-int(digits.size()),'0');return out+digits.substr(0,decimal)+"."+digits.substr(decimal);}
- out+=digits[0];if(digits.size()>1)out+="."+digits.substr(1);const auto scientific=decimal-1;return out+"e"+(scientific>=0?"+":"-")+std::to_string(std::abs(scientific));
-}
 inline double segmentDistance(Point p,Point a,Point b){
  const auto dx=b.x-a.x,dy=b.y-a.y,length=dx*dx+dy*dy;if(length<=0)return (p.x-a.x)*(p.x-a.x)+(p.y-a.y)*(p.y-a.y);
  const auto t=std::clamp(((p.x-a.x)*dx+(p.y-a.y)*dy)/length,0.,1.),nearestX=a.x+dx*t,nearestY=a.y+dy*t,x=p.x-nearestX,y=p.y-nearestY;return x*x+y*y;
@@ -89,7 +80,7 @@ inline std::optional<GridEdge> edgeAt(Point p,double step,GridOptions grid,doubl
  std::optional<GridEdge> nearest;double nearestDistance=std::numeric_limits<double>::infinity();
  for(double h=center-1;h<=center+1;++h){const auto x=o.x+h*width,baseY=o.y+h*period,vertical=round((p.y-baseY)/unit);
   for(double v=vertical-2;v<=vertical+2;++v)for(int slope:{-1,1}){const Point anchor{x,baseY+v*unit};const auto geometry=*edgeGeometry(anchor,slope>0?Direction::DownRight:Direction::UpRight,step,unit);
-   GridEdge edge{number(anchor.x)+":"+number(anchor.y)+":"+std::to_string(slope),geometry.start,geometry.pixelEnd,anchor,geometry.vertex};const auto distance=segmentDistance(p,edge.startVertex,edge.endVertex);if(distance>radius*radius)continue;
+   GridEdge edge{javascriptNumberToString(anchor.x)+":"+javascriptNumberToString(anchor.y)+":"+std::to_string(slope),geometry.start,geometry.pixelEnd,anchor,geometry.vertex};const auto distance=segmentDistance(p,edge.startVertex,edge.endVertex);if(distance>radius*radius)continue;
    const bool equal=std::abs(distance-nearestDistance)<1e-9,wanted=preferred&&edge.key==*preferred&&(!nearest||nearest->key!=*preferred);
    if(distance>nearestDistance&&!equal)continue;if(equal&&!wanted&&nearest&&edge.key>=nearest->key)continue;nearest=std::move(edge);nearestDistance=distance;
   }

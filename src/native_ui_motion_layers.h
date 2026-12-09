@@ -18,6 +18,27 @@ struct HostPaintClip final:ui::Property {
  std::function<gfx::Region(ui::Widget&,gfx::Region)> clip;
  HostPaintClip():ui::Property(key){}
 };
+// Directly restore a host's local background for a transparent child. The
+// host can decline when the child overlaps other content or the frame alpha.
+struct HostControlBackdrop final:ui::Property {
+ static constexpr const char* key="moonsprite.host-control-backdrop";
+ std::function<bool(ui::Widget&,ui::Graphics&,const gfx::Rect&)> paint;
+ HostControlBackdrop():ui::Property(key){}
+};
+inline constexpr const char* backdropPassthroughKey="moonsprite.backdrop-passthrough";
+inline bool paintControlBackdrop(ui::Widget& child,ui::Graphics& graphics){
+ const auto damage=graphics.getClipBounds().offset(child.bounds().origin());
+ if(damage.isEmpty())return false;
+ auto* branch=&child;
+ for(auto* parent=branch->parent();parent;branch=parent,parent=parent->parent()){
+  if(auto backdrop=std::dynamic_pointer_cast<HostControlBackdrop>(parent->getProperty(HostControlBackdrop::key)))
+   return backdrop->paint(*branch,graphics,damage);
+  if(!parent->hasProperty(backdropPassthroughKey)||!parent->bounds().contains(damage))return false;
+  for(auto* sibling:parent->children())
+   if(sibling!=branch&&sibling->bounds().intersects(damage)&&sibling->isVisible()&&!parentPainted(*sibling))return false;
+ }
+ return false;
+}
 class ScopedHostPaintClip {
  ui::Graphics& graphics_;
 public:

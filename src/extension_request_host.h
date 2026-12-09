@@ -31,13 +31,13 @@ inline RuntimeColor colorParam(const winrt::Windows::Data::Json::IJsonValue& val
   return int(std::round(std::clamp(number,0.,255.)));};return {channel(L"r"),channel(L"g"),channel(L"b"),channel(L"a")};
 }
 inline winrt::Windows::Data::Json::JsonObject colorSnapshot(const RuntimeColor& color){using namespace winrt::Windows::Data::Json;JsonObject result;result.Insert(L"r",JsonValue::CreateNumberValue(color.r));result.Insert(L"g",JsonValue::CreateNumberValue(color.g));result.Insert(L"b",JsonValue::CreateNumberValue(color.b));result.Insert(L"a",JsonValue::CreateNumberValue(color.a));return result;}
-struct ExportImageData {std::string src,digest,thumbnail;};
+struct ExportImageData {std::string src,digest,thumbnail;std::string mimeType="image/png";};
 struct WorkspaceServices {
  std::function<std::vector<ProjectSummary>()> projects;
  std::function<std::optional<ProjectSummary>()> active;
  std::function<void(const winrt::hstring&)> activate;
  std::function<ProjectSummary(const std::vector<std::uint8_t>&,const winrt::hstring&)> openImage;
- std::function<ExportImageData(const winrt::hstring&,std::uint64_t)> exportImage;
+ std::function<ExportImageData(const winrt::hstring&,std::uint64_t)> exportImage,exportAnimation;
  std::function<std::vector<LayerSummary>()> layers;
  std::function<std::vector<FrameSummary>()> frames;
  std::function<void()> undo,redo;
@@ -56,7 +56,7 @@ inline winrt::Windows::Data::Json::JsonObject projectSnapshot(const ProjectSumma
 struct HostServices {
  std::function<void(const winrt::hstring&)> notify;
  std::function<winrt::hstring()> readClipboard;
- std::function<void(const winrt::hstring&)> writeClipboard;
+ std::function<void(const winrt::hstring&)> writeClipboard,openExternal;
 };
 class RequestHost {
  HostServices services_;WorkspaceServices workspace_;DiagnosticServices diagnostics_;
@@ -139,6 +139,7 @@ public:
     if(!params.HasKey(L"message")||params.GetNamedValue(L"message").ValueType()!=JsonValueType::String)throw std::invalid_argument("参数 message 必须是字符串。");
     if(!services_.notify)throw std::runtime_error("Native extension notifications are not connected");const auto message=params.GetNamedString(L"message");services_.notify(winrt::hstring(message.data(),std::min<std::uint32_t>(message.size(),500)));
    }
+   else if(method=="ui.openExternal"){const auto url=params.GetNamedString(L"url");winrt::Windows::Foundation::Uri uri(url);if(uri.SchemeName()!=L"https"||uri.Host().empty()||!uri.UserName().empty()||!uri.Password().empty())throw std::invalid_argument("链接必须是 HTTPS 地址。");if(!services_.openExternal)throw std::runtime_error("External links unavailable");services_.openExternal(url);}
    else if(method=="ui.openSettings"){if(!extension_.hasSettings)throw std::invalid_argument("扩展未提供设置页面。");auto handlers=commandHandlers();if(!handlers.openSettings)throw std::runtime_error("Native extension settings are not connected");handlers.openSettings(extension_.id);}
    else if(method=="clipboard.readText"){if(!services_.readClipboard)throw std::runtime_error("Native clipboard is not connected");result=JsonValue::CreateStringValue(services_.readClipboard());}
    else if(method=="clipboard.writeText"){
@@ -158,8 +159,8 @@ public:
     if(e.code()!=credentialNotFound)throw;}
    }
    else if(method=="document.exportImage"){
-    if(!workspace_.active||!workspace_.exportImage)throw std::runtime_error("Native image export is not connected");auto project=workspace_.active();if(!project)throw std::runtime_error("请先打开工程。");
-    JsonObject image;const auto data=workspace_.exportImage(project->id,project->contentRevision);image.Insert(L"project",projectSnapshot(*project));image.Insert(L"src",JsonValue::CreateStringValue(winrt::to_hstring(data.src)));image.Insert(L"thumbnail",JsonValue::CreateStringValue(winrt::to_hstring(data.thumbnail)));image.Insert(L"sha256",JsonValue::CreateStringValue(winrt::to_hstring(data.digest)));image.Insert(L"mimeType",JsonValue::CreateStringValue(L"image/png"));result=image;
+    if(!workspace_.active||!workspace_.exportImage)throw std::runtime_error("Native image export is not connected");auto project=workspace_.active();if(params.HasKey(L"projectId")){project.reset();if(!workspace_.projects)throw std::runtime_error("Project lookup unavailable");const auto id=params.GetNamedString(L"projectId");for(const auto& candidate:workspace_.projects())if(candidate.id==id){project=candidate;break;}}if(!project)throw std::runtime_error("请先打开工程。");
+    if(params.HasKey(L"contentRevision")&&params.GetNamedNumber(L"contentRevision")!=double(project->contentRevision))throw std::runtime_error("工程在导出后已变化，请重新导出或手动发布。");JsonObject image;const bool animated=params.GetNamedString(L"format",L"png")==L"gif";if(animated&&!workspace_.exportAnimation)throw std::runtime_error("Animation export unavailable");const auto data=(animated?workspace_.exportAnimation:workspace_.exportImage)(project->id,project->contentRevision);image.Insert(L"project",projectSnapshot(*project));image.Insert(L"src",JsonValue::CreateStringValue(winrt::to_hstring(data.src)));image.Insert(L"thumbnail",JsonValue::CreateStringValue(winrt::to_hstring(data.thumbnail)));image.Insert(L"sha256",JsonValue::CreateStringValue(winrt::to_hstring(data.digest)));image.Insert(L"mimeType",JsonValue::CreateStringValue(winrt::to_hstring(data.mimeType)));result=image;
    }
    else if(method=="workspace.openImage"){
     if(!workspace_.openImage)throw std::runtime_error("Native image import is not connected");

@@ -27,6 +27,7 @@
 #include "stroke_pixel_lookup.h"
 #include "selection_tools.h"
 #include "smooth_brush.h"
+#include "universal_brush.h"
 #include "gradient_model.h"
 #include "shape_model.h"
 #include "symmetry_model.h"
@@ -302,6 +303,7 @@ public:
   void clearHistory();
   bool setHistoryPosition(std::size_t target);
   bool strokeActive()const{return active_||bool(freeSourceStroke_);}
+  bool applyUniversalBrush(const std::vector<std::size_t>&,UniversalBrushOptions,Pixel foreground,std::optional<std::chrono::steady_clock::time_point> started={});
   bool applySmoothBrush(const std::vector<std::size_t>& visited,int strength,std::optional<std::chrono::steady_clock::time_point> started={});
   class HistoryLabelScope {
     Document& owner_;std::u32string previous_;
@@ -561,6 +563,9 @@ public:
   bool outlinePixels(const struct OutlineSampling&,Pixel color,bool smartHue=false,double darkness=45,bool followOpacity=false,bool boundary=false,const std::vector<MaskSlotKey>& masks={},const std::function<bool()>& cancelled={});
   bool deleteSelectedPixels();bool cutPixels(std::optional<SelectionClipboard>& clipboard);
   bool beginFloatingPaste(const SelectionClipboard& clipboard,int x,int y);
+  bool canInsertTextInCurrentCel() const;
+  bool insertTextInCurrentCel(const TextCelData&,timeline::Surface);
+  bool insertRasterizedText(timeline::Surface);
   bool beginLayerTransform();
   bool beginSelectionContentMove(bool copy=false,bool allFrameLayers=false,int initialDx=0,int initialDy=0,std::optional<Point> tilemapSeed={},bool symmetryTranslation=false,bool symmetryScale=false,bool symmetryRotation=false,bool symmetryShear=false);
   bool nudgeSelectionContent(int dx,int dy,bool allFrameLayers=false);
@@ -742,6 +747,21 @@ public:
 private:
   friend struct AsepriteDocumentBuilder;
   SelectionPivotHistory selectionPivotHistory_;
+  struct TweenInsertion {
+    std::string layerId, afterFrameId;
+    int frameCount, duration;
+    bool autoCropCanvas, resizeResources, extendExistingLoops;
+    const char* celIdPrefix;
+    const char32_t* historyLabel;
+    // Between-frame tweens span the source endpoints. Transform tweens
+    // use the range of newly generated frames.
+    std::optional<std::pair<std::string,std::string>> loopEndpoints;
+  };
+  bool prepareTweenInsertion();
+  std::uint64_t tweenWorkingBytes(int frameCount) const;
+  bool insertTweenFrames(const TweenInsertion&,std::optional<TransformPoint>,
+    const RasterColorContext&,std::size_t remaining,
+    const std::function<CrossfadeTweenFrame(int,std::size_t&)>& generateFrame);
   MaskSelectionHistory maskSelectionHistory_;
   bool cropCanvasRegion(PixelRegion bounds,std::optional<TransformPoint> pivot);
   TilemapSelection tileSelection_;std::uint64_t nextTileId_=0;
@@ -1371,7 +1391,7 @@ private:
   std::optional<PaintCellMove> paintCellMove_;std::optional<SelectionMask> expandedPaintCellSelection(bool discreteFlip=false)const;
   repeat::Mode floatingRepeat_=repeat::Mode::Off;
   struct HybridFloatingPatch {std::uint64_t overlayRevision=0,contentRevision=0;repeat::Mode repeat=repeat::Mode::Off;std::map<std::string,std::vector<Pixel>> modified;std::map<std::size_t,std::vector<Pixel>> local;std::size_t bytes=0;};
-  struct FloatingPaste {mutable std::shared_ptr<const HybridFloatingPatch> hybridPatch;std::shared_ptr<FreeTileSelectionMove> freeTile;bool linkedCreate=false,linkedEdit=false,linkedHybrid=false;bool symmetryRotation=false;bool symmetryShear=false;bool symmetryScale=false;std::optional<SymmetryPixel> symmetryStart;SymmetryAxes symmetryAxes;SymmetryCenter symmetryCenter;std::string maskId;std::optional<std::vector<timeline::MaskSlot>> beforeMasks;SelectionClipboard source;SelectionTransform transform;int x=0,y=0;std::optional<SelectionMask> beforeSelection;bool clipboard=true,copy=true,rotSprite=false,tilemap=false;int sourceX=0,sourceY=0;std::vector<FloatingTarget> targets;std::string layerId,frameId;std::optional<timeline::State> beforeCelTimeline;TimelineSelection beforeTimelineSelection;std::vector<std::string> beforeSelectedFrames;bool sparse=false,restoredFromDeselect=false;std::size_t transientBytes=0;bool deferred=false;tiles::Mode tilemapMode=tiles::Mode::Create;std::optional<std::size_t> tilemapEditCell;std::shared_ptr<GradientPreview> tilemapPreview;};
+  struct FloatingPaste {mutable std::shared_ptr<const HybridFloatingPatch> hybridPatch;std::shared_ptr<FreeTileSelectionMove> freeTile;bool linkedCreate=false,linkedEdit=false,linkedHybrid=false;bool symmetryRotation=false;bool symmetryShear=false;bool symmetryScale=false;std::optional<SymmetryPixel> symmetryStart;SymmetryAxes symmetryAxes;SymmetryCenter symmetryCenter;std::string maskId;std::optional<std::vector<timeline::MaskSlot>> beforeMasks;SelectionClipboard source;SelectionTransform transform;int x=0,y=0;std::optional<SelectionMask> beforeSelection;bool clipboard=true,preserveSelection=false,copy=true,rotSprite=false,tilemap=false;int sourceX=0,sourceY=0;std::vector<FloatingTarget> targets;std::string layerId,frameId;std::optional<timeline::State> beforeCelTimeline;TimelineSelection beforeTimelineSelection;std::vector<std::string> beforeSelectedFrames;bool sparse=false,restoredFromDeselect=false;std::size_t transientBytes=0;bool deferred=false;tiles::Mode tilemapMode=tiles::Mode::Create;std::optional<std::size_t> tilemapEditCell;std::shared_ptr<GradientPreview> tilemapPreview;};
   bool beginMaskFloating(const SelectionClipboard&,int,int,bool,bool);
   bool beginMaskSelectionMove(bool,bool,int,int);
   void transformMaskFloating(const SelectionTransform&,bool);

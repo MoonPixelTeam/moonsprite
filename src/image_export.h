@@ -2,6 +2,7 @@
 #include "document.h"
 #include "export_protection.h"
 #include <filesystem>
+#include <functional>
 namespace moon {
 struct StaticImageExportOptions {int scalePercent=100;bool trim=false,selection=false,automatic=false;std::string layerId;bool trimCommon=false;ExportProtection protection=ExportProtection::Off;std::string sliceId;};
 struct StaticImageExport {int width=0,height=0;std::vector<Pixel> pixels;std::vector<std::uint8_t> png;bool indexed=false;};
@@ -24,4 +25,7 @@ void writeExportBytesAtomic(const std::filesystem::path& path,const std::vector<
 std::u32string staticLayerExportStem(const Document& document,const std::string& layerId);
 StaticImageExport encodeStaticImagePng(const Document& document,StaticImageExportOptions options={});
 void writeStaticImagePngAtomic(const std::filesystem::path& path,const StaticImageExport& image);
+// Returns false on cancellation. The original destination is retained until publication.
+bool writeStaticImagePngAtomic(const std::filesystem::path&,const Document&,StaticImageExportOptions,
+                               const std::function<bool()>& cancelled={});
 }

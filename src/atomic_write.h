@@ -37,10 +37,10 @@ public:
 // Narrow operation injection: the same production commit protocol is exercised
 // without constructing Editor or simulating a full/damaged user filesystem.
 // Operations capture native errors at the failed call. close/remove never throw.
-template<class Operations,class Chunk>
-void writeAtomicChunks(Operations& ops,const std::filesystem::path& target,
-                      const std::filesystem::path& temporary,Chunk&& chunk,
-                      std::uint64_t size,const AtomicWritePolicy& policy={}) {
+template<class Operations,class Produce>
+void writeAtomicGenerated(Operations& ops,const std::filesystem::path& target,
+                         const std::filesystem::path& temporary,Produce&& produce,
+                         const AtomicWritePolicy& policy={}) {
  using Handle=typename Operations::Handle;
  auto checked=[&](AtomicWriteStage stage,const char* action,auto&& work)->decltype(auto){
   try{return work();}catch(const std::system_error& failure){throw AtomicWriteError(stage,failure.code(),action,policy,target,temporary);}
@@ -49,18 +49,31 @@ void writeAtomicChunks(Operations& ops,const std::filesystem::path& target,
  std::optional<Handle> file;
  file=checked(AtomicWriteStage::Create,policy.create,[&]{return ops.create(temporary);});
  try{
-  for(std::uint64_t offset=0;offset<size;){const auto count=std::size_t(std::min<std::uint64_t>(1024*1024,size-offset));
+  std::uint64_t offset=0;
+  produce([&](const std::uint8_t* bytes,std::size_t count){
    checked(AtomicWriteStage::Write,policy.write,[&]{
-    const auto written=ops.write(*file,chunk(offset,count),count);
+    const auto written=ops.write(*file,bytes,count);
     if(written!=count)throw std::system_error(std::error_code(29,std::system_category())); // ERROR_WRITE_FAULT
    });
    offset+=count;if(policy.afterChunk)policy.afterChunk(offset);
-  }
+  });
   checked(AtomicWriteStage::Flush,policy.flush,[&]{ops.flush(*file);});
   ops.close(*file);file.reset();
   if(policy.beforeReplace)policy.beforeReplace(temporary);
   checked(AtomicWriteStage::Replace,policy.replace,[&]{ops.replace(temporary,target);});
  }catch(...){if(file)ops.close(*file);ops.remove(temporary);throw;}
+}
+template<class Operations,class Chunk>
+void writeAtomicChunks(Operations& ops,const std::filesystem::path& target,
+                       const std::filesystem::path& temporary,Chunk&& chunk,
+                       std::uint64_t size,const AtomicWritePolicy& policy={}) {
+ writeAtomicGenerated(ops,target,temporary,[&](const auto& write){
+  for(std::uint64_t offset=0;offset<size;){
+   const auto count=std::size_t(std::min<std::uint64_t>(1024*1024,size-offset));
+   write(chunk(offset,count),count);
+   offset+=count;
+  }
+ },policy);
 }
 // The byte-array adapter shares the exact same atomic publication protocol.
 template<class Operations>

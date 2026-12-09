@@ -61,20 +61,20 @@ Bytes browserPng(const Bytes& input){
  }
  need(data&&input.size()-pos>=8,"Incomplete PNG image");const std::uint8_t end[]{0,0,0,0,73,69,78,68,174,66,96,130};out.insert(out.end(),std::begin(end),std::end(end));return out;
 }
-void finishRaster(Preview& out,std::vector<std::uint32_t>& pixels,int width,int height,bool webp){
+void finishRaster(Preview& out,std::vector<std::uint32_t>& pixels,int width,int height,bool webp,bool folderCover){
  // Canvas premultiplies once; use integer nearest rounding for browser parity.
  if(!webp)for(auto& p:pixels){const unsigned alpha=p>>24;unsigned value=alpha<<24;for(int c=0;c<3;++c)value|=((((p>>(c*8))&255)*alpha+127)/255)<<(c*8);p=value;}
- const auto scale=std::min(1.0,512.0/std::max(width,height));out.previewWidth=std::max(1,int(std::lround(width*scale)));out.previewHeight=std::max(1,int(std::lround(height*scale)));
+ const auto scale=std::min(1.0,(folderCover?192.0:512.0)/std::max(width,height));out.previewWidth=std::max(1,int(std::lround(width*scale)));out.previewHeight=std::max(1,int(std::lround(height*scale)));
  auto image=SkImages::RasterFromPixmapCopy(SkPixmap(SkImageInfo::Make(width,height,kRGBA_8888_SkColorType,kPremul_SkAlphaType,nullptr),pixels.data(),width*4));
  auto canvas=SkSurfaces::Raster(SkImageInfo::Make(out.previewWidth,out.previewHeight,kRGBA_8888_SkColorType,kPremul_SkAlphaType,nullptr));need(bool(image)&&bool(canvas),"Cannot allocate preview canvas");
  // Resolve exact nearest-neighbor ties toward the preceding source pixel,
  // matching software DOMCanvas at 1072x160 ->512x76 (oracle case120).
- canvas->getCanvas()->scale(std::nextafter(float(double(out.previewWidth)/width),1.0f),std::nextafter(float(double(out.previewHeight)/height),1.0f));canvas->getCanvas()->drawImage(image,0,0,SkSamplingOptions(),nullptr);
+ canvas->getCanvas()->scale(std::nextafter(float(double(out.previewWidth)/width),1.0f),std::nextafter(float(double(out.previewHeight)/height),1.0f));canvas->getCanvas()->drawImage(image,0,0,SkSamplingOptions(folderCover&&scale<1?SkFilterMode::kLinear:SkFilterMode::kNearest),nullptr);
  out.pixels.resize(std::size_t(out.previewWidth)*out.previewHeight);need(canvas->readPixels(SkImageInfo::Make(out.previewWidth,out.previewHeight,kRGBA_8888_SkColorType,kUnpremul_SkAlphaType,nullptr),out.pixels.data(),out.previewWidth*4,0,0),"Cannot sample preview");
  if(!out.width){out.width=width;out.height=height;}
 }
-void decode(Preview& out,const Bytes& source,bool=false){
- if(pngHasAnimationControl(source.data(),source.size())){auto animation=readPngAnimation(SkData::MakeWithCopy(source.data(),source.size()));if(animation){PngAnimationPlayer player(std::move(*animation));int width=int(player.width()),height=int(player.height());checkSize(width,height);std::vector<std::uint32_t> pixels;player.pixels(pixels);orientImageRgba(pixels,width,height,browserPngOrientation(source.data(),source.size()));finishRaster(out,pixels,width,height,false);return;}}
+void decode(Preview& out,const Bytes& source,bool folderCover=false){
+ if(pngHasAnimationControl(source.data(),source.size())){auto animation=readPngAnimation(SkData::MakeWithCopy(source.data(),source.size()));if(animation){PngAnimationPlayer player(std::move(*animation));int width=int(player.width()),height=int(player.height());checkSize(width,height);std::vector<std::uint32_t> pixels;player.pixels(pixels);orientImageRgba(pixels,width,height,browserPngOrientation(source.data(),source.size()));finishRaster(out,pixels,width,height,false,folderCover);return;}}
  const bool png=SkPngDecoder::IsPng(source.data(),source.size());const Bytes normalized=png?browserPng(source):Bytes{};const Bytes& bytes=png?normalized:source;
  auto data=SkData::MakeWithoutCopy(bytes.data(),bytes.size());SkCodec::Result status;
  std::unique_ptr<SkCodec> codec;
@@ -97,43 +97,50 @@ void decode(Preview& out,const Bytes& source,bool=false){
  }
  if(SkJpegDecoder::IsJpeg(bytes.data(),bytes.size()))orientImageRgba(pixels,width,height,int(codec->getOrigin()));
  if(png)orientImageRgba(pixels,width,height,browserPngOrientation(source.data(),source.size()));
- finishRaster(out,pixels,width,height,webp);
+ finishRaster(out,pixels,width,height,webp,folderCover);
 }
 void encode(Preview& out){out.png=encodeRgbaImagePng(out.previewWidth,out.previewHeight,out.pixels).png;}
 std::mutex& fallbackMutex(){static std::mutex mutex;return mutex;}
 std::mutex& diskMutex(){static std::mutex mutex;return mutex;}
 std::string cacheName(const std::string& path){std::uint64_t value=14695981039346656037ull;for(unsigned char c:path){value^=c;value*=1099511628211ull;}std::ostringstream out;out<<std::hex<<value;return out.str();}
 }
-Preview readPreview(const Project& record,const std::filesystem::path& cacheDirectory,const std::function<bool()>& canceled){
+static Preview readPreview(const Project& record,const std::filesystem::path& cacheDirectory,const std::function<bool()>& canceled,bool folderCover){
  auto checkCanceled=[&]{if(canceled())throw std::runtime_error("Project preview canceled");};checkCanceled();Apartment apartment;const auto logical=std::filesystem::u8path(record.path);const auto file=record.previewIdentity.compare(0,9,std::string("recovery\0",9))==0?project::resolveRecoveryPayload(logical.parent_path(),logical.stem().u8string()):logical;const auto sourceSize=std::filesystem::file_size(file);const auto sourceTime=std::filesystem::last_write_time(file).time_since_epoch().count();const auto base=cacheDirectory/cacheName(record.path);auto metadata=base;metadata+=".txt";auto pngFile=base;pngFile+=".png";
+ const char* cacheVersion=folderCover?"moon-folder-cover-v1":"moon-preview-v7";
  Preview result;
  // Keep only paired file IO under the shared lock; independent image decodes
  // must not serialize all three preview workers on a warm disk cache.
- if(!cacheDirectory.empty())try{std::lock_guard<std::mutex> lock(diskMutex());std::ifstream in(metadata,std::ios::binary);std::string version,path,mode;std::uintmax_t size=0;long long time=0;int width=0,height=0;if(in>>version>>std::quoted(path)>>size>>time>>width>>height>>mode&&version=="moon-preview-v7"&&path==record.path&&size==sourceSize&&time==sourceTime&&width>0&&height>0&&(mode=="rgba"||mode=="indexed"||mode=="grayscale")){result.width=width;result.height=height;result.colorMode=mode;result.png=readBytes(pngFile,32u*1024u*1024u);}}catch(...){result={};}
+ if(!cacheDirectory.empty())try{std::lock_guard<std::mutex> lock(diskMutex());std::ifstream in(metadata,std::ios::binary);std::string version,path,mode;std::uintmax_t size=0;long long time=0;int width=0,height=0;if(in>>version>>std::quoted(path)>>size>>time>>width>>height>>mode&&version==cacheVersion&&path==record.path&&size==sourceSize&&time==sourceTime&&width>0&&height>0&&(mode=="rgba"||mode=="indexed"||mode=="grayscale")){result.width=width;result.height=height;result.colorMode=mode;result.png=readBytes(pngFile,32u*1024u*1024u);}}catch(...){result={};}
  checkCanceled();
  auto checkSource=[&]{need(std::filesystem::file_size(file)==sourceSize&&std::filesystem::last_write_time(file).time_since_epoch().count()==sourceTime,"Preview source changed during read");};
  if(!result.png.empty()){
-  try{decode(result,result.png);}catch(...){result={};}
+  try{decode(result,result.png,folderCover);}catch(...){result={};}
   checkCanceled();checkSource();
   if(!result.png.empty())return result;
  }
  const auto extension=imageFileExtension(logical);const auto source=readBytes(file,project::Limits{}.archiveBytes);checkCanceled();
- if(hasGifSignature(source.data(),source.size())){decode(result,source);encode(result);}
+ if(hasGifSignature(source.data(),source.size())){decode(result,source,folderCover);encode(result);}
  else if(extension==L".moonsprite"||(extension==L".bak"&&imageFileExtension(file.parent_path()/file.filename().wstring().substr(0,file.filename().wstring().size()-4))==L".moonsprite")){
   auto bytes=std::make_shared<const Bytes>(source);project::Archive archive(bytes);auto manifest=archive.read("manifest.json",project::Limits{}.manifestBytes);using namespace winrt::Windows::Data::Json;JsonObject root;need(JsonObject::TryParse(winrt::to_hstring(std::string(manifest.begin(),manifest.end())),root),"Cannot read project preview metadata");auto document=root.GetNamedObject(L"document");auto dimension=[&](const wchar_t* name){double value=document.GetNamedNumber(name);need(std::isfinite(value)&&value>=1&&std::floor(value)==value&&value<=2147483647,"Invalid project preview dimensions");return int(value);};result.width=dimension(L"width");result.height=dimension(L"height");result.colorMode=winrt::to_string(document.GetNamedString(L"colorMode"));need(result.colorMode=="rgba"||result.colorMode=="indexed"||result.colorMode=="grayscale","Invalid project preview color mode");
-  if(archive.entries().count("preview.png")){result.png=archive.read("preview.png",32u*1024u*1024u);need(!result.png.empty(),"Project preview is empty");decode(result,result.png);}
-  else{std::lock_guard<std::mutex> lock(fallbackMutex());checkCanceled();auto imported=project::prepareEditableImport(project::readProjectManifest(bytes));auto document=project::createEditableDocument(std::move(imported));result.png=project::encodeProjectPreview(document);decode(result,result.png);}
+  if(archive.entries().count("preview.png")){result.png=archive.read("preview.png",32u*1024u*1024u);need(!result.png.empty(),"Project preview is empty");decode(result,result.png,folderCover);}
+  else{std::lock_guard<std::mutex> lock(fallbackMutex());checkCanceled();auto imported=project::prepareEditableImport(project::readProjectManifest(bytes));auto document=project::createEditableDocument(std::move(imported));result.png=project::encodeProjectPreview(document);decode(result,result.png,folderCover);}
  }else{
   std::lock_guard<std::mutex> lock(fallbackMutex());checkCanceled();
-  if(extension==L".ase"||extension==L".aseprite"||extension==L".psd"){auto document=extension==L".psd"?decodePsd(source,file.stem().u32string()):documentFromAseprite(decodeAseprite(source,file.stem().u32string()));result.width=document.width();result.height=document.height();result.png=project::encodeProjectPreview(document);decode(result,result.png);}
-  else{decode(result,source,extension==L".webp"&&!hasGifSignature(source.data(),source.size()));encode(result);}
+  if(extension==L".ase"||extension==L".aseprite"||extension==L".psd"){auto document=extension==L".psd"?decodePsd(source,file.stem().u32string()):documentFromAseprite(decodeAseprite(source,file.stem().u32string()));result.width=document.width();result.height=document.height();result.png=project::encodeProjectPreview(document);decode(result,result.png,folderCover);}
+  else{decode(result,source,folderCover);encode(result);}
  }
  checkCanceled();checkSource();
  if(!cacheDirectory.empty()){
   std::lock_guard<std::mutex> lock(diskMutex());checkCanceled();
-  try{std::filesystem::create_directories(cacheDirectory);writeExportBytesAtomic(pngFile,result.png);std::ostringstream text;text<<"moon-preview-v7\n"<<std::quoted(record.path)<<' '<<sourceSize<<' '<<sourceTime<<' '<<result.width<<' '<<result.height<<' '<<result.colorMode<<'\n';const auto value=text.str();writeExportBytesAtomic(metadata,{value.begin(),value.end()});}catch(...){}
+  try{std::filesystem::create_directories(cacheDirectory);writeExportBytesAtomic(pngFile,result.png);std::ostringstream text;text<<cacheVersion<<'\n'<<std::quoted(record.path)<<' '<<sourceSize<<' '<<sourceTime<<' '<<result.width<<' '<<result.height<<' '<<result.colorMode<<'\n';const auto value=text.str();writeExportBytesAtomic(metadata,{value.begin(),value.end()});}catch(...){}
  }
  checkCanceled();checkSource();
  return result;
+}
+Preview readPreview(const Project& record,const std::filesystem::path& cache,const std::function<bool()>& canceled){
+ return readPreview(record,cache,canceled,false);
+}
+Preview readFolderCover(const Project& record,const std::filesystem::path& cache,const std::function<bool()>& canceled){
+ return readPreview(record,cache,canceled,true);
 }
 }

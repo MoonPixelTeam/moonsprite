@@ -9,7 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-namespace ui {class Graphics;}
+namespace ui {class Display;class Graphics;class Widget;}
 namespace moon {
 struct Skin;
 struct ControlUnderlay final:ui::Property {
@@ -18,6 +18,7 @@ struct ControlUnderlay final:ui::Property {
  explicit ControlUnderlay(decltype(paint) value):ui::Property(key),paint(std::move(value)){}
 };
 gfx::Region dialogFrameUnderlay(const Skin& skin,const gfx::Rect& frame,const gfx::Region& damage);
+gfx::Region dialogFrameUnderlay(const Skin& skin,const gfx::Rect& frame,const gfx::Region& damage,const char* material);
 
 // The frame material supplies its alpha coverage. Other windows retain the
 // LAF transparent replay, including windows whose contents paint their shell.
@@ -39,6 +40,17 @@ public:
  }
  ~ScopedGeometryDamage(){current()=previous_;}
  static bool covers(const gfx::Rect& rect){const auto* scope=current();return scope&&scope->area_.contains(rect);}
+};
+// Shared by native windows and editor-hosted modal/column surfaces. The
+// caller supplies the visible regions in display coordinates before and after.
+class SurfaceTranslation {
+ ui::Display* display_;
+ gfx::Region reusable_;
+public:
+ SurfaceTranslation(ui::Display* display,gfx::Region before,bool reuse=true);
+ void exclude(const gfx::Region& region){reusable_-=region;}
+ void excludeDirty(ui::Widget& widget);
+ gfx::Region repaint(const gfx::Region& after,gfx::Point movement,bool* copied=nullptr);
 };
 struct NativeRepaintProfile {
  struct Entry {unsigned long long calls=0;double total=0,self=0,max=0;};

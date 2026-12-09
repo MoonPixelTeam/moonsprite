@@ -3,7 +3,7 @@
   "apiVersion": "1.0.0",
   "id": "community.moonpx.daily",
   "name": "moonpx 社区生态",
-  "version": "1.1.4",
+  "version": "1.2.1",
   "description": "查看昨日最佳作品、浏览器授权登录和发布当前作品。登录与发布当前连接测试站。",
   "runtime": {
     "entry": "runtime.html",
@@ -18,7 +18,8 @@
       "workspace.write",
       "document.read",
       "credentials",
-      "menus"
+      "menus",
+      "events"
     ],
     "resources": {
       "daily-window": "window.html",
@@ -27,29 +28,54 @@
   },
   "commands": [
     {
+      "id": "publish",
+      "name": "发布作品至社区",
+      "runtimeEvent": "publish"
+    },
+    {
       "id": "daily-best",
       "name": "昨日最佳作品",
       "runtimeEvent": "daily-best"
     },
     {
-      "id": "account",
-      "name": "登陆社区账号",
-      "runtimeEvent": "account"
+      "id": "weekly-best",
+      "name": "上周最佳作品",
+      "runtimeEvent": "weekly-best"
     },
     {
-      "id": "publish",
-      "name": "发布作品至社区",
-      "runtimeEvent": "publish"
+      "id": "monthly-best",
+      "name": "上月最佳作品",
+      "runtimeEvent": "monthly-best"
+    },
+    {
+      "id": "tutorials",
+      "name": "创作教程（链接）",
+      "runtimeEvent": "tutorials"
+    },
+    {
+      "id": "palettes",
+      "name": "社区色板（链接）",
+      "runtimeEvent": "palettes"
+    },
+    {
+      "id": "settings",
+      "name": "扩展设置（未登录）",
+      "runtimeEvent": "settings"
     }
   ],
   "topMenus": [
     {
       "id": "moonpx",
-      "name": "moonpx",
+      "name": "MoonPx",
       "position": "before:help",
       "commands": [
+        "publish",
         "daily-best",
-        "publish"
+        "weekly-best",
+        "monthly-best",
+        "tutorials",
+        "palettes",
+        "settings"
       ]
     }
   ]

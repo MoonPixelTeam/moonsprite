@@ -27,6 +27,12 @@ public:
 };
 struct Skin;
 class PixelButton;
+// A transparent clip container whose background belongs to its host.
+class PixelViewport : public ui::Widget {
+public:
+  PixelViewport();
+  void onResize(ui::ResizeEvent& event) override;
+};
 // 1x logical pixels: Fusion 10px plus balanced vertical breathing room.
 struct UiSpacing {
   static constexpr int related=2,group=6,padding=6,labelHeight=10;
@@ -70,16 +76,22 @@ struct ColumnChrome {
 // title row, and their top/bottom breathing room is always two skin pixels.
 // All form measurements are in local logical pixels. The same values drive
 // paint, child placement, preferred height and the resize floor.
+gfx::Border menuPopupContentInsets(const Skin& skin);
+int menuPopupRowHeight();
+void drawMenuRowMaterial(ui::Widget&,ui::Graphics&,const Skin&,gfx::Rect,bool highlighted);
+ui::Window* canvasCursorPopup(ui::Manager&,gfx::Point screen);
 struct DialogLayout {
   static constexpr int inset=UiSpacing::padding,gap=UiSpacing::related,group=UiSpacing::group;
+  // dialog_frame sides are 2px, bottom is 4px: equal 4px visible clearance.
+  static constexpr int footerInset=8;
   static constexpr int bodyTop=FloatingColumnChrome::headerHeight+inset;
   static constexpr int rowStep=textControlHeight+gap;
   static constexpr int fieldStep=UiSpacing::labelHeight+gap+textControlHeight+group;
   static constexpr int label(int index=0){return bodyTop+index*fieldStep;}
   static constexpr int field(int index=0){return label(index)+UiSpacing::labelHeight+gap;}
   static constexpr int row(int index=0){return bodyTop+index*rowStep;}
-  static constexpr int footer(int height){return height-inset-textControlHeight;}
-  static constexpr int fit(int contentBottom){return contentBottom+group+textControlHeight+inset;}
+  static constexpr int footer(int height){return height-footerInset-textControlHeight;}
+  static constexpr int fit(int contentBottom){return contentBottom+group+textControlHeight+footerInset;}
   static gfx::Rect body(gfx::Rect r){return {r.x+inset,r.y+bodyTop,std::max(0,r.w-2*inset),std::max(0,footer(r.h)-group-bodyTop)};}
   static int centeredInkY(const PixelFont& font,const std::u32string& text,int top,int height){const auto ink=font.inkBounds(text);return top+(height-ink.h)/2-ink.y;}
 };
@@ -99,13 +111,17 @@ struct PanelChromeLayout {
 class PixelPopupWindow : public ui::PopupWindow {
 public:
   using ui::PopupWindow::PopupWindow;
+  PixelPopupWindow(const Skin& skin,const char* material,const std::string& text,ClickBehavior click,EnterBehavior enter);
   void setBounds(const gfx::Rect& rect);
   // Physical display pixels; concrete dialogs supply their content-based floor.
   virtual gfx::Size minimumDialogSize(int) const {return {1,1};}
   virtual const char* geometryCursor(gfx::Point) const;
   bool processDialogGeometry(ui::Message* msg);
   bool onProcessMessage(ui::Message* msg) override;
+protected:
+  void useSurfaceBackdrop(const Skin& skin,std::function<const char*()> material);
 private:
+  void applyGeometry(const gfx::Rect& rect);
   int geometryDrag_=0;
   gfx::Point geometryOrigin_;
   gfx::Rect geometryBefore_;
@@ -153,8 +169,7 @@ public:
   void useMenuFrame();
   PixelDialog(const Skin& skin, const std::string& text,
               ClickBehavior click=ClickBehavior::DoNothingOnClick,
-              EnterBehavior enter=EnterBehavior::DoNothingOnEnter)
-    :PixelPopupWindow(text,click,enter),dialogSkin_(skin){}
+              EnterBehavior enter=EnterBehavior::DoNothingOnEnter);
   gfx::Size minimumDialogSize(int physicalWidth) const override=0;
   void onPaint(ui::PaintEvent& ev) final;
   virtual void paintDialogContents(ui::PaintEvent& ev)=0;
@@ -272,10 +287,13 @@ public:
   bool translucent() const {return materialOpacity_<255 || materialHoverOpacity_<255;}
   void setDockBounds(gfx::Rect track); // Share one base-pixel edge with the adjacent content.
   void configure(int total,int page,int value);
+  void scrollWheelBy(int steps);
   gfx::Rect thumbBounds(); // Physical display coordinates for paint and hover.
   void onPaint(ui::PaintEvent& ev) override;
   bool onProcessMessage(ui::Message* msg) override;
 };
+// Resolve nested action controls before host movement/cursor handling.
+bool nativeActionOwnsPoint(ui::Widget* hit,gfx::Point point);
 class PixelEntry : public ui::Entry {
   const PixelFont& font_;const Skin& skin_;
   bool scrubbing_=false;

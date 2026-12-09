@@ -1,5 +1,6 @@
 #include "frame_png_export.h"
 #include "layer_compositor.h"
+#include "image_export_prepare.h"
 #include <cwctype>
 namespace moon {
 std::u32string withExportExtension(std::u32string name,const std::u32string& extension){
@@ -18,16 +19,54 @@ std::optional<std::vector<std::filesystem::path>> planFrameSequencePaths(const s
  const std::u32string extension=format==FrameSequenceFormat::Jpeg?U".jpg":format==FrameSequenceFormat::Svg?U".svg":format==FrameSequenceFormat::Ico?U".ico":format==FrameSequenceFormat::Bmp?U".bmp":U".png";stem=framePngExportStem(std::move(stem));const auto digits=std::max<std::size_t>(3,std::to_string(count).size());std::vector<std::filesystem::path> paths;for(std::size_t i=0;i<count;++i){auto n=std::to_string(i+1);n.insert(0,digits-n.size(),'0');paths.push_back(directory/std::filesystem::path(stem+U"-"+std::u32string(n.begin(),n.end())+extension));}return resolveExportDestinations(std::move(paths),resolve);
 }
 std::optional<std::vector<std::filesystem::path>> planFramePngPaths(const std::filesystem::path& directory,std::u32string stem,std::size_t count,const ExportConflictResolver& resolve,bool bmp){return planFrameSequencePaths(directory,std::move(stem),count,resolve,bmp?FrameSequenceFormat::Bmp:FrameSequenceFormat::Png);}
-static StaticImageExport prepareFrameRaster(const Document& d,const std::string& frameId,const FramePngExportOptions& o){
+namespace {
+struct FrameRasterSource {
+ std::vector<Pixel> pixels;
+ int x=0,y=0,width=0,height=0;
+};
+FrameRasterSource compositeFrame(const Document& d,const std::string& frameId,const FramePngExportOptions& o){
  const RasterColorContext colors(d.palette().entries,d.palette().order(),d.colorMode(),d.pixelFormat());
  int x0=0,y0=0,w=d.width(),h=d.height();auto pixels=compositeNormalRegion(d.timeline(),frameId,{0,0,w,h},{},nullptr,0,0,0,false,{},{},nullptr,nullptr,&colors);
  if(o.frames.trim||o.frames.trimCommon){int left=w,top=h,right=-1,bottom=-1;for(int y=0;y<h;++y)for(int x=0;x<w;++x)if(pixels[std::size_t(y)*w+x]>>24){left=std::min(left,x);top=std::min(top,y);right=std::max(right,x);bottom=std::max(bottom,y);}if(right>=0){x0=left;y0=top;w=right-left+1;h=bottom-top+1;}}
- const int percent=std::clamp(o.frames.scalePercent,1,6400),outW=std::max(1,int(std::floor(w*percent/100.0+.5))),outH=std::max(1,int(std::floor(h*percent/100.0+.5)));if(std::uint64_t(outW)*outH>64*1024*1024)throw std::runtime_error("PNG exceeds native export memory budget");std::vector<Pixel> scaled(std::size_t(outW)*outH);for(int y=0;y<outH;++y)for(int x=0;x<outW;++x)scaled[std::size_t(y)*outW+x]=pixels[std::size_t(y0+std::uint64_t(y)*h/outH)*d.width()+x0+std::uint64_t(x)*w/outW];StaticImageExport out;out.width=outW;out.height=outH;out.pixels=std::move(scaled);protectExportPixels(out.pixels,outW,outH,percent,o.frames.protection);return out;
+ return {std::move(pixels),x0,y0,w,h};
+}
+StaticImageExport prepareFrameRaster(const Document& d,const std::string& frameId,const FramePngExportOptions& o){
+ auto source=compositeFrame(d,frameId,o);
+ const int x0=source.x,y0=source.y,w=source.width,h=source.height;
+ const auto& pixels=source.pixels;
+ const int percent=std::clamp(o.frames.scalePercent,1,6400),outW=std::max(1,int(std::floor(w*percent/100.0+.5))),outH=std::max(1,int(std::floor(h*percent/100.0+.5)));if(std::uint64_t(outW)*outH>64*1024*1024)throw std::runtime_error("Image exceeds native export memory budget");std::vector<Pixel> scaled(std::size_t(outW)*outH);for(int y=0;y<outH;++y)for(int x=0;x<outW;++x)scaled[std::size_t(y)*outW+x]=pixels[std::size_t(y0+std::uint64_t(y)*h/outH)*d.width()+x0+std::uint64_t(x)*w/outW];StaticImageExport out;out.width=outW;out.height=outH;out.pixels=std::move(scaled);protectExportPixels(out.pixels,outW,outH,percent,o.frames.protection);return out;
+}
 }
 JpegImageExport encodeFrameJpeg(const Document& d,const std::string& id,const FramePngExportOptions& o){auto r=prepareFrameRaster(d,id,o);return encodeImageJpeg(r.width,r.height,r.pixels);}
 StaticImageExport encodeFramePng(const Document& d,const std::string& id,const FramePngExportOptions& o){auto r=prepareFrameRaster(d,id,o);return encodeImagePng(r.width,r.height,std::move(r.pixels),o.automatic);}
 BmpImageExport encodeFrameBmp(const Document& d,const std::string& id,const FramePngExportOptions& o){auto r=prepareFrameRaster(d,id,o);return {r.width,r.height,encodeImageBmp(r.width,r.height,r.pixels)};}
 SvgImageExport encodeFrameSvg(const Document& d,const std::string& id,const FramePngExportOptions& o){auto r=prepareFrameRaster(d,id,o);return {r.width,r.height,encodeImageSvg(r.width,r.height,r.pixels)};}
 IcoImageExport encodeFrameIco(const Document& d,const std::string& id,const FramePngExportOptions& o){auto r=prepareFrameRaster(d,id,o);return encodeImageIco(r.width,r.height,r.pixels);}
-std::size_t writeFramePngSequence(const Document& d,const FramePngExportOptions& o,const std::vector<std::filesystem::path>& paths,const std::function<bool()>& cancelled,const std::function<void(std::size_t,std::size_t)>& progress){if(int(o.bmp)+int(o.ico)+int(o.svg)+int(o.jpeg)>1)throw std::invalid_argument("Ambiguous frame sequence format");auto ids=framePngExportFrameIds(d.timeline().state(),o);if(ids.size()!=paths.size())throw std::invalid_argument("Frame export destination mismatch");std::size_t written=0;for(std::size_t i=0;i<ids.size();++i){if(cancelled&&cancelled())return written;auto bytes=o.jpeg?encodeFrameJpeg(d,ids[i],o).bytes:o.svg?encodeFrameSvg(d,ids[i],o).bytes:o.ico?encodeFrameIco(d,ids[i],o).bytes:o.bmp?encodeFrameBmp(d,ids[i],o).bytes:encodeFramePng(d,ids[i],o).png;if(cancelled&&cancelled())return written;writeExportBytesAtomic(paths[i],bytes);++written;if(progress)progress(written,ids.size());if(cancelled&&cancelled())return written;}return written;}
+std::size_t writeFramePngSequence(const Document& d,const FramePngExportOptions& o,
+ const std::vector<std::filesystem::path>& paths,const std::function<bool()>& cancelled,
+ const std::function<void(std::size_t,std::size_t)>& progress){
+ const int otherFormats=int(o.bmp)+int(o.ico)+int(o.svg)+int(o.jpeg);
+ if(otherFormats>1)throw std::invalid_argument("Ambiguous frame sequence format");
+ const auto ids=framePngExportFrameIds(d.timeline().state(),o);
+ if(ids.size()!=paths.size())throw std::invalid_argument("Frame export destination mismatch");
+ std::size_t written=0;
+ for(std::size_t i=0;i<ids.size();++i){
+  if(cancelled&&cancelled())break;
+  if(!otherFormats){
+   const auto source=compositeFrame(d,ids[i],o);
+   const auto* first=source.pixels.data()+std::size_t(source.y)*d.width()+source.x;
+   if(!writeScaledPngAtomic(paths[i],first,source.width,source.height,d.width(),
+                            o.frames.scalePercent,o.frames.protection,o.automatic,cancelled))break;
+  }else{
+   const auto bytes=o.jpeg?encodeFrameJpeg(d,ids[i],o).bytes:
+                    o.svg?encodeFrameSvg(d,ids[i],o).bytes:
+                    o.ico?encodeFrameIco(d,ids[i],o).bytes:encodeFrameBmp(d,ids[i],o).bytes;
+   if(cancelled&&cancelled())break;
+   writeExportBytesAtomic(paths[i],bytes);
+  }
+  ++written;
+  if(progress)progress(written,ids.size());
+ }
+ return written;
+}
 }

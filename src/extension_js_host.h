@@ -33,6 +33,8 @@ public:
  }
  bool acceptsFile(const std::string& path)const{return drops_.accepts(path);}
  void routeFiles(std::vector<std::string> paths,std::function<void(std::vector<std::string>)> complete){dropSession_->route(std::move(paths),std::move(complete));}
+ std::vector<ExportDialogOption> exportOptions()const{std::vector<ExportDialogOption> result;for(const auto& item:entries_)if(item.second.session&&item.second.session->active())for(const auto& option:item.second.session->exportOptions())result.push_back(option);return result;}
+ void setExportOption(const std::string& owner,const std::string& id,bool value){if(auto found=entries_.find(owner);found!=entries_.end()&&found->second.session)found->second.session->setExportOption(id,value);}
  void publish(const RuntimeEvent& event){registry_.broadcast(event);}
  bool observesEditor()const{for(const auto& item:entries_)if(item.second.editorEvents&&item.second.session&&item.second.session->active())return true;return false;}
  void observeEditor(EditorSnapshot snapshot){editor_=std::move(snapshot);for(auto& item:entries_)if(item.second.session&&item.second.session->active())host_->editorChanged(item.second.session->token(),editor_);}

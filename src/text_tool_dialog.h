@@ -12,6 +12,7 @@
 #include "ui/close_event.h"
 #include "ui/tooltips.h"
 #include "text_cel_data.h"
+#include "selection_transform.h"
 #include "os/surface.h"
 #include "os/event.h"
 #include "os/event_queue.h"
@@ -76,37 +77,76 @@ public:
  void onPaint(ui::PaintEvent& event)override{PixelTextArea::onPaint(event);if(!value().empty())return;auto& g=*event.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());g.saveClip();g.clipRect({r.x+6,r.y+4,std::max(0,r.w-12),std::max(0,r.h-8)});font_.draw(g,textToolMessage(*this,U"输入文本，可使用换行"),r.x+6,r.y+4,skin_["muted"]);g.restoreClip();}
 };
 class TextToolDialog final:public PixelDialog {
- const PixelFont& font_;const Skin& skin_;TextFontService& fonts_;TextCelData value_;std::function<void(const TextCelData&,bool)> preview_;std::vector<TextFontOption> options_;PixelTextArea* text_;TextAreaResizeGrip* resizeGrip_=nullptr;int textAreaHeight_=40;PixelDropdown *family_,*align_,*layout_,*spacing_,*render_;std::vector<PixelEntry*> numbers_;PixelButton* color_=nullptr;std::unique_ptr<ColorEditorPopup> colorPopup_;PixelButton *ok_,*cancel_,*close_,*import_,*system_,*erase_;PixelSwitch* live_;bool live=true,accepted_=false,syncing_=false;std::u32string error_,fontMessage_;
+ const PixelFont& font_;const Skin& skin_;TextFontService& fonts_;TextCelData value_;std::function<void(const TextCelData&,bool)> preview_;std::vector<TextFontOption> options_;PixelTextArea* text_;TextAreaResizeGrip* resizeGrip_=nullptr;int textAreaHeight_=40;PixelDropdown *family_,*align_,*layout_,*spacing_,*render_;std::vector<PixelEntry*> numbers_;PixelButton* color_=nullptr;std::unique_ptr<ColorEditorPopup> colorPopup_;PixelButton *ok_,*cancel_,*close_,*import_,*system_,*erase_;PixelButton* createLayer_=nullptr;PixelSwitch* live_;bool live=true,accepted_=false,insert_=false,syncing_=false;std::u32string error_,fontMessage_;
  std::u32string text(const std::u32string& value)const{return textToolMessage(const_cast<TextToolDialog&>(*this),value);}
- int fieldWidth()const{int width=94;for(auto label:{U"字号",U"行间距",U"字间距",U"渲染",U"间距模式",U"对齐",U"布局",U"颜色",U"框宽",U"框高"})width=std::max(width,font_.measure(text(label))+8);for(auto label:{U"左对齐",U"居中",U"右对齐",U"自由文字",U"文字框",U"字体间距",U"实际间距",U"像素",U"平滑"})width=std::max(width,font_.measure(text(label))+24);return width;}
- bool editing_=false;ui::TooltipManager* tips_=nullptr;
+ int fieldWidth()const{int width=94;for(auto label:{U"字号",U"行间距",U"字间距",U"渲染",U"间距模式",U"对齐",U"布局",U"颜色"})width=std::max(width,font_.measure(text(label))+8);for(auto label:{U"左对齐",U"居中",U"右对齐",U"自由文字",U"文字框",U"字体间距",U"实际间距",U"像素",U"平滑"})width=std::max(width,font_.measure(text(label))+24);return width;}
+ bool editing_=false;bool canInsert_=false;ui::TooltipManager* tips_=nullptr;
+ int actionWidth(const PixelButton& button)const{return font_.measure(button.caption)+16;}
+ std::u32string creationAction(bool insert){
+  const auto language=preferencesLanguage(const_cast<TextToolDialog&>(*this));
+  const int locale=language?std::clamp(language->locale,0,8):0;
+  constexpr const char32_t* inserts[]{U"插入当前单元格",U"Insert into Current Cel",U"現在のセルに挿入",U"현재 셀에 삽입",U"Insérer dans la cellule active",U"In aktuelle Zelle einfügen",U"Insertar en la celda actual",U"Inserir na célula atual",U"Вставить в текущий кадр слоя"};
+  constexpr const char32_t* creates[]{U"创建文本图层",U"Create Text Layer",U"テキストレイヤーを作成",U"텍스트 레이어 만들기",U"Créer un calque de texte",U"Textebene erstellen",U"Crear capa de texto",U"Criar camada de texto",U"Создать текстовый слой"};
+  return insert?inserts[locale]:creates[locale];
+ }
+ void finish(bool insert){
+  for(auto* entry:numbers_)if(entry->hasFocus())entry->commitExpression();
+  if(value_.text.empty()||(insert&&!canInsert_))return;
+  update();
+  if(!error_.empty())return;
+  insert_=insert;accepted_=true;closeWindow(nullptr);
+ }
  std::unique_ptr<ModalGeometryPreferences> geometry_;ui::Timer geometryTimer_{30,this};bool placingGeometry_=false;
  void rememberGeometry(){if(geometry_&&display())geometry_->remember(bounds(),display()->bounds());}
  void pumpGeometry(){if(!geometry_)return;if(!manager()->getCapture())rememberGeometry();geometry_->pump();}
  std::future<std::vector<std::string>> systemCatalog_;std::vector<std::string> systemFamilies_;ui::Timer systemCatalogTimer_{30,this};
  void pumpSystemCatalog(){if(!systemCatalog_.valid()||systemCatalog_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;systemCatalogTimer_.stop();try{systemFamilies_=systemCatalog_.get();system_->setEnabled(!fontBusy_&&!systemFamilies_.empty());}catch(...){systemFamilies_.clear();system_->setEnabled(false);fontMessage_=U"无法加载该字体。";invalidate();}}
  void loadSystemCatalog(){system_->setEnabled(false);std::packaged_task<std::vector<std::string>()> task([service=fonts_]{return service.systemFamilies();});systemCatalog_=task.get_future();try{std::thread(std::move(task)).detach();}catch(...){systemCatalog_={};fontMessage_=U"无法加载该字体。";invalidate();return;}systemCatalogTimer_.Tick.connect([this]{pumpSystemCatalog();});systemCatalogTimer_.start();}
+ bool familyPopupOpen_=false;
  std::future<std::vector<TextFontOption>> initialCatalog_;ui::Timer initialCatalogTimer_{30,this};
- void pumpInitialCatalog(){if(!initialCatalog_.valid()||initialCatalog_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;initialCatalogTimer_.stop();try{options_=initialCatalog_.get();catalog(false);}catch(...){fontMessage_=U"无法加载该字体。";invalidate();}}
+ void pumpInitialCatalog(){if(familyPopupOpen_||!initialCatalog_.valid()||initialCatalog_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;initialCatalogTimer_.stop();try{options_=initialCatalog_.get();catalog(false);}catch(...){fontMessage_=U"无法加载该字体。";invalidate();}}
  void loadInitialCatalog(){std::packaged_task<std::vector<TextFontOption>()> task([service=fonts_]{return service.catalog();});initialCatalog_=task.get_future();try{std::thread(std::move(task)).detach();}catch(...){initialCatalog_={};fontMessage_=U"无法加载该字体。";invalidate();return;}initialCatalogTimer_.Tick.connect([this]{pumpInitialCatalog();});initialCatalogTimer_.start();}
  struct FontResult {std::optional<TextFontOption> imported;std::vector<TextFontOption> remaining;};
  std::future<FontResult> fontTask_;ui::Timer fontTimer_{30,this};bool fontBusy_=false;std::string deletingFamily_;
  void syncFontActions(){import_->setEnabled(!fontBusy_);system_->setEnabled(!fontBusy_&&!systemFamilies_.empty());const int index=family_->selectedIndex();erase_->setEnabled(!fontBusy_&&index>=0&&index<int(options_.size())&&options_[index].imported);tips_->removeTooltipFor(erase_);auto tip=preferenceMessage(*this,U"textTool.deleteFont");const auto at=tip.find(U"{name}");if(at!=std::u32string::npos)tip.replace(at,6,unicodeText(value_.fontFamily));tips_->addTooltipFor(erase_,utf8Text(tip));}
  void pumpFontTask(){if(!fontTask_.valid()||fontTask_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;fontTimer_.stop();try{auto result=fontTask_.get();if(result.imported)acceptImportedFont(std::move(*result.imported));else{options_=std::move(result.remaining);value_.fontFamily=options_.empty()?defaultTextFontFamily:options_.front().family;catalog(false);update();fontMessage_=U"已删除字体："+unicodeText(deletingFamily_);}}catch(...){fontMessage_=deletingFamily_.empty()?U"无法加载该字体。":U"无法删除该字体。";}fontBusy_=false;syncFontActions();invalidate();}
  void startFontTask(std::function<FontResult()> action,std::string deleting={}){if(fontBusy_)return;fontBusy_=true;deletingFamily_=std::move(deleting);fontMessage_.clear();syncFontActions();invalidate();try{std::packaged_task<FontResult()> task(std::move(action));fontTask_=task.get_future();std::thread(std::move(task)).detach();fontTimer_.start();}catch(...){fontTask_={};fontBusy_=false;fontMessage_=deletingFamily_.empty()?U"无法加载该字体。":U"无法删除该字体。";syncFontActions();invalidate();}}
- void syncSelection(){if(numbers_.size()!=5||!color_)return;if(ok_)ok_->setEnabled(!value_.text.empty());auto [a,b]=text_->selectionRange();align_->setEnabled(value_.boxed);const auto selected=textSelectionStyle(value_,textUtf16Index(text_->value(),a),textUtf16Index(text_->value(),b));syncing_=true;const std::optional<int> values[]{selected.fontSize,selected.lineSpacing,selected.letterSpacing,value_.boxWidth,value_.boxHeight};for(int i=0;i<5;++i){numbers_[i]->setEnabled(i<3||value_.boxed);if(!numbers_[i]->hasFocus())numbers_[i]->setText(values[i]?std::to_string(*values[i]):"");}color_->colorRole=selected.color.has_value();color_->swatch=selected.color.value_or(value_.color);color_->caption.clear();color_->invalidate();syncing_=false;}
+ void syncSelection(){if(numbers_.size()!=3||!color_)return;if(ok_)ok_->setEnabled(!value_.text.empty()&&(editing_||canInsert_));if(createLayer_)createLayer_->setEnabled(!value_.text.empty());auto [a,b]=text_->selectionRange();align_->setEnabled(value_.boxed);const auto selected=textSelectionStyle(value_,textUtf16Index(text_->value(),a),textUtf16Index(text_->value(),b));syncing_=true;const std::optional<int> values[]{selected.fontSize,selected.lineSpacing,selected.letterSpacing};for(int i=0;i<3;++i){if(!numbers_[i]->hasFocus())numbers_[i]->setText(values[i]?std::to_string(*values[i]):"");}color_->colorRole=selected.color.has_value();color_->swatch=selected.color.value_or(value_.color);color_->caption.clear();color_->invalidate();syncing_=false;}
  void update(){try{value_=normalizeTextCelData(value_);syncSelection();preview_(value_,live);error_.clear();}catch(const std::exception& e){error_=unicodeText(e.what());}invalidate();}
  // TextToolDialog.tsx selectFont/addFont share base-size selection semantics.
  void selectFont(const std::string& family){value_.fontFamily=family;if(auto size=textFontDefaultSize(family))value_.fontSize=*size;fonts_.recordSize(value_.fontSize);}
  // TextToolDialog.tsx::setLayoutMode measures the current free raster once.
  void setLayoutMode(bool boxed){
   if(boxed&&!value_.boxed){auto free=value_;free.boxed=false;const auto surface=rasterizeText(free,value_.originX.value_or(0),value_.originY.value_or(0),fonts_.provider());value_.boxWidth=std::max(1,surface.width);value_.boxHeight=std::max(1,surface.height);}
-  value_.boxed=boxed;if(!boxed){value_.boxWidth=128;value_.boxHeight=64;}auto r=bounds();r.h=minimumDialogSize(r.w).h;setBounds(r);update();
+  value_.boxed=boxed;if(!boxed){value_.boxWidth=128;value_.boxHeight=64;}update();
  }
  void selectFontAfterRemoval(){const auto remaining=fonts_.catalog();value_.fontFamily=remaining.empty()?defaultTextFontFamily:remaining.front().family;}
- void style(int field,int n){if(field==0)fonts_.recordSize(n);auto [a,b]=text_->selectionRange();if(a!=b&&field<3){TextStyleRun patch;if(field==0)patch.fontSize=n;if(field==1)patch.lineSpacing=n;if(field==2)patch.letterSpacing=n;value_.styleRuns=applyTextStyleRun(value_.styleRuns,textUtf16Index(text_->value(),a),textUtf16Index(text_->value(),b),patch,int(value_.text.size()));}else{if(field==0)value_.fontSize=n;if(field==1)value_.lineSpacing=n;if(field==2)value_.letterSpacing=n;if(field==3)value_.boxWidth=n;if(field==4)value_.boxHeight=n;}update();}
+ void style(int field,int n){if(field==0)fonts_.recordSize(n);auto [a,b]=text_->selectionRange();if(a!=b&&field<3){TextStyleRun patch;if(field==0)patch.fontSize=n;if(field==1)patch.lineSpacing=n;if(field==2)patch.letterSpacing=n;value_.styleRuns=applyTextStyleRun(value_.styleRuns,textUtf16Index(text_->value(),a),textUtf16Index(text_->value(),b),patch,int(value_.text.size()));}else{if(field==0)value_.fontSize=n;if(field==1)value_.lineSpacing=n;if(field==2)value_.letterSpacing=n;}update();}
  std::string fontDescription(const TextFontOption& option){if(!option.builtIn)return {};const char* key=option.family==defaultTextFontFamily?"textTool.fontDescription.fusionPixel":option.family=="Silkscreen"?"textTool.fontDescription.silkscreen":option.family=="Tiny5"?"textTool.fontDescription.tiny5":option.family=="Noto Sans SC"?"textTool.fontDescription.notoSansSc":nullptr;return key?utf8Text(preferenceMessage(*this,unicodeText(key))):std::string{};}
- void catalog(bool reload=true){if(reload)options_=fonts_.catalog();if(std::none_of(options_.begin(),options_.end(),[&](const auto& option){return option.family==value_.fontFamily;}))options_.insert(options_.begin(),TextFontOption{value_.fontFamily,{},false,false,0,{}});std::vector<std::u32string> names;int index=0;for(std::size_t i=0;i<options_.size();++i){names.push_back(unicodeText(options_[i].family));if(options_[i].family==value_.fontFamily)index=int(i);}family_->setOptions(names);family_->optionTooltips.clear();for(const auto& option:options_)family_->optionTooltips.push_back(fontDescription(option));family_->setSelectedIndex(index);syncFontActions();}
+ void catalog(bool reload=true){
+  if(reload)options_=fonts_.catalog();
+  if(std::none_of(options_.begin(),options_.end(),[&](const auto& option){return option.family==value_.fontFamily;}))
+   options_.push_back({value_.fontFamily,{},false,false,0,{}});
+  const std::vector<std::string> bundled{defaultTextFontFamily,"Silkscreen","Tiny5","Noto Sans SC"};
+  auto rank=[&](const auto& option){return option.builtIn?std::find(bundled.begin(),bundled.end(),option.family)-bundled.begin():std::ptrdiff_t(bundled.size());};
+  std::stable_sort(options_.begin(),options_.end(),[&](const auto& a,const auto& b){return rank(a)<rank(b);});
+  const auto language=preferencesLanguage(*this);
+  const int locale=language?std::clamp(language->locale,0,8):0;
+  constexpr const char32_t* builtIn[]{U"软件自带",U"Built-in Fonts",U"内蔵フォント",U"내장 글꼴",U"Polices intégrées",U"Integrierte Schriften",U"Fuentes integradas",U"Fontes integradas",U"Встроенные шрифты"};
+  family_->optionGroups.clear();
+  if(!options_.empty()&&options_.front().builtIn)family_->optionGroups.emplace(0,builtIn[locale]);
+  const auto system=std::find_if(options_.begin(),options_.end(),[](const auto& option){return !option.builtIn;});
+  if(system!=options_.end())family_->optionGroups.emplace(int(system-options_.begin()),preferenceMessage(*this,U"textTool.systemFonts"));
+  std::vector<std::u32string> names;
+  family_->optionTooltips.clear();
+  int index=0;
+  for(const auto& option:options_){
+   if(option.family==value_.fontFamily)index=int(names.size());
+   names.push_back(unicodeText(option.family));
+   family_->optionTooltips.push_back(fontDescription(option));
+  }
+  family_->setOptions(std::move(names));family_->setSelectedIndex(index);syncFontActions();
+ }
  // Legacy addFont promotes the returned identity in this dialog only.
  void acceptImportedFont(TextFontOption option){
   auto folded=[](const std::string& family){auto wide=winrt::to_hstring(family);const int count=LCMapStringEx(LOCALE_NAME_USER_DEFAULT,LCMAP_LOWERCASE,wide.data(),int(wide.size()),nullptr,0,nullptr,nullptr,0);if(!count&&wide.size())throw std::runtime_error("Cannot compare font families");std::wstring result(count,L'\0');if(count&&!LCMapStringEx(LOCALE_NAME_USER_DEFAULT,LCMAP_LOWERCASE,wide.data(),int(wide.size()),result.data(),count,nullptr,nullptr,0))throw std::runtime_error("Cannot compare font families");return result;};
@@ -116,29 +156,69 @@ class TextToolDialog final:public PixelDialog {
  void deleteSelectedFont(){int n=family_->selectedIndex();if(fontBusy_||n<0||n>=int(options_.size())||!options_[n].imported)return;const auto selected=options_[n];startFontTask([service=fonts_,id=selected.id]()mutable{service.erase(id);return FontResult{{},service.catalog()};},selected.family);}
  PixelButton* button(std::u32string label,std::function<void()> action){auto b=new PixelButton(font_,skin_,text(label),action);addChild(b);return b;}
 public:
- TextToolDialog(const PixelFont& font,const Skin& skin,const Skin& icons,TextFontService& fonts,TextCelData value,std::function<void(const TextCelData&,bool)> preview,std::filesystem::path colorStorage,bool editing=false,std::shared_ptr<PreferencesLanguage> language={}):PixelDialog(skin,"",ui::PopupWindow::ClickBehavior::DoNothingOnClick),font_(font),skin_(skin),fonts_(fonts),value_(std::move(value)),preview_(std::move(preview)),editing_(editing){
- if(language)setProperty(language);setAutoRemap(false);setWantFocus(true);tips_=new ui::TooltipManager;addChild(tips_);setEnterBehavior(ui::PopupWindow::EnterBehavior::DoNothingOnEnter);text_=new TextToolContentArea(font,skin,language);addChild(text_);text_->setValue(textUtf32(value_.text));resizeGrip_=new TextAreaResizeGrip(skin_,[this](int delta){const int before=textAreaHeight_;textAreaHeight_=std::clamp(textAreaHeight_+delta/uiScale,32,180);if(before!=textAreaHeight_){auto r=bounds();r.h+=(textAreaHeight_-before)*uiScale;setBounds(r);}layoutTextControls();invalidate();});addChild(resizeGrip_);text_->changed=[this](const auto& s){const auto next=textUtf16(s);value_.styleRuns=reconcileTextStyleRuns(value_.styleRuns,value_.text,next);value_.text=next;update();};text_->cancel=[this]{closeWindow(nullptr);};family_=new PixelDropdown(font,skin);addChild(family_);
+ TextToolDialog(const PixelFont& font,const Skin& skin,const Skin& icons,TextFontService& fonts,TextCelData value,std::function<void(const TextCelData&,bool)> preview,std::filesystem::path colorStorage,bool editing=false,std::shared_ptr<PreferencesLanguage> language={},bool canInsert=false):PixelDialog(skin,"",ui::PopupWindow::ClickBehavior::DoNothingOnClick),font_(font),skin_(skin),fonts_(fonts),value_(std::move(value)),preview_(std::move(preview)),editing_(editing),canInsert_(canInsert){
+ if(language)setProperty(language);setAutoRemap(false);setWantFocus(true);tips_=new ui::TooltipManager;addChild(tips_);setEnterBehavior(ui::PopupWindow::EnterBehavior::DoNothingOnEnter);text_=new TextToolContentArea(font,skin,language);addChild(text_);text_->setValue(textUtf32(value_.text));resizeGrip_=new TextAreaResizeGrip(skin_,[this](int delta){const int before=textAreaHeight_;textAreaHeight_=std::clamp(textAreaHeight_+delta/uiScale,32,180);if(before!=textAreaHeight_){auto r=bounds();r.h+=(textAreaHeight_-before)*uiScale;setBounds(r);}layoutTextControls();invalidate();});addChild(resizeGrip_);text_->changed=[this](const auto& s){const auto next=textUtf16(s);value_.styleRuns=reconcileTextStyleRuns(value_.styleRuns,value_.text,next);value_.text=next;update();};text_->cancel=[this]{closeWindow(nullptr);};family_=new PixelDropdown(font,skin);addChild(family_);family_->notifyOnReselect=true;family_->popupStateChanged=[this](bool open){familyPopupOpen_=open;};
  {auto content=std::make_shared<DropdownOptionContent>();auto cache=std::make_shared<std::map<std::pair<std::string,int>,os::SurfaceRef>>();
  content->paint=[this,cache](ui::Graphics& g,gfx::Rect r,int index,gfx::Color ink){
-  if(index<0||index>=int(options_.size()))return;const auto& family=options_[index].family;auto name=unicodeText(family);const int left=r.x+4,split=std::min(r.w/2,font_.measure(name)+6),width=std::max(1,r.w-split-12);
-  g.saveClip();g.clipRect({left,r.y,std::max(0,split-2),r.h});font_.draw(g,name,left,DialogLayout::centeredInkY(font_,name,r.y,r.h),ink);g.restoreClip();
-  const auto key=std::make_pair(family,width);auto at=cache->find(key);if(at==cache->end()){os::SurfaceRef surface;try{const auto glyph=fonts_.systemPreview(family,width,uiScale);surface=os::instance()->makeRgbaSurface(glyph.width,glyph.height);surface->clear();for(int y=0;y<glyph.height;++y)for(int x=0;x<glyph.width;++x)surface->putPixel(gfx::rgba(255,255,255,glyph.alpha[std::size_t(y)*glyph.width+x]),x,y);surface->setImmutable();}catch(...){}at=cache->emplace(key,std::move(surface)).first;}
-  if(at->second){ui::Paint paint;paint.blendMode(os::BlendMode::SrcOver);paint.skPaint().setColorFilter(SkColorFilters::Blend(SkColorSetARGB(gfx::geta(ink),gfx::getr(ink),gfx::getg(ink),gfx::getb(ink)),SkBlendMode::kSrcIn));g.drawSurface(at->second.get(),{0,0,at->second->width(),at->second->height()},{r.x+split+6,r.y+(r.h-14)/2,width,14},os::Sampling(),&paint);}
+  if(index<0||index>=int(options_.size()))return;
+  const auto& option=options_[index];
+  const int left=r.x+4,width=std::max(1,r.w-8);
+  const auto key=std::make_pair(option.family,width);
+  auto at=cache->find(key);
+  if(at==cache->end()){
+   os::SurfaceRef image;
+   try{
+    if(!option.file.empty()){
+     auto sample=newTextToolData(0xffffffff,textFontDefaultSize(option.family).value_or(10));
+     sample.fontFamily=option.family;sample.text=textUtf16(unicodeText(option.family));
+     const auto glyph=rasterizeText(sample,0,0,fonts_.provider());
+     image=os::instance()->makeRgbaSurface(std::min(width,glyph.width),glyph.height);
+     {os::SurfaceLock lock(image.get());
+      for(int y=0;y<image->height();++y)for(int x=0;x<image->width();++x)
+       image->putPixel(gfx::rgba(255,255,255,glyph.pixels[std::size_t(y)*glyph.width+x]>>24),x,y);}
+    }else{
+     const auto glyph=fonts_.systemPreview(option.family,width);
+     image=os::instance()->makeRgbaSurface(glyph.width,glyph.height);
+     {os::SurfaceLock lock(image.get());
+      for(int y=0;y<glyph.height;++y)for(int x=0;x<glyph.width;++x)
+       image->putPixel(gfx::rgba(255,255,255,glyph.alpha[std::size_t(y)*glyph.width+x]),x,y);}
+    }
+    image->setImmutable();
+   }catch(const std::exception&){}
+   at=cache->emplace(key,std::move(image)).first;
+  }
+  if(!at->second){
+   const auto label=unicodeText(option.family);
+   font_.draw(g,label,left,DialogLayout::centeredInkY(font_,label,r.y,r.h),ink);
+   return;
+  }
+  const auto& image=at->second;
+  ui::Paint paint;paint.blendMode(os::BlendMode::SrcOver);
+  paint.skPaint().setColorFilter(SkColorFilters::Blend(SkColorSetARGB(gfx::geta(ink),gfx::getr(ink),gfx::getg(ink),gfx::getb(ink)),SkBlendMode::kSrcIn));
+  g.drawSurface(image.get(),{0,0,image->width(),image->height()},{left,r.y+(r.h-image->height())/2,image->width(),image->height()},os::Sampling(),&paint);
  };family_->setProperty(content);}
 family_->changed=[this](int n){if(n<0||n>=int(options_.size()))return;selectFont(options_[n].family);syncFontActions();update();};
- for(int i=0;i<5;++i){auto e=new PixelEntry(font,skin);e->numeric=true;e->suffix=i<3?U"px":U"";e->deferredNumeric=true;e->numericMinimum=i==1?-256:i==2?-64:1;e->numericMaximum=i==0?512:i==1?512:i==2?256:16384;addChild(e);numbers_.push_back(e);e->setText(std::to_string(i==0?value_.fontSize:i==1?value_.lineSpacing:i==2?value_.letterSpacing:i==3?value_.boxWidth:value_.boxHeight));
-  e->numericValue=[this,i]{auto [a,b]=text_->selectionRange();const auto selected=textSelectionStyle(value_,textUtf16Index(text_->value(),a),textUtf16Index(text_->value(),b));return double(i==0?selected.fontSize.value_or(0):i==1?selected.lineSpacing.value_or(0):i==2?selected.letterSpacing.value_or(0):i==3?value_.boxWidth:value_.boxHeight);};
-  e->numericMixed=[this,i]{if(i>=3)return false;auto [a,b]=text_->selectionRange();const auto selected=textSelectionStyle(value_,textUtf16Index(text_->value(),a),textUtf16Index(text_->value(),b));return i==0?!selected.fontSize:i==1?!selected.lineSpacing:!selected.letterSpacing;};
+ for(int i=0;i<3;++i){auto e=new PixelEntry(font,skin);e->numeric=true;e->suffix=U"px";e->deferredNumeric=true;e->numericMinimum=i==1?-256:i==2?-64:1;e->numericMaximum=i==2?256:512;addChild(e);numbers_.push_back(e);e->setText(std::to_string(i==0?value_.fontSize:i==1?value_.lineSpacing:value_.letterSpacing));
+  e->numericValue=[this,i]{auto [a,b]=text_->selectionRange();const auto selected=textSelectionStyle(value_,textUtf16Index(text_->value(),a),textUtf16Index(text_->value(),b));return double(i==0?selected.fontSize.value_or(0):i==1?selected.lineSpacing.value_or(0):selected.letterSpacing.value_or(0));};
+  e->numericMixed=[this,i]{auto [a,b]=text_->selectionRange();const auto selected=textSelectionStyle(value_,textUtf16Index(text_->value(),a),textUtf16Index(text_->value(),b));return i==0?!selected.fontSize:i==1?!selected.lineSpacing:!selected.letterSpacing;};
   e->numericMounted=[this,e]{return isVisible()&&e->isEnabled();};
   auto commit=[this,e,i]{if(syncing_)return;try{std::size_t used=0;double n=std::stod(e->text(),&used);if(used==e->text().size()&&std::isfinite(n))style(i,int(std::floor(std::clamp(n,e->numericMinimum,e->numericMaximum)+.5)));}catch(...){}};
-  e->deferredCommit=commit;e->Change.connect(commit);e->blur=[this]{syncSelection();};e->accept=[this]{ok_->Click();};e->cancel=[this]{closeWindow(nullptr);};
+  e->deferredCommit=commit;e->Change.connect(commit);e->blur=[this]{syncSelection();};e->accept=[this]{if(ok_->isEnabled())ok_->Click();else if(createLayer_&&createLayer_->isEnabled())createLayer_->Click();};e->cancel=[this]{closeWindow(nullptr);};
  }
  auto dropdown=[&](std::vector<std::u32string> labels,int index,std::function<void(int)> change){auto d=new PixelDropdown(font,skin);addChild(d);for(auto& label:labels)label=text(label);d->setOptions(labels);d->setSelectedIndex(index);d->changed=std::move(change);return d;};align_=dropdown({U"左对齐",U"居中",U"右对齐"},int(value_.align),[this](int n){value_.align=TextCelData::Align(n);update();});layout_=dropdown({U"自由文字",U"文字框"},value_.boxed?1:0,[this](int n){setLayoutMode(n==1);});spacing_=dropdown({U"字体间距",U"实际间距"},value_.actualSpacing?1:0,[this](int n){const bool wasActual=value_.actualSpacing;value_.actualSpacing=n==1;if(value_.actualSpacing&&!wasActual){if(!value_.lineSpacing)value_.lineSpacing=1;if(!value_.letterSpacing)value_.letterSpacing=1;for(auto& r:value_.styleRuns){if(r.lineSpacing&&!*r.lineSpacing)r.lineSpacing=1;if(r.letterSpacing&&!*r.letterSpacing)r.letterSpacing=1;}numbers_[1]->setText(std::to_string(value_.lineSpacing));numbers_[2]->setText(std::to_string(value_.letterSpacing));}update();});render_=dropdown({U"像素",U"平滑"},value_.smooth?1:0,[this](int n){value_.smooth=n==1;update();});
  spacing_->optionTooltips={utf8Text(text(U"字间距使用字体自带字宽与留白，行间距使用字体默认行高。")),utf8Text(text(U"按文字实际可见像素计算字间距与行间距，0px 时可见像素直接相接。"))};
  color_=button(U"",[this,&icons,colorStorage]{if(!colorPopup_)colorPopup_=std::make_unique<ColorEditorPopup>(font_,skin_,icons,colorStorage);colorPopup_->setDisplay(display(),false);colorPopup_->open(color_->bounds(),display()->bounds(),textSelectionStyle(value_,textUtf16Index(text_->value(),text_->selectionRange().first),textUtf16Index(text_->value(),text_->selectionRange().second)).color.value_or(value_.color),text(U"文字颜色"),{},[this](std::uint32_t n){auto [a,b]=text_->selectionRange();if(a==b)value_.color=n;else{TextStyleRun patch;patch.color=n;value_.styleRuns=applyTextStyleRun(value_.styleRuns,textUtf16Index(text_->value(),a),textUtf16Index(text_->value(),b),patch,int(value_.text.size()));}color_->swatch=n;color_->invalidate();update();},{});});color_->colorRole=true;color_->swatch=value_.color;
  bindGlobalColorDrag(*color_,[this](std::uint32_t n){auto [a,b]=text_->selectionRange();if(a==b)value_.color=n;else{TextStyleRun patch;patch.color=n;value_.styleRuns=applyTextStyleRun(value_.styleRuns,textUtf16Index(text_->value(),a),textUtf16Index(text_->value(),b),patch,int(value_.text.size()));}color_->swatch=n;color_->invalidate();update();});
 
- ok_=button(editing_?U"保存":U"插入",[this]{for(auto e:numbers_)if(e->hasFocus())e->commitExpression();if(value_.text.empty())return;update();if(!error_.empty())return;accepted_=true;closeWindow(nullptr);});cancel_=button(U"取消",[this]{closeWindow(nullptr);});close_=button(U"",[this]{closeWindow(nullptr);});close_->iconSkin=&icons;close_->icon="close";close_->skinStyle="icon_button";live_=new PixelSwitch(font_,skin_,text(U"实时预览"),true,[this](bool enabled){live=enabled;update();});addChild(live_);
+ ok_=button(editing_?U"保存":creationAction(true),[this]{finish(!editing_);});
+ if(!editing_){
+  createLayer_=button(creationAction(false),[this]{finish(false);});
+  const auto lang=preferencesLanguage(*this);
+  const bool chinese=!lang||lang->locale==0;
+  tips_->addTooltipFor(createLayer_,chinese?"新建独立的文本图层，只在当前帧写入可编辑文字。":"Create an editable text layer with text in the current frame.");
+  tips_->addTooltipFor(ok_,chinese?"普通单元格插入像素文字，空白文本单元格插入可编辑文字。":"Insert text as pixels in a raster cel or as editable text in an empty text cel.");
+ }
+cancel_=button(U"取消",[this]{closeWindow(nullptr);});close_=button(U"",[this]{closeWindow(nullptr);});close_->iconSkin=&icons;close_->icon="close";close_->skinStyle="icon_button";live_=new PixelSwitch(font_,skin_,text(U"实时预览"),true,[this](bool enabled){live=enabled;update();});addChild(live_);
  import_=button(U"",[this]{fontMessage_.clear();invalidate();try{wchar_t path[32768]{};OPENFILENAMEW o{};o.lStructSize=sizeof(o);o.lpstrFilter=L"Fonts\0*.ttf;*.ttc;*.otf;*.woff;*.woff2\0\0";o.lpstrFile=path;o.nMaxFile=32768;o.Flags=OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR;if(GetOpenFileNameW(&o)){startFontTask([service=fonts_,source=std::filesystem::path(path)]()mutable{return FontResult{service.importFile(source),{}};});}}catch(const std::exception&){fontMessage_=U"无法加载该字体。";invalidate();}});
  system_=button(U"系统字体",[this]{try{SystemFontSearchPopup popup(font_,skin_,systemFamilies_,&fonts_,preferencesLanguage(*this));popup.setDisplay(display(),false);const auto area=display()->bounds();const int w=std::min(420*uiScale,area.w),h=std::min(SystemFontSearchPopup::preferredHeight*uiScale,area.h);popup.setBounds({std::clamp(system_->bounds().x,area.x,std::max(area.x,area.x2()-w)),std::clamp(system_->bounds().y2()+2*uiScale,area.y,std::max(area.y,area.y2()-h)),w,h});popup.openWindowInForeground();system_->requestFocus();if(popup.chosen()){fontMessage_.clear();startFontTask([service=fonts_,family=*popup.chosen()]()mutable{return FontResult{service.importSystem(family),{}};});}}catch(const std::exception&){fontMessage_=U"无法加载该字体。";invalidate();}});erase_=button(U"",[this]{deleteSelectedFont();});import_->setVisible(false);import_->iconSkin=&icons;import_->icon="folderOpen";import_->skinStyle="icon_button";erase_->iconSkin=&icons;erase_->icon="delete";erase_->skinStyle="icon_button";tips_->addTooltipFor(import_,utf8Text(text(U"选择本地字体")));for(const auto* family:{defaultTextFontFamily,"Silkscreen","Tiny5","Noto Sans SC"})options_.push_back({family,{},false,true,0,{}});catalog(false);text_->selectionChanged=[this]{syncSelection();};text_->setSelectionRange(0,0);syncSelection();fontTimer_.Tick.connect([this]{pumpFontTask();});loadInitialCatalog();loadSystemCatalog();
  }
@@ -168,7 +248,7 @@ family_->changed=[this](int n){if(n<0||n>=int(options_.size()))return;selectFont
   probe.deleteSelectedFont();finish();check(!probe.fontBusy_&&!std::filesystem::exists(importedOption.file)&&probe.value_.fontFamily==isolated.catalog().front().family&&probe.value_.text==u"Edited during import"&&probe.fontMessage_==U"已删除字体："+unicodeText(importedOption.family),"Real delete removes resource, selects fallback and retains current text");
  }
  value_.fontFamily="MoonSprite missing document font";const auto missingSize=value_.fontSize;catalog();
- check(options_.front().family==value_.fontFamily&&family_->selectedIndex()==0&&!erase_->isEnabled()&&value_.fontSize==missingSize,"Missing document font remains selected without import or size changes");
+ check(options_.at(family_->selectedIndex()).family==value_.fontFamily&&!erase_->isEnabled()&&value_.fontSize==missingSize,"Missing document font remains selected without import or size changes");
  catalog();check(std::count_if(options_.begin(),options_.end(),[&](const auto& option){return option.family==value_.fontFamily;})==1,"Missing document font catalog does not duplicate placeholder");
  value_=original;catalog();check(options_[family_->selectedIndex()].family==original.fontFamily,"Font catalog restores actual document selection");
  // Use the actual layout callback and glyph provider in both render/spacing modes.
@@ -176,17 +256,17 @@ family_->changed=[this](int n){if(n<0||n>=int(options_.size()))return;selectFont
   value_=saved;value_.text=u"AB\nCD";value_.actualSpacing=actual;value_.smooth=smooth;value_.boxed=false;value_.originX=7;value_.originY=-3;value_.boxWidth=997;value_.boxHeight=881;
   const auto free=rasterizeText(value_,7,-3,fonts_.provider());layout_->changed(1);
   check(value_.boxed&&value_.boxWidth==free.width&&value_.boxHeight==free.height&&value_.originX==7&&value_.originY==-3,"Free-to-box uses current rendered extent without moving origin");
-  check(align_->isEnabled()&&numbers_[3]->isEnabled()&&numbers_[4]->isEnabled(),"Box alignment and dimensions are editable in box mode");
-  style(3,73);style(4,41);layout_->changed(1);check(value_.boxWidth==73&&value_.boxHeight==41,"Repeated box selection preserves edited dimensions");
-  layout_->changed(0);check(!value_.boxed&&!align_->isEnabled()&&!numbers_[3]->isEnabled()&&!numbers_[4]->isEnabled(),"Free mode clears active box dimensions");
+  check(align_->isEnabled()&&numbers_.size()==3,"Box alignment stays available without dimension fields");
+  placeText({7,-3,73,41});layout_->changed(1);check(value_.boxWidth==73&&value_.boxHeight==41,"Repeated box selection preserves edited dimensions");
+  layout_->changed(0);check(!value_.boxed&&!align_->isEnabled(),"Free mode clears active box dimensions");
   const auto again=rasterizeText(value_,7,-3,fonts_.provider());layout_->changed(1);check(value_.boxWidth==again.width&&value_.boxHeight==again.height,"Re-enter box measures free layout rather than stale box");
  }value_=saved;update();}
  {const auto saved=value_;value_.actualSpacing=false;value_.lineSpacing=value_.letterSpacing=0;TextStyleRun zero;zero.start=0;zero.end=1;zero.lineSpacing=zero.letterSpacing=0;value_.styleRuns={zero};spacing_->changed(1);check(value_.lineSpacing==1&&value_.letterSpacing==1&&value_.styleRuns[0].lineSpacing==1&&value_.styleRuns[0].letterSpacing==1,"Entering actual spacing replaces zero base and range spacing");value_.lineSpacing=value_.letterSpacing=0;value_.styleRuns[0].lineSpacing=value_.styleRuns[0].letterSpacing=0;spacing_->changed(1);check(value_.lineSpacing==0&&value_.letterSpacing==0&&value_.styleRuns[0].lineSpacing==0&&value_.styleRuns[0].letterSpacing==0,"Reselecting actual spacing preserves intentional zeros");spacing_->changed(0);check(!value_.actualSpacing&&value_.lineSpacing==0&&value_.styleRuns[0].lineSpacing==0,"Font spacing preserves values");value_=saved;update();}
  const auto beforeImportOptions=options_;TextFontOption imported{"tiny5",{},true,false,0,"dialog-import-fixture"};acceptImportedFont(imported);
  check(fontMessage_==U"已导入字体：tiny5","Import success identifies the font");update();check(fontMessage_==U"已导入字体：tiny5","Ordinary preview preserves font status");
- check(options_.front().id==imported.id&&family_->selectedIndex()==0&&erase_->isEnabled()&&value_.fontFamily=="tiny5","Imported font identity is promoted and selected");
+ check(options_.at(family_->selectedIndex()).id==imported.id&&erase_->isEnabled()&&value_.fontFamily=="tiny5","Imported font identity is promoted and selected");
  check(std::none_of(options_.begin()+1,options_.end(),[](const auto& option){return option.family=="Tiny5";}),"Imported family replaces case-insensitive prior option");
- imported.id="dialog-import-replacement";acceptImportedFont(imported);check(options_.front().id==imported.id&&options_.size()==beforeImportOptions.size(),"Repeated import replaces dialog identity without duplicate");
+ imported.id="dialog-import-replacement";acceptImportedFont(imported);check(options_.at(family_->selectedIndex()).id==imported.id&&options_.size()==beforeImportOptions.size(),"Repeated import replaces dialog identity without duplicate");
  {const auto beforeFailure=value_;const auto previousOptions=options_;const auto selected=family_->selectedIndex();deleteSelectedFont();check(fontBusy_&&!import_->isEnabled()&&!system_->isEnabled()&&!erase_->isEnabled(),"Font operation disables actions");while(fontTask_.valid()&&fontTask_.wait_for(std::chrono::seconds(0))!=std::future_status::ready){manager()->dispatchMessages();std::this_thread::yield();}pumpFontTask();check(!fontBusy_&&import_->isEnabled(),"Font operation restores actions");check(fontMessage_==U"无法删除该字体。"&&options_.size()==previousOptions.size()&&family_->selectedIndex()==selected&&value_.fontFamily==beforeFailure.fontFamily,"Failed font deletion retains selection and reports failure");update();check(fontMessage_==U"无法删除该字体。","Preview does not clear deletion failure");TextFontOption localFont{"Fixture local",{},false,false,0,{}};acceptImportedFont(localFont);check(fontMessage_==U"已选择字体：Fixture local","Local font selection has distinct status");fontMessage_.clear();}
  value_=original;catalog();check(std::none_of(options_.begin(),options_.end(),[](const auto& option){return option.id=="dialog-import-replacement";}),"Reload restores persistent usage-sorted catalog");
  value_=newTextToolData(0xff102030);value_.text=u"A\U0001f600BC";TextStyleRun run;run.start=1;run.end=3;run.fontSize=18;run.color=0xffaabbcc;value_.styleRuns={run};text_->setValue(textUtf32(value_.text));
@@ -626,18 +706,34 @@ family_->changed=[this](int n){if(n<0||n>=int(options_.size()))return;selectFont
  os::SurfaceRef smokeFrame(){auto surface=os::instance()->makeRgbaSurface(bounds().w,bounds().h);surface->clear();{ui::Graphics g(surface);{UiPaintScale scale(g);skin_.drawDialogBackground(g,uiLogical(clientBounds()));}ui::PaintEvent ev(this,&g);paintDialogContents(ev);}auto paint=[&](ui::Widget* child){if(!child||!child->isVisible())return;ui::Graphics g(nullptr,surface,child->bounds().x-bounds().x,child->bounds().y-bounds().y);ui::PaintEvent ev(child,&g);if(auto control=dynamic_cast<PixelEntry*>(child))control->onPaint(ev);else if(auto control=dynamic_cast<PixelTextArea*>(child))control->onPaint(ev);else if(child==resizeGrip_)resizeGrip_->onPaint(ev);else if(auto control=dynamic_cast<PixelButton*>(child))control->onPaint(ev);};paint(text_);for(ui::Widget* child:std::array<ui::Widget*,9>{family_,align_,layout_,spacing_,render_,color_,ok_,cancel_,close_})paint(child);for(auto entry:numbers_)paint(entry);paint(resizeGrip_);paint(live_);paint(system_);return surface;}
  void smokeClearAndRestore(const std::function<void(bool)>& verify){
   const auto original=value_.text;auto send=[&](ui::KeyScancode code,ui::KeyModifiers mods){ui::KeyMessage event(ui::kKeyDownMessage,code,mods,0,0);if(!text_->onProcessMessage(&event))throw std::runtime_error("Text empty draft input was not consumed");};
-  send(ui::kKeyA,ui::kKeyCtrlModifier);send(ui::kKeyBackspace,ui::kKeyNoneModifier);if(!value_.text.empty()||ok_->isEnabled())throw std::runtime_error("Text deletion must disable confirmation");verify(true);ok_->Click();if(accepted_)throw std::runtime_error("Empty text cannot be confirmed");
-  send(ui::kKeyZ,ui::kKeyCtrlModifier);if(value_.text!=original||!ok_->isEnabled())throw std::runtime_error("Text local Undo must restore content and confirmation");verify(false);
+  send(ui::kKeyA,ui::kKeyCtrlModifier);send(ui::kKeyBackspace,ui::kKeyNoneModifier);if(!value_.text.empty()||ok_->isEnabled()||(createLayer_&&createLayer_->isEnabled()))throw std::runtime_error("Text deletion must disable confirmation");verify(true);ok_->Click();if(accepted_)throw std::runtime_error("Empty text cannot be confirmed");
+  send(ui::kKeyZ,ui::kKeyCtrlModifier);if(value_.text!=original||!(editing_?ok_:createLayer_)->isEnabled())throw std::runtime_error("Text local Undo must restore content and confirmation");verify(false);
   send(ui::kKeyY,ui::kKeyCtrlModifier);verify(true);send(ui::kKeyZ,ui::kKeyCtrlModifier);verify(false);
  }
- void smokeAccept(){ok_->Click();}
- void configureGeometry(std::filesystem::path path){geometry_=std::make_unique<ModalGeometryPreferences>(std::move(path),"text-tool-responsive-v5");placingGeometry_=true;auto size=minimumDialogSize(0);size.h=minimumDialogSize(size.w).h;setBounds(geometry_->restore(bounds(),display()->bounds(),size,size));placingGeometry_=false;rememberGeometry();geometryTimer_.Tick.connect([this]{pumpGeometry();});geometryTimer_.start();}
- void onBeforeClose(ui::CloseEvent& event)override{initialCatalogTimer_.stop();fontTimer_.stop();systemCatalogTimer_.stop();geometryTimer_.stop();rememberGeometry();if(geometry_)geometry_->flush();PixelDialog::onBeforeClose(event);}
- bool accepted()const{return accepted_;}const TextCelData& value()const{return value_;}
+ void smokeAccept(bool insert=false){(createLayer_&&!insert?createLayer_:ok_)->Click();}
+ void configureGeometry(std::filesystem::path path){geometry_=std::make_unique<ModalGeometryPreferences>(std::move(path),"text-tool-responsive-v6");placingGeometry_=true;auto size=minimumDialogSize(0);size.h=minimumDialogSize(size.w).h;setBounds(geometry_->restore(bounds(),display()->bounds(),size,size));placingGeometry_=false;rememberGeometry();geometryTimer_.Tick.connect([this]{pumpGeometry();});geometryTimer_.start();}
+ void onBeforeClose(ui::CloseEvent& event)override{if(canvasTextInput){manager()->removeMessageFilter(ui::kMouseUpMessage,this);if(hasCapture())releaseMouse();}initialCatalogTimer_.stop();fontTimer_.stop();systemCatalogTimer_.stop();geometryTimer_.stop();rememberGeometry();if(geometry_)geometry_->flush();PixelDialog::onBeforeClose(event);}
+ bool accepted()const{return accepted_;}bool insertsIntoLayer()const{return insert_;}
+ const TextCelData& value()const{return value_;}
+ void placeText(const SelectionTransform& box){
+  value_.originX=int(std::round(box.x));value_.originY=int(std::round(box.y));
+  if(value_.boxed){
+   value_.boxWidth=std::clamp(int(std::round(box.width)),1,16384);
+   value_.boxHeight=std::clamp(int(std::round(box.height)),1,16384);
+  }
+  update();
+ }
+ std::function<bool(ui::MouseMessage&)> canvasTextInput;
+ std::function<const char*(gfx::Point)> canvasTextCursor;
+ void startCanvasInteraction(){
+  setProperty(std::make_shared<ui::Property>("moonsprite.text-canvas-preview"));
+  // PopupWindow already filters mouse down and move.
+  ui::Manager::getDefault()->addMessageFilter(ui::kMouseUpMessage,this);
+ }
  int formColumns(int width)const{return width>=4*fieldWidth()+18?4:2;}
- int formBottom(int width)const{return 83+textAreaHeight_+(((value_.boxed?10:8)+formColumns(width)-1)/formColumns(width)-1)*38+textControlHeight;}
+ int formBottom(int width)const{return 83+textAreaHeight_+((8+formColumns(width)-1)/formColumns(width)-1)*38+textControlHeight;}
  gfx::Size minimumDialogSize(int physicalWidth)const override{
-  const int minimum=std::max({2*fieldWidth()+14,font_.measure(text(editing_?U"编辑文本":U"创建文本"))+38,font_.measure(live_->caption)+42,font_.measure(ok_->caption)+font_.measure(cancel_->caption)+30});
+  const int minimum=std::max({2*fieldWidth()+14,font_.measure(text(editing_?U"编辑文本":U"创建文本"))+38,font_.measure(live_->caption)+42,2*DialogLayout::inset+actionWidth(*ok_)+actionWidth(*cancel_)+UiSpacing::related+(createLayer_?actionWidth(*createLayer_)+UiSpacing::related:0)});
   const int width=std::max(minimum,physicalWidth/uiScale);
   return {minimum*uiScale,DialogLayout::fit(formBottom(width)+26+(!error_.empty()||!fontMessage_.empty()?12:0))*uiScale};
  }
@@ -646,26 +742,35 @@ family_->changed=[this](int n){if(n<0||n>=int(options_.size()))return;selectFont
   auto p=[&](ui::Widget* c,gfx::Rect b){c->setBounds(uiPhysical(b).offset(r.origin()));};
   layoutHeaderButton(close_);p(text_,{6,27,w-12,textAreaHeight_});p(resizeGrip_,{6,25+textAreaHeight_,w-12,4});
   p(family_,{6,45+textAreaHeight_,w-12,20});
-  const std::array<ui::Widget*,10> fields{{numbers_[0],numbers_[1],numbers_[2],render_,spacing_,align_,layout_,color_,numbers_[3],numbers_[4]}};
-  for(int i=0;i<int(fields.size());++i){fields[i]->setVisible(i<8||value_.boxed);p(fields[i],{6+(i%columns)*(col+2),83+textAreaHeight_+(i/columns)*38,col,textControlHeight});}
+  const std::array<ui::Widget*,8> fields{{numbers_[0],numbers_[1],numbers_[2],render_,spacing_,align_,layout_,color_}};
+  for(int i=0;i<int(fields.size());++i){p(fields[i],{6+(i%columns)*(col+2),83+textAreaHeight_+(i/columns)*38,col,textControlHeight});}
   live_->caption=text(U"实时预览");p(live_,{6,formBottom(w)+6,w-12,20});
   system_->setVisible(false);import_->setVisible(false);erase_->setVisible(false);
-  const int y=DialogLayout::footer(h),cw=font_.measure(cancel_->caption)+16,ow=font_.measure(ok_->caption)+16;
-  p(cancel_,{w-8-cw-ow,y,cw,20});p(ok_,{w-6-ow,y,ow,20});
+  const int y=DialogLayout::footer(h);
+  int right=w-DialogLayout::inset;
+  for(auto* action:{ok_,createLayer_,cancel_})if(action){
+   const int width=actionWidth(*action);
+   p(action,{right-width,y,width,textControlHeight});
+   right-=width+UiSpacing::related;
+  }
  }
  void onResize(ui::ResizeEvent& e)override{if(geometry_&&!placingGeometry_&&e.bounds().size()!=bounds().size())geometry_->resized();setBoundsQuietly(e.bounds());layoutTextControls();}
- const char* geometryCursor(gfx::Point point)const override{if(resizeGrip_&&(resizeGrip_->hasCapture()||resizeGrip_->bounds().contains(point)))return "ns-resize";return PixelDialog::geometryCursor(point);}
+ const char* geometryCursor(gfx::Point point)const override{if(resizeGrip_&&(resizeGrip_->hasCapture()||resizeGrip_->bounds().contains(point)))return "ns-resize";if(canvasTextCursor&&(!bounds().contains(point)||(hasCapture()&&!getProperty("moonsprite.geometry-capture"))))return canvasTextCursor(point);return PixelDialog::geometryCursor(point);}
  void paintDialogContents(ui::PaintEvent& e)override{
   auto& g=*e.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,text(editing_?U"编辑文本":U"创建文本"));
   g.fillRect(skin_["background"],{r.x+6,r.y+27+textAreaHeight_,r.w-12,4});
   font_.draw(g,text(U"字体"),r.x+6,r.y+33+textAreaHeight_,skin_["muted"]);
   const int columns=formColumns(r.w),col=(r.w-12-(columns-1)*2)/columns;
-  const char32_t* labels[]{U"字号",U"行间距",U"字间距",U"渲染",U"间距模式",U"对齐",U"布局",U"颜色",U"框宽",U"框高"};
-  for(int i=0;i<(value_.boxed?10:8);++i)font_.draw(g,text(labels[i]),r.x+6+(i%columns)*(col+2),r.y+71+textAreaHeight_+(i/columns)*38,skin_["muted"]);
+  const char32_t* labels[]{U"字号",U"行间距",U"字间距",U"渲染",U"间距模式",U"对齐",U"布局",U"颜色"};
+  for(int i=0;i<8;++i)font_.draw(g,text(labels[i]),r.x+6+(i%columns)*(col+2),r.y+71+textAreaHeight_+(i/columns)*38,skin_["muted"]);
   auto message=text(error_.empty()?fontMessage_:error_);while(!message.empty()&&font_.measure(message)>r.w-2*DialogLayout::inset)message.pop_back();if(!message.empty())font_.draw(g,message,r.x+DialogLayout::inset,DialogLayout::footer(r.h)-12,skin_["text"]);
  }
- void smokeLanguage(){if(!preferencesLanguage(*this)||preferencesLanguage(*this)->text.find(U"textTool.createTitle")==preferencesLanguage(*this)->text.end())throw std::runtime_error("Text language catalog missing");if(!ok_->bounds().createIntersection(cancel_->bounds()).isEmpty()||!live_->bounds().createIntersection(cancel_->bounds()).isEmpty())throw std::runtime_error("Text language footer overlap");const int columns=formColumns(bounds().w/uiScale),width=(bounds().w/uiScale-12-(columns-1)*2)/columns;for(auto label:{U"字号",U"行间距",U"字间距",U"渲染",U"间距模式",U"对齐",U"布局",U"颜色",U"框宽",U"框高"})if(font_.measure(text(label))>width)throw std::runtime_error("Text language label overflow");}
+ void smokeLanguage(){if(!preferencesLanguage(*this)||preferencesLanguage(*this)->text.find(U"textTool.createTitle")==preferencesLanguage(*this)->text.end())throw std::runtime_error("Text language catalog missing");if(!ok_->bounds().createIntersection(cancel_->bounds()).isEmpty()||!live_->bounds().createIntersection(cancel_->bounds()).isEmpty()||
+ (createLayer_&&(cancel_->bounds().x2()>createLayer_->bounds().x||createLayer_->bounds().x2()>ok_->bounds().x)))throw std::runtime_error("Text language footer overlap");const int columns=formColumns(bounds().w/uiScale),width=(bounds().w/uiScale-12-(columns-1)*2)/columns;for(auto label:{U"字号",U"行间距",U"字间距",U"渲染",U"间距模式",U"对齐",U"布局",U"颜色"})if(font_.measure(text(label))>width)throw std::runtime_error("Text language label overflow");}
 
- bool onProcessMessage(ui::Message* m)override{if(processDialogGeometry(m))return true;if(m->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(m)->scancode()==ui::kKeyEsc){closeWindow(nullptr);return true;}return PixelPopupWindow::onProcessMessage(m);}
+ bool onProcessMessage(ui::Message* m)override{
+  if(canvasTextInput&&m->fromFilter()&&m->display()&&manager()->isWidgetClickable(this))
+   if(auto* mouse=dynamic_cast<ui::MouseMessage*>(m);mouse&&canvasTextInput(*mouse))return true;
+  if(processDialogGeometry(m))return true;if(m->type()==ui::kKeyDownMessage&&static_cast<ui::KeyMessage*>(m)->scancode()==ui::kKeyEsc){closeWindow(nullptr);return true;}return PixelPopupWindow::onProcessMessage(m);}
 };
 }

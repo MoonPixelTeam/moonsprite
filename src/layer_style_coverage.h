@@ -4,6 +4,8 @@
 #include <map>
 #include <memory>
 #include <sstream>
+#include <type_traits>
+#include <cstdlib>
 namespace moon {
 // Exact port of legacy/core/layer-style-coverage.ts. These are coverage
 // values, not blurred/approximated artwork. Colors remain in the sampler.
@@ -45,18 +47,41 @@ template<class Read> std::shared_ptr<const StyleCoverage> prepareStyleCoverage(c
  if(metric&&stroke.position!=0)out->outside.resize(count);
  if(metric&&stroke.position!=1)out->inside.resize(count);
  std::vector<unsigned char> alpha(area),rowMax,rowMin,colMax,colMin;
- for(int py=0;py<height;++py)for(int px=0;px<width;++px)alpha[std::size_t(py)*width+px]=read(left+px,top+py)>>24;
- rowMax=rowMin=colMax=colMin=alpha;
+ std::size_t transparent=0,opaque=0;
+ for(int py=0;py<height;++py)for(int px=0;px<width;++px){const auto a=read(left+px,top+py)>>24;alpha[std::size_t(py)*width+px]=a;transparent+=a==0;opaque+=a==255;}
+ const bool extremaReference=std::getenv("MOONSPRITE_STYLE_EXTREMA_REFERENCE")!=nullptr;
+ const bool saturationReference=std::getenv("MOONSPRITE_STYLE_SATURATION_REFERENCE")!=nullptr;
+ const bool skipMax=!saturationReference&&opaque>area/2,skipMin=!saturationReference&&transparent>area/2;
+ const bool needsMax=extremaReference||sr>0||(metric==1&&!out->outside.empty());
+ const bool needsMin=extremaReference||gr>0||(metric==1&&!out->inside.empty());
+ if(needsMax)rowMax=colMax=alpha;
+ if(needsMin)rowMin=colMin=alpha;
  auto index=[&](int px,int py){return std::size_t(py-top)*width+std::size_t(px-left);};
  if(!out->shadow.empty())for(int py=0;py<h;++py)for(int px=0;px<w;++px)out->shadow[std::size_t(py)*w+px]=alpha[index(x+px-ox,y+py-oy)]/255.;
  for(int distance=1;distance<=radius;++distance){
-  if(distance<=sr||distance<=gr||(metric==1&&distance<=tr))for(int py=0;py<height;++py)for(int px=0;px<width;++px){const auto i=std::size_t(py)*width+px;const unsigned char west=px>=distance?alpha[i-distance]:0,east=px+distance<width?alpha[i+distance]:0,north=py>=distance?alpha[i-std::size_t(distance)*width]:0,south=py+distance<height?alpha[i+std::size_t(distance)*width]:0;rowMax[i]=std::max({rowMax[i],west,east});rowMin[i]=std::min({rowMin[i],west,east});colMax[i]=std::max({colMax[i],north,south});colMin[i]=std::min({colMin[i],north,south});}
+  if(distance<=sr||distance<=gr||(metric==1&&distance<=tr)){
+   // Specialize outside the pixel loop. A shadow/outer stroke only needs
+   // maxima; inner glow/inner stroke only needs minima. Mixed effects keep both.
+   auto update=[&](auto maxima,auto minima,auto skip){for(int py=0;py<height;++py)for(int px=0;px<width;++px){const auto i=std::size_t(py)*width+px;
+    // Mixed extrema keep their original vector-friendly loop. Checking four
+    // arrays costs more there; specialize only data-rich single-sided runs.
+    if constexpr(decltype(skip)::value&&decltype(maxima)::value){if(rowMax[i]==255&&colMax[i]==255)continue;}
+    if constexpr(decltype(skip)::value&&decltype(minima)::value){if(rowMin[i]==0&&colMin[i]==0)continue;}
+    const unsigned char west=px>=distance?alpha[i-distance]:0,east=px+distance<width?alpha[i+distance]:0,north=py>=distance?alpha[i-std::size_t(distance)*width]:0,south=py+distance<height?alpha[i+std::size_t(distance)*width]:0;
+    if constexpr(decltype(maxima)::value){rowMax[i]=std::max({rowMax[i],west,east});colMax[i]=std::max({colMax[i],north,south});}
+    if constexpr(decltype(minima)::value){rowMin[i]=std::min({rowMin[i],west,east});colMin[i]=std::min({colMin[i],north,south});}
+   }};
+   const bool high=extremaReference||distance<=sr||(metric==1&&!out->outside.empty()&&distance<=tr),low=extremaReference||distance<=gr||(metric==1&&!out->inside.empty()&&distance<=tr);
+   if(high&&low)update(std::true_type{},std::true_type{},std::false_type{});
+   else if(high){if(skipMax)update(std::true_type{},std::false_type{},std::true_type{});else update(std::true_type{},std::false_type{},std::false_type{});}
+   else if(low){if(skipMin)update(std::false_type{},std::true_type{},std::true_type{});else update(std::false_type{},std::true_type{},std::false_type{});}
+  }
   auto maximum=[&](std::size_t i){return std::max({rowMax[i-std::size_t(distance)*width],rowMax[i+std::size_t(distance)*width],colMax[i-distance],colMax[i+distance]});};
   auto minimum=[&](std::size_t i){return std::min({rowMin[i-std::size_t(distance)*width],rowMin[i+std::size_t(distance)*width],colMin[i-distance],colMin[i+distance]});};
   for(int py=0;py<h;++py)for(int px=0;px<w;++px){const auto at=std::size_t(py)*w+px,i=index(x+px,y+py);
    if(!out->shadow.empty()&&distance<=sr)out->shadow[at]=std::max(out->shadow[at],(maximum(index(x+px-ox,y+py-oy))/255.)*(1-double(distance)/(sr+1)));
    if(!out->glow.empty()&&distance<=gr&&out->glow[at]==0){const double transparent=1-minimum(i)/255.;if(transparent>0)out->glow[at]=transparent*(gr-distance+1)/gr;}
-   if(metric&&distance<=tr){unsigned high=0,low=255;if(metric==1){high=maximum(i);low=minimum(i);}else{const auto step=metric==2?std::size_t(distance):std::size_t(distance)*width;high=std::max(alpha[i-step],alpha[i+step]);low=std::min(alpha[i-step],alpha[i+step]);}if(!out->outside.empty()&&high)out->outside[at]=1;if(!out->inside.empty()&&!low)out->inside[at]=1;}
+   if(metric&&distance<=tr){unsigned high=0,low=255;if(metric==1){if(!out->outside.empty())high=maximum(i);if(!out->inside.empty())low=minimum(i);}else{const auto step=metric==2?std::size_t(distance):std::size_t(distance)*width;high=std::max(alpha[i-step],alpha[i+step]);low=std::min(alpha[i-step],alpha[i+step]);}if(!out->outside.empty()&&high)out->outside[at]=1;if(!out->inside.empty()&&!low)out->inside[at]=1;}
   }
  }
  if(store){const auto cost=out->bytes();while(store->bytes+cost>budget&&!store->entries.empty()){store->bytes-=store->entries.begin()->second->bytes();store->entries.erase(store->entries.begin());}store->bytes+=cost;store->entries.emplace(key.str(),out);}

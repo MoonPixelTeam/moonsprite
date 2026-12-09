@@ -66,6 +66,21 @@ inline SelectionBrushFootprint selectionBrushFootprint(BrushOptions brush,double
  else {const int center=brush.size/2,dx=int(std::trunc(brush.size/2.0*cosine)),dy=int(std::trunc(-brush.size/2.0*sine));auto line=selectionContinuousLine({center-dx,center-dy},{center,center});auto second=selectionContinuousLine({center,center},{center+dx,center+dy});line.insert(line.end(),second.begin(),second.end());out.spans.resize(brush.size);for(int y=0;y<brush.size;++y)out.spans[y]={y,brush.size,-1};for(auto p:line)if(p.x>=0 && p.y>=0 && p.x<brush.size && p.y<brush.size){out.spans[p.y].left=std::min(out.spans[p.y].left,p.x);out.spans[p.y].right=std::max(out.spans[p.y].right,p.x);}}
  if(cache.size()>=16)cache.erase(cache.begin());cache.push_back({brush.size,angle,brush.shape,brush.optimizedRotation,out});return out;
 }
+// Legacy collectSmoothBrushArea uses evenly spaced stamps and a cardinal
+// bridge for angled lines. Selection and effect coverage share these samples.
+template<class Stamp>
+inline void visitCoverageBrushLine(SelectionPoint from,SelectionPoint to,BrushOptions brush,double angle,const Stamp& stamp){
+ if(from.x==to.x&&from.y==to.y){stamp(from);return;}
+ if(brush.shape==BrushShape::Line&&brush.size>1&&std::abs(std::fmod(angle,180.))>=.0001){
+  for(auto p:selectionContinuousLine(from,to,true))stamp(p);
+  return;
+ }
+ const double radius=std::max(.5,std::min(64.0,brush.size/2.0));
+ const double step=brush.shape==BrushShape::Line?1:std::max(1.0,radius/4);
+ const double dx=double(to.x)-from.x,dy=double(to.y)-from.y;
+ const int count=std::max(1,int(std::ceil(std::hypot(dx,dy)/step)));
+ for(int i=0;i<=count;++i)stamp({int(std::floor(from.x+dx*i/count+.5)),int(std::floor(from.y+dy*i/count+.5))});
+}
 struct SelectionBrushStroke {
  std::unordered_set<std::size_t> visited;
  std::set<std::pair<int,int>> outsidePreview;
@@ -73,8 +88,7 @@ struct SelectionBrushStroke {
  void collect(int width,int height,SelectionPoint from,SelectionPoint to,BrushOptions brush,int angle=0,repeat::Mode repeatMode=repeat::Mode::Off){
   brush.size=std::clamp(brush.size,1,64);const auto footprint=selectionBrushFootprint(brush,angle);const int ax=footprint.width/2,ay=footprint.height/2;
   auto stamp=[&](SelectionPoint center){for(auto span:footprint.spans)for(int x=center.x-ax+span.left;x<=center.x-ax+span.right;++x){const int y=center.y-ay+span.y;if(repeatMode==repeat::Mode::Off){if(x<0 || y<0 || x>=width || y>=height)outsidePreview.emplace(x,y);else visited.insert(std::size_t(y)*width+x);}else{const auto local=repeat::wrap({double(x),double(y)},width,height,repeatMode);if(local.x>=0&&local.y>=0&&local.x<width&&local.y<height)visited.insert(std::size_t(local.y)*width+int(local.x));}}};
-  if(brush.shape==BrushShape::Line && brush.size>1 && std::abs(angle%180)>=.0001){for(auto p:selectionContinuousLine(from,to,true))stamp(p);return;}
-  const double radius=std::max(.5,std::min(64.0,brush.size/2.0)),maxStep=brush.shape==BrushShape::Line?1:std::max(1.0,radius/4);const int steps=std::max(1,int(std::ceil(std::hypot(double(to.x)-from.x,double(to.y)-from.y)/maxStep)));for(int step=0;step<=steps;++step)stamp({int(std::floor(from.x+(double(to.x)-from.x)*step/steps+.5)),int(std::floor(from.y+(double(to.y)-from.y)*step/steps+.5))});
+  visitCoverageBrushLine(from,to,brush,angle,stamp);
  }
  std::optional<SelectionMask> mask(int width) const {if(visited.empty())return {};int left=std::numeric_limits<int>::max(),top=left,right=-1,bottom=-1;for(auto key:visited){const int x=int(key%width),y=int(key/width);left=std::min(left,x);right=std::max(right,x);top=std::min(top,y);bottom=std::max(bottom,y);}SelectionMask out{left,top,right-left+1,bottom-top+1,{}};out.mask.resize(std::size_t(out.width)*out.height);for(auto key:visited)out.mask[(key/width-top)*out.width+key%width-left]=1;return out;}
 };

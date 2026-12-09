@@ -241,6 +241,7 @@ if(WIN32)
   add_library(moon-atomic-file STATIC src/system_atomic_file.cpp)
   target_include_directories(moon-atomic-file PUBLIC src)
   target_compile_definitions(moon-atomic-file PRIVATE NOMINMAX)
+  target_link_libraries(moon-pattern-import PRIVATE moon-atomic-file)
   add_library(moon-brush-preferences STATIC src/brush_preference_write.cpp)
   target_include_directories(moon-brush-preferences PUBLIC src)
   target_compile_definitions(moon-brush-preferences PRIVATE NOMINMAX)
@@ -698,6 +699,9 @@ if(WIN32)
     set_tests_properties(brush-symmetry-oracle PROPERTIES FIXTURES_SETUP brush-symmetry)
     add_test(NAME brush-symmetry COMMAND brush-symmetry-tests "${CMAKE_CURRENT_BINARY_DIR}/brush-symmetry-oracle.json")
     set_tests_properties(brush-symmetry PROPERTIES FIXTURES_REQUIRED brush-symmetry)
+    add_executable(universal-brush-tests tests/universal_brush_test.cpp)
+    target_link_libraries(universal-brush-tests PRIVATE moon-project-reader windowsapp)
+    add_test(NAME universal-brush COMMAND universal-brush-tests)
     add_executable(smooth-brush-tests tests/smooth_brush_test.cpp)
     target_link_libraries(smooth-brush-tests PRIVATE moon-project-reader windowsapp)
     add_test(NAME smooth-brush-oracle COMMAND "${MOON_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make-smooth-brush-oracle.cjs" "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/smooth-brush-oracle.json")
@@ -951,6 +955,30 @@ if(MOONSPRITE_BUILD_APP)
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_laf_window.cpp" CONTENT "${MOONSPRITE_LAF_WINDOW}" @ONLY)
   set_source_files_properties("${DEPS}/laf/os/win/window.cpp" TARGET_DIRECTORY laf-os PROPERTIES HEADER_FILE_ONLY TRUE)
   target_sources(laf-os PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_laf_window.cpp")
+  # Keep the Windows presentation surface across activation on the same profile.
+  set(MOON_SKIA_WINDOW_SOURCE "${DEPS}/laf/os/skia/skia_window_win.cpp")
+  file(READ "${MOON_SKIA_WINDOW_SOURCE}" MOON_SKIA_WINDOW)
+  string(REPLACE "\r\n" "\n" MOON_SKIA_WINDOW "${MOON_SKIA_WINDOW}")
+  set(MOON_SKIA_PROFILE_OLD "  setColorSpace(WindowWin::colorSpace());")
+  set(MOON_SKIA_PROFILE_NEW [=[
+  const auto previous = colorSpace();
+  const auto monitor = WindowWin::colorSpace();
+  if (previous == monitor ||
+      (previous && monitor &&
+       SkColorSpace::Equals(static_cast<SkiaColorSpace*>(previous.get())->skColorSpace().get(),
+                            static_cast<SkiaColorSpace*>(monitor.get())->skColorSpace().get())))
+    return;
+  setColorSpace(monitor);
+]=])
+  string(FIND "${MOON_SKIA_WINDOW}" "${MOON_SKIA_PROFILE_OLD}" MOON_SKIA_PROFILE_OFFSET)
+  if(MOON_SKIA_PROFILE_OFFSET LESS 0)
+    message(FATAL_ERROR "Pinned laf monitor color-space callback changed.")
+  endif()
+  string(REPLACE "#include \"os/skia/skia_window_win.h\"" "#include \"os/skia/skia_window_win.h\"\n#include \"os/skia/skia_color_space.h\"" MOON_SKIA_WINDOW "${MOON_SKIA_WINDOW}")
+  string(REPLACE "${MOON_SKIA_PROFILE_OLD}" "${MOON_SKIA_PROFILE_NEW}" MOON_SKIA_WINDOW "${MOON_SKIA_WINDOW}")
+  file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_skia_window_win.cpp" CONTENT "${MOON_SKIA_WINDOW}" @ONLY)
+  set_source_files_properties("${MOON_SKIA_WINDOW_SOURCE}" TARGET_DIRECTORY laf-os PROPERTIES HEADER_FILE_ONLY TRUE)
+  target_sources(laf-os PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_skia_window_win.cpp")
   add_subdirectory("${DEPS}/aseprite/src/observable" deps/observable EXCLUDE_FROM_ALL)
   add_subdirectory("${DEPS}/aseprite/third_party/fmt" deps/fmt EXCLUDE_FROM_ALL)
   include_directories("${DEPS}/aseprite/src" "${DEPS}/aseprite/src/observable")
@@ -1053,7 +1081,8 @@ if(MOONSPRITE_BUILD_APP)
   set(MOON_DISPLAY_SOURCE "${DEPS}/aseprite/src/ui/display.cpp")
   file(READ "${MOON_DISPLAY_SOURCE}" MOON_DISPLAY_CODE)
   set(MOON_DISPLAY_LOOP "  for (const UILayerRef& layer : m_layers) {")
-  foreach(anchor IN ITEMS "${MOON_DISPLAY_LOOP}" "\n#if DEBUG_DIRTY_RECTS")
+  set(MOON_DISPLAY_FLIP "void Display::flipDisplay()\n{")
+  foreach(anchor IN ITEMS "${MOON_DISPLAY_FLIP}" "${MOON_DISPLAY_LOOP}" "\n#if DEBUG_DIRTY_RECTS")
     string(FIND "${MOON_DISPLAY_CODE}" "${anchor}" MOON_DISPLAY_OFFSET)
     if(MOON_DISPLAY_OFFSET LESS 0)
       message(FATAL_ERROR "Pinned Display compositor changed; review app luminance adapter")
@@ -1061,7 +1090,9 @@ if(MOONSPRITE_BUILD_APP)
   endforeach()
   file(RELATIVE_PATH MOON_DISPLAY_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated" "${CMAKE_CURRENT_SOURCE_DIR}/src/native_app_luminance.h")
   file(RELATIVE_PATH MOON_MOTION_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated" "${CMAKE_CURRENT_SOURCE_DIR}/src/native_ui_motion_layers.h")
-  string(REPLACE "#include \"ui/display.h\"" "#include \"ui/display.h\"\n#include \"${MOON_DISPLAY_HEADER}\"\n#include \"${MOON_MOTION_HEADER}\"" MOON_DISPLAY_CODE "${MOON_DISPLAY_CODE}")
+  file(RELATIVE_PATH MOON_SHADE_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated" "${CMAKE_CURRENT_SOURCE_DIR}/src/modal_shade.h")
+  string(REPLACE "#include \"ui/display.h\"" "#include \"ui/display.h\"\n#include \"${MOON_DISPLAY_HEADER}\"\n#include \"${MOON_MOTION_HEADER}\"\n#include \"${MOON_SHADE_HEADER}\"" MOON_DISPLAY_CODE "${MOON_DISPLAY_CODE}")
+  string(REPLACE "${MOON_DISPLAY_FLIP}" "${MOON_DISPLAY_FLIP}\n  moon::ModalShade::syncDisplay(this);" MOON_DISPLAY_CODE "${MOON_DISPLAY_CODE}")
   string(REPLACE "${MOON_DISPLAY_LOOP}" "  moon::ui_motion::composeBeforeFlip(*this);\n  {\n  moon::app_luminance::Composition appLuminance(windowSurface.get(), m_dirtyRegion);\n${MOON_DISPLAY_LOOP}\n    if(moon::ui_motion::nestedInDisplay(*this, layer))continue;" MOON_DISPLAY_CODE "${MOON_DISPLAY_CODE}")
   string(REPLACE "\n#if DEBUG_DIRTY_RECTS" "\n  } // Restore completed UI group through the app presentation filter.\n  moon::app_luminance::observe(windowSurface.get());\n#if DEBUG_DIRTY_RECTS" MOON_DISPLAY_CODE "${MOON_DISPLAY_CODE}")
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_display.cpp" CONTENT "${MOON_DISPLAY_CODE}" @ONLY)
@@ -1106,7 +1137,7 @@ if(MOONSPRITE_BUILD_APP)
   string(REPLACE "void Widget::getDrawableRegion(gfx::Region& region, DrawableRegionFlags flags)\n{" "void Widget::getDrawableRegion(gfx::Region& region, DrawableRegionFlags flags)\n{\n  moon::NativeRepaintScope repaintScope(0);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   string(REPLACE "void Widget::paint(Graphics* graphics, const gfx::Region& drawRegion, const bool isBg)\n{" "void Widget::paint(Graphics* graphics, const gfx::Region& drawRegion, const bool isBg)\n{\n  moon::NativeRepaintScope repaintScope(1);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   string(REPLACE "bool Widget::paintEvent(Graphics* graphics, const bool isBg)\n{" "bool Widget::paintEvent(Graphics* graphics, const bool isBg)\n{\n  moon::NativeRepaintScope repaintScope(2);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
-  string(REPLACE "void Widget::onInvalidateRegion(const Region& region)\n{" "void Widget::onInvalidateRegion(const Region& region)\n{\n  moon::NativeRepaintScope repaintScope(3);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
+  string(REPLACE "void Widget::onInvalidateRegion(const Region& region)\n{" "void Widget::onInvalidateRegion(const Region& region)\n{\n  if (moon::ScopedGeometryDamage::covers(bounds()) && moon::ScopedGeometryDamage::covers(region.bounds())) return;\n  moon::NativeRepaintScope repaintScope(3);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   string(REPLACE "GraphicsPtr Widget::getGraphics(const gfx::Rect& clip)\n{" "GraphicsPtr Widget::getGraphics(const gfx::Rect& clip)\n{\n  moon::NativeRepaintScope repaintScope(4);" MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
   # A live geometry frame repaints once, after its child bounds have settled.
   set(MOON_RESIZE_INVALIDATE [=[  // TODO Test moving this inside the if (m_bounds != rc) { ... }
@@ -1151,6 +1182,9 @@ if(MOONSPRITE_BUILD_APP)
       }
       if (auto underlay = std::dynamic_pointer_cast<moon::ControlUnderlay>(getProperty(moon::ControlUnderlay::key));
           underlay && underlay->paint(*graphics))
+        rgn = gfx::Region();
+      if (!fullUnderlay && !rgn.isEmpty() && type() != kWindowWidget &&
+          moon::ui_motion::paintControlBackdrop(*this, *graphics))
         rgn = gfx::Region();
       if (!rgn.isEmpty())
         parentWidget->paint(graphics, rgn, true);]=] MOON_MOTION_WIDGET_CODE "${MOON_MOTION_WIDGET_CODE}")
@@ -1393,7 +1427,7 @@ void Manager::handleMouseDoubleClick(Display* display,
   list(REMOVE_ITEM MOON_UI_SOURCES menu.cpp entry.cpp tooltips.cpp display.cpp widget.cpp window.cpp view.cpp manager.cpp button.cpp)
   set_property(TARGET ui-lib PROPERTY SOURCES ${MOON_UI_SOURCES} "${CMAKE_CURRENT_BINARY_DIR}/menu-hover.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_entry.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_tooltips.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_display.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_widget.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_window.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_view.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_manager.cpp" "${CMAKE_CURRENT_BINARY_DIR}/generated/moonsprite_button.cpp")
   enable_language(RC)
-  add_executable(moonsprite-native WIN32 src/main.cpp src/editor_shared_colors.cpp src/editor_extension_workspace.cpp src/extension_storage.cpp src/editor_canvas.cpp src/editor_dialogs.cpp src/editor_sheet_import.cpp src/editor_reference.cpp src/editor_canvas_references.cpp src/canvas_reference_dialog.cpp src/editor_history.cpp src/editor_tablet.cpp src/editor_help.cpp src/editor_project_information.cpp src/project_information_format.cpp src/editor_release_notes.cpp src/editor_recent_projects.cpp src/editor_gallery.cpp src/editor_home_sections.cpp src/editor_home_banner.cpp src/editor_home_recovery.cpp src/editor_diagnostics.cpp src/runtime_diagnostics.cpp src/editor_rotation.cpp src/editor_isometric.cpp src/editor_slices.cpp src/editor_background.cpp src/editor_project_rollback.cpp src/editor_text.cpp
+  add_executable(moonsprite-native WIN32 src/main.cpp src/editor_shared_colors.cpp src/editor_extension_workspace.cpp src/extension_storage.cpp src/editor_canvas.cpp src/editor_dialogs.cpp src/editor_sheet_import.cpp src/editor_reference.cpp src/editor_folder_browser.cpp src/editor_canvas_references.cpp src/canvas_reference_dialog.cpp src/editor_history.cpp src/editor_tablet.cpp src/editor_help.cpp src/editor_project_information.cpp src/project_information_format.cpp src/editor_release_notes.cpp src/editor_recent_projects.cpp src/editor_gallery.cpp src/editor_home_sections.cpp src/editor_home_banner.cpp src/editor_home_recovery.cpp src/editor_diagnostics.cpp src/runtime_diagnostics.cpp src/editor_rotation.cpp src/editor_isometric.cpp src/editor_slices.cpp src/editor_background.cpp src/editor_project_rollback.cpp src/editor_text.cpp
   src/extension_menu_adapter.cpp src/extension_panel_host.cpp src/extension_settings_dialog.cpp src/extension_preferences.cpp src/extension_install_dialog.cpp src/editor_layer_move.cpp src/editor_shortcuts.cpp src/editor_shortcut_inputs.cpp src/editor_key_display.cpp src/editor_device_tools.cpp src/editor_brush_rotation.cpp src/editor_touch.cpp src/editor_theme.cpp src/editor_usage.cpp src/editor_frame_capture.cpp src/editor_input.cpp src/editor_lifecycle.cpp src/editor_palette.cpp src/editor_panels.cpp src/editor_refresh.cpp src/editor_recovery.cpp src/editor_session.cpp src/editor_native_save.cpp src/editor_pending_gradient_io.cpp src/editor_smoke.cpp src/editor_timeline.cpp src/editor_tools.cpp src/timeline_button.cpp src/native_tooltip_check.cpp src/canvas_renderer.cpp src/canvas_adaptive_contrast.cpp src/legacy_cursors.cpp src/pixel_font.cpp src/pixel_text_area.cpp src/native_widgets.cpp src/native_color_picker.cpp)
   target_sources(moonsprite-native PRIVATE src/moonsprite.rc)
   target_link_libraries(moonsprite-native PRIVATE moon-brush-preferences moon-usage-statistics moon-gif-export moon-core moon-pattern-import moon-skin moon-project-reader ui-lib clip comdlg32 comctl32 shell32 winmm advapi32)
@@ -1450,6 +1484,9 @@ void Manager::handleMouseDoubleClick(Display* display,
   set_tests_properties(extension-workspace-ui PROPERTIES RUN_SERIAL TRUE TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME extension-form-ui COMMAND moonsprite-native --extension-form-check)
   set_tests_properties(extension-form-ui PROPERTIES RUN_SERIAL TRUE TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+  add_test(NAME shared-dialog-geometry-ui COMMAND moonsprite-native --dialog-geometry-check)
+  add_test(NAME folder-browser-ui COMMAND moonsprite-native --folder-browser-check)
+  set_tests_properties(shared-dialog-geometry-ui folder-browser-ui PROPERTIES RUN_SERIAL TRUE TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
   add_test(NAME checkerboard-preferences COMMAND moonsprite-native --checkerboard-preferences-check)
   add_test(NAME preferences-catalog COMMAND moonsprite-native --preferences-catalog-check)
   add_test(NAME performance-ui COMMAND moonsprite-native --performance-ui-check)
@@ -1606,6 +1643,12 @@ file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
 get_property(MOON_TESTS DIRECTORY PROPERTY TESTS)
 set_tests_properties(${MOON_TESTS} PROPERTIES
   ENVIRONMENT "TMP=${CMAKE_CURRENT_BINARY_DIR}/test-tmp;TEMP=${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
+if(MOONSPRITE_BUILD_APP)
+  foreach(test IN ITEMS shared-dialog-geometry-ui folder-browser-ui)
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-tmp/${test}")
+    set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT "LOCALAPPDATA=${CMAKE_CURRENT_BINARY_DIR}/test-tmp/${test}")
+  endforeach()
+endif()
 
 add_executable(image-brush-tests tests/image_brush_test.cpp tests/image_brush_modes_test.cpp)
 target_link_libraries(image-brush-tests PRIVATE moon-core)
@@ -1685,6 +1728,9 @@ add_test(NAME extension-host-lifecycle COMMAND extension-host-lifecycle-tests)
 
 add_executable(cel-selection-clipboard-tests tests/cel_selection_clipboard_test.cpp)
 target_link_libraries(cel-selection-clipboard-tests PRIVATE moon-core)
+if(WIN32)
+  target_link_libraries(cel-selection-clipboard-tests PRIVATE moon-atomic-file)
+endif()
 if(MSVC)
   # Large existing main and nested oracle fixtures exceed the former 2MiB
   # test reserve (0xC00000FD before assertions). Production keeps its default.
@@ -1897,9 +1943,6 @@ add_executable(tablet-assist-tests tests/tablet_assist_test.cpp)
 target_include_directories(tablet-assist-tests PRIVATE src)
 add_test(NAME tablet-assist COMMAND tablet-assist-tests)
 
-add_executable(help-articles-tests tests/help_articles_test.cpp)
-target_include_directories(help-articles-tests PRIVATE src)
-add_test(NAME help-articles COMMAND help-articles-tests)
 
 if(WIN32)
  add_executable(document-slices-tests tests/document_slices_test.cpp)
@@ -2387,7 +2430,7 @@ if(WIN32)
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/assets"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MOON_MENU_LANGUAGE_DATA}" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/assets/menu-language.json"
     BYPRODUCTS "${MOON_MENU_LANGUAGE_DATA}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make-menu-language-data.cjs" VERBATIM)
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make-menu-language-data.cjs" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/native-palette-copy.cjs" VERBATIM)
   add_dependencies(moonsprite-native native-menu-language-resource)
   set(MOON_SHORTCUT_LANGUAGE_DATA "${CMAKE_CURRENT_BINARY_DIR}/generated/shortcut-language.json")
   add_custom_target(native-shortcut-language-resource
@@ -2395,7 +2438,7 @@ if(WIN32)
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/assets"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MOON_SHORTCUT_LANGUAGE_DATA}" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/assets/shortcut-language.json"
     BYPRODUCTS "${MOON_SHORTCUT_LANGUAGE_DATA}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make-shortcut-language-data.cjs" VERBATIM)
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make-shortcut-language-data.cjs" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/native-palette-copy.cjs" VERBATIM)
   add_dependencies(moonsprite-native native-shortcut-language-resource)
   set(MOON_PREFERENCES_LANGUAGE_DATA "${CMAKE_CURRENT_BINARY_DIR}/generated/preferences-language.json")
   add_custom_target(native-preferences-language-resource
@@ -2403,7 +2446,7 @@ if(WIN32)
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/assets"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MOON_PREFERENCES_LANGUAGE_DATA}" "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/assets/preferences-language.json"
     BYPRODUCTS "${MOON_PREFERENCES_LANGUAGE_DATA}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make-preferences-language-data.cjs" VERBATIM)
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make-preferences-language-data.cjs" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/native-palette-copy.cjs" VERBATIM)
   add_dependencies(moonsprite-native native-preferences-language-resource)
   set(MOON_COMPONENT_DATA "${CMAKE_CURRENT_BINARY_DIR}/generated/component-library.json")
   add_custom_target(native-component-library-resource

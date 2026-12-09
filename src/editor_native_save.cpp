@@ -57,6 +57,11 @@ void Editor::smokeNativeSaveLifecycle(){
  auto drainRecovery=[&]{if(currentRecovery().worker.valid())currentRecovery().worker.wait();auto preferences=recoveryPreferences_;preferences.enabled=false;const auto result=currentRecovery().tick(currentDocument(),preferences,recoveryDirectory_,false);check(result.error.empty(),"Native save recovery cleanup failed");};
  auto originalChooser=chooseSaveFile_;
  auto originalDecision=asepriteSaveDecisionForSmoke_;
+ if(std::wstring(GetCommandLineW()).find(L"--save-as-layout-only")!=std::wstring::npos){
+  seed("compact-save-as.moonsprite");
+  for(int locale=0;locale<9;++locale){configurePreferencesLanguage(*this,assets_,locale);SaveAsDialog form(font_,skin_,toolIcons_,"Example","moonsprite",root,root,root,{50,100,200},[]{return std::vector<recent_export_paths::Item>{};},[](const auto&,const auto&)->std::optional<std::filesystem::path>{return {};},[](const auto&){return false;},preferencesLanguage(*this));form.setDisplay(display(),false);auto size=form.minimumDialogSize(0);form.setBounds({bounds().x+20,bounds().y+20,size.w,size.h});form.smokeLanguage();}
+  return;
+ }
  try{
   if(std::wstring(GetCommandLineW()).find(L"--native-save-check")!=std::wstring::npos){
    const int originalLocale=runtimePreferences_.index("general.language.Select");

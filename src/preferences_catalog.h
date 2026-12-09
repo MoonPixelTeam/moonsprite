@@ -285,7 +285,7 @@ inline const std::vector<Item>& catalog(){static const std::vector<Item> items{
   {"colorLayers.mode.1",9,U"颜色编辑模式与顺序",U"RGB",Kind::Toggle,{},"true",-1,0},
   {"colorLayers.mode.2",9,U"颜色编辑模式与顺序",U"Lab",Kind::Toggle,{},"true",-1,0},
   {"colorLayers.mode.3",9,U"颜色编辑模式与顺序",U"灰度",Kind::Toggle,{},"true",-1,0},
-  {"colorLayers.mode.4",9,U"颜色编辑模式与顺序",U"调色板",Kind::Toggle,{},"true",-1,0},
+  {"colorLayers.mode.4",9,U"颜色编辑模式与顺序",U"色板",Kind::Toggle,{},"true",-1,0},
   {"colorLayers.mode.5",9,U"颜色编辑模式与顺序",U"HSL",Kind::Toggle,{},"false",-1,0},
   {"colorLayers.mode.6",9,U"颜色编辑模式与顺序",U"CMYK",Kind::Toggle,{},"false",-1,0},
   {"colorLayers.mode.restore",9,U"颜色编辑模式与顺序",U"恢复默认",Kind::Action,{},"",-1,0},

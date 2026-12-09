@@ -1,5 +1,6 @@
 #pragma once
 #include "airbrush.h"
+#include "universal_brush.h"
 #include "brush_dynamics.h"
 #include "eyedropper_model.h"
 #include "gradient_model.h"
@@ -83,6 +84,7 @@ struct ToolSessionState {
  AirbrushSettings airbrushSettings{};
  liquify::Options liquifyOptions{};
  liquify::ResetState liquifyReset;
+ UniversalBrushOptions universalBrush{};
  int smoothStrength=50;
  int smoothAngle{};
  BrushOptions smoothBrush{};

@@ -21,6 +21,7 @@
 #include <functional>
 #include <algorithm>
 #include <optional>
+#include <cmath>
 
 namespace moon::extension {
 // Fetch converts string URL/body inputs to WebIDL USVString before UTF-8.
@@ -76,17 +77,22 @@ public:
  }
 };
 }
+inline int networkTimeoutMilliseconds(const winrt::Windows::Data::Json::JsonObject& params){
+ if(!params.HasKey(L"timeoutMs"))return 15000;
+ const auto value=params.GetNamedValue(L"timeoutMs");if(value.ValueType()!=winrt::Windows::Data::Json::JsonValueType::Number)throw std::invalid_argument("Network timeout must be a number");
+ const double timeout=value.GetNumber();if(!std::isfinite(timeout)||timeout<1000||timeout>60000||std::floor(timeout)!=timeout)throw std::invalid_argument("Network timeout must be 1000..60000 ms");return int(timeout);
+}
 inline NetworkTask startNetworkRequest(std::wstring requestId,std::wstring encodedParams){
  static detail::NetworkQueue queue;
- auto identity=requestId;const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);
- return queue.submit(std::move(identity),[requestId=std::move(requestId),encodedParams=std::move(encodedParams),deadline](const std::shared_ptr<std::atomic<bool>>& cancelled){
+ auto identity=requestId;const auto started=std::chrono::steady_clock::now();
+ return queue.submit(std::move(identity),[requestId=std::move(requestId),encodedParams=std::move(encodedParams),started](const std::shared_ptr<std::atomic<bool>>& cancelled){
   winrt::init_apartment(winrt::apartment_type::multi_threaded);
   struct Apartment{~Apartment(){winrt::uninit_apartment();}} apartment;
   using namespace winrt::Windows::Data::Json;
   JsonObject envelope;envelope.Insert(L"type",JsonValue::CreateStringValue(L"moonsprite-extension-response"));envelope.Insert(L"requestId",JsonValue::CreateStringValue(requestId));
   try{
-   checkNetworkCancelled(cancelled);if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error("扩展网络请求超时。");
-   const auto params=JsonObject::Parse(encodedParams);
+   checkNetworkCancelled(cancelled);
+   const auto params=JsonObject::Parse(encodedParams);const auto deadline=started+std::chrono::milliseconds(networkTimeoutMilliseconds(params));if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error("扩展网络请求超时。");
    if(!params.HasKey(L"url")||params.GetNamedValue(L"url").ValueType()!=JsonValueType::String)throw std::invalid_argument("参数 url 必须是字符串。");
    winrt::Windows::Foundation::Uri uri(networkUrlText(std::wstring(params.GetNamedString(L"url"))));
    if(uri.SchemeName()!=L"http"&&uri.SchemeName()!=L"https")throw std::invalid_argument("扩展网络请求仅支持 HTTP(S)。");

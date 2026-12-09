@@ -12,4 +12,5 @@ struct Preview {
 };
 // Reads metadata/thumbnail only where embedded. Never admits a live document.
 Preview readPreview(const Project&,const std::filesystem::path& cacheDirectory,const std::function<bool()>& canceled);
+Preview readFolderCover(const Project&,const std::filesystem::path& cacheDirectory,const std::function<bool()>& canceled);
 }

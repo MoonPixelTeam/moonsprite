@@ -1,12 +1,12 @@
 #include "usage_statistics.h"
 #include "javascript_json_numbers.h"
+#include "javascript_number_string.h"
 #include <windows.h>
 #include <roapi.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
 #include <chrono>
-#include <charconv>
 #include <cmath>
 #include <ctime>
 #include <iomanip>
@@ -28,16 +28,7 @@ std::string string(const IJsonValue& v){return v&&v.ValueType()==JsonValueType::
 std::string monday(Milliseconds at){auto d=local(at);d.tm_mday-=(d.tm_wday+6)%7;d.tm_hour=d.tm_min=d.tm_sec=0;d.tm_isdst=-1;return dateKey(std::mktime(&d)*1000LL);}
 Milliseconds dateAt(const std::string& key){int y=0,m=0,d=0;std::sscanf(key.c_str(),"%d-%d-%d",&y,&m,&d);return localTime(y,m,d);}
 }
-// Reuse the existing native ECMAScript spelling adaptation from isometric.h.
-std::string displayNumber(double n){
- if(n==0)return "0";if(std::isnan(n))return "NaN";if(std::isinf(n))return n<0?"-Infinity":"Infinity";
- char buffer[64];const auto encoded=std::to_chars(buffer,buffer+64,std::abs(n),std::chars_format::general);std::string raw(buffer,encoded.ptr);
- const auto e=raw.find('e');const int exponent=e==std::string::npos?0:std::stoi(raw.substr(e+1));const auto mantissa=raw.substr(0,e);const auto dot=mantissa.find('.');std::string digits=mantissa;if(dot!=std::string::npos)digits.erase(dot,1);
- int decimal=int(dot==std::string::npos?mantissa.size():dot)+exponent;while(digits.size()>1&&digits.front()=='0'){digits.erase(digits.begin());--decimal;}while(digits.size()>1&&digits.back()=='0')digits.pop_back();
- std::string out=n<0?"-":"";
- if(std::abs(n)>=1e-6&&std::abs(n)<1e21){if(decimal<=0)return out+"0."+std::string(-decimal,'0')+digits;if(decimal>=int(digits.size()))return out+digits+std::string(decimal-int(digits.size()),'0');return out+digits.substr(0,decimal)+"."+digits.substr(decimal);}
- out+=digits[0];if(digits.size()>1)out+="."+digits.substr(1);const auto scientific=decimal-1;return out+"e"+(scientific>=0?"+":"-")+std::to_string(std::abs(scientific));
-}
+std::string displayNumber(double n){return javascriptNumberToString(n);}
 Milliseconds now(){return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
 Milliseconds localTime(int year,int month,int day,int hour,int minute,int second){std::tm d{};d.tm_year=year-1900;d.tm_mon=month-1;d.tm_mday=day;d.tm_hour=hour;d.tm_min=minute;d.tm_sec=second;d.tm_isdst=-1;return std::mktime(&d)*1000LL;}
 std::string isoTime(Milliseconds ms){std::time_t t=ms/1000;std::tm d{};gmtime_s(&d,&t);std::ostringstream out;out<<std::put_time(&d,"%Y-%m-%dT%H:%M:%S")<<'.'<<std::setfill('0')<<std::setw(3)<<((ms%1000+1000)%1000)<<'Z';return out.str();}

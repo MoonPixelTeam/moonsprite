@@ -1,4 +1,5 @@
 #include "image_export.h"
+#include "project_import.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -7,8 +8,58 @@ namespace moon {struct RasterHistoryFixture {
  static void install(Document& d,timeline::State state){d.timeline_=timeline::Timeline(std::move(state));d.activeLayerId_="l";d.activeFrameId_="f";d.projectActiveCelOpacities();}
 };}
 using namespace moon;void check(bool x){if(!x)throw std::runtime_error("image export regression");}
+static std::vector<std::uint8_t> readBytes(const std::filesystem::path& path){
+ std::ifstream input(path,std::ios::binary);
+ if(!input)throw std::runtime_error("Cannot open export test input: "+path.u8string());
+ return {std::istreambuf_iterator<char>(input),{}};
+}
+
+static void checkStreamedPng(const std::filesystem::path& directory){
+ auto document=Document::fromImage(3,2,{0xff112233,0,0x80887766,0x00123456,0xff335577,0},U"streaming");
+ const auto path=directory/"streaming.png";
+ for(int percent:{50,175,400})for(bool indexed:{false,true})
+  for(auto protection:{ExportProtection::Off,ExportProtection::Blur,ExportProtection::BlurNoise}){
+   StaticImageExportOptions options;
+   options.scalePercent=percent;
+   options.automatic=indexed;
+   options.protection=protection;
+   const auto reference=encodeStaticImagePng(document,options);
+   check(writeStaticImagePngAtomic(path,document,options));
+   check(readBytes(path)==reference.png);
+  }
+ const auto previous=readBytes(path);
+ int checks=0;
+ StaticImageExportOptions options;
+ options.scalePercent=6400;
+ check(!writeStaticImagePngAtomic(path,document,options,[&]{return ++checks>=12;}));
+ check(readBytes(path)==previous);
+ for(const auto& file:std::filesystem::directory_iterator(directory))
+  check(file.path().extension()!=L".tmp");
+}
+
+static int checkLargeProject(const std::filesystem::path& directory,const std::filesystem::path& projectPath){
+ std::filesystem::create_directories(directory);
+ auto archive=std::make_shared<const project::Bytes>(readBytes(projectPath));
+ auto document=std::make_unique<Document>(
+  project::createEditableDocument(project::prepareEditableImport(project::readProjectManifest(archive))));
+ const auto revision=document->revision();
+ const auto history=document->historyPosition();
+ for(bool automatic:{false,true}){
+  StaticImageExportOptions options;
+  options.scalePercent=300;
+  options.automatic=automatic;
+  const auto path=directory/(automatic?"large-auto.png":"large-rgba.png");
+  check(std::uint64_t(document->width())*document->height()*9>64ull*1024*1024);
+  check(writeStaticImagePngAtomic(path,*document,options));
+  std::cout<<path.filename().string()<<" "<<document->width()*3<<"x"<<document->height()*3
+           <<" "<<std::filesystem::file_size(path)<<" bytes\n";
+ }
+ check(document->revision()==revision&&document->historyPosition()==history);
+ return 0;
+}
 std::vector<Pixel> decode(const StaticImageExport& image){std::vector<unsigned char> bytes;const auto& png=image.png;for(std::size_t i=8;i+12<=png.size();){std::uint32_t n=0;for(int c=0;c<4;++c)n=(n<<8)|png[i+c];if(std::string((const char*)png.data()+i+4,4)=="IDAT")bytes.insert(bytes.end(),png.begin()+i+8,png.begin()+i+8+n);i+=n+12;}std::vector<unsigned char> raw((std::size_t(image.width)*4+1)*image.height);uLongf size=raw.size();check(uncompress(raw.data(),&size,bytes.data(),bytes.size())==Z_OK&&size==raw.size());std::vector<Pixel> out;for(int y=0;y<image.height;++y)for(int x=0;x<image.width;++x){const auto i=std::size_t(y)*(image.width*4+1)+1+x*4;out.push_back(raw[i]|(Pixel(raw[i+1])<<8)|(Pixel(raw[i+2])<<16)|(Pixel(raw[i+3])<<24));}return out;}
 int wmain(int argc,wchar_t** argv){try{
+ if(argc==3)return checkLargeProject(argv[1],argv[2]);
  // Missing current-frame Cel must export transparent pixels without mutation.
  {Document empty(2,1);timeline::State state;state.frames={{"f",100}};state.layers.push_back({"l",U"Layer"});RasterHistoryFixture::install(empty,std::move(state));const auto revision=empty.revision(),history=empty.historySize();
   for(int target=0;target<3;++target){StaticImageExportOptions o;if(target==1)o.layerId="l";if(target==2){o.selection=true;empty.previewSelection(SelectionMask{0,0,1,1,{}});}const auto image=encodeStaticImagePng(empty,o);check(image.pixels==std::vector<Pixel>(target==2?1:2,0)&&decode(image)==image.pixels);check(!encodeStaticImageBmp(empty,o).bytes.empty()&&!encodeStaticImageSvg(empty,o).bytes.empty()&&!encodeStaticImageIco(empty,o).bytes.empty()&&!encodeStaticImageJpeg(empty,o).bytes.empty());}
@@ -22,4 +73,5 @@ int wmain(int argc,wchar_t** argv){try{
  check(indexed.convertColorMode(color_mode::Mode::Rgba));const auto rgba=encodeStaticImagePng(indexed,o);check(png.width==rgba.width&&png.height==rgba.height&&png.pixels==rgba.pixels&&png.png==rgba.png);check(bmp==encodeStaticImageBmp(indexed,o).bytes&&svg==encodeStaticImageSvg(indexed,o).bytes&&ico==encodeStaticImageIco(indexed,o).bytes&&jpeg==encodeStaticImageJpeg(indexed,o).bytes);indexed.undo();
  }
  }
+ checkStreamedPng(dir);
  std::cout<<"image export checks passed\n";}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}return 0;}

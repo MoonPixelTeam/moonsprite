@@ -171,7 +171,9 @@
   },
   "generatedSources": {
     "laf-os": [
-      "build/generated/moonsprite_laf_window.cpp"
+      "build/generated/moonsprite_laf_window.cpp",
+      "build/generated/moonsprite_skia_window_win.cpp",
+      "build/generated/moonsprite_skia_window_win.cpp"
     ],
     "core-public-headers-tests": [
       "build/generated/public_header_history_replay.cpp",

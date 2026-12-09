@@ -1,6 +1,7 @@
 #include "editor.h"
 #include "ui_frame_capture.h"
 #include "text_tool_dialog.h"
+#include "ui/message_loop.h"
 #include "canvas_feedback_composite.h"
 namespace moon::editor {
 timeline::Surface Editor::rasterizeDocumentText(const TextCelData& data,int x,int y){
@@ -16,11 +17,39 @@ bool selectedTextBoxLayer(const Document& value,const std::string& id){
  if(id!=value.layer().id||value.hasSelectedGroups())return false;
  const auto layers=value.selectedLayerIdsWithGroups();return layers.empty()||(layers.size()==1&&layers.front()==id);
 }
+// Legacy text boxes share the outline color for the solid line and eight handles.
+gfx::Rect textBoxRect(const VirtualCanvasRect& canvas,double scale,const SelectionTransform& box){
+ return {int(std::round(canvas.x+box.x*scale)),int(std::round(canvas.y+box.y*scale)),
+         std::max(1,int(std::round(box.width*scale))),std::max(1,int(std::round(box.height*scale)))};
+}
+SelectionTransform textBox(const TextCelData& text,const timeline::Surface& surface){
+ return {double(text.originX.value_or(surface.offsetX)),double(text.originY.value_or(surface.offsetY)),
+         double(text.boxWidth),double(text.boxHeight)};
+}
+auto textBoxHandles(const gfx::Rect& box){
+ const int x=box.x,x2=box.x2(),y=box.y,y2=box.y2(),mx=box.center().x,my=box.center().y;
+ return std::array<std::pair<const char*,gfx::Point>,8>{{
+  {"nw",{x,y}},{"ne",{x2,y}},{"sw",{x,y2}},{"se",{x2,y2}},
+  {"n",{mx,y}},{"s",{mx,y2}},{"w",{x,my}},{"e",{x2,my}}
+ }};
+}
 std::string textBoxResizeHandle(const gfx::Rect& border,gfx::Point point){
- std::string handle;const int tolerance=6*uiScale;
- if(std::abs(point.y-border.y)<=tolerance)handle+="n";else if(std::abs(point.y-border.y2())<=tolerance)handle+="s";
- if(std::abs(point.x-border.x)<=tolerance)handle+="w";else if(std::abs(point.x-border.x2())<=tolerance)handle+="e";
- return handle;
+ const int radius=5;
+ const char* closest=nullptr;
+ int best=2*radius*radius+1;
+ for(const auto& [name,center]:textBoxHandles(border)){
+  const int x=std::abs(point.x-center.x),y=std::abs(point.y-center.y);
+  if(x>radius||y>radius)continue;
+  const int distance=x*x+y*y;
+  if(distance<best){closest=name;best=distance;}
+ }
+ if(closest)return closest;
+ return border.contains(point)?"inside":"";
+}
+void drawTextBoxOutline(ui::Graphics& g,const gfx::Rect& box,gfx::Color color,bool handles){
+ ui::Paint paint(color);paint.style(ui::Paint::Stroke);paint.strokeWidth(1);paint.antialias(true);
+ g.drawRect(gfx::RectF(box.x+.5f,box.y+.5f,float(box.w),float(box.h)),paint);
+ if(handles)for(const auto& handle:textBoxHandles(box))g.fillRect(color,{handle.second.x-5,handle.second.y-5,10,10});
 }
 // useCanvasTextPreview.ts: unboxed editing region includes half-em padding.
 bool textEditingRegionContains(const TextCelData& text,const timeline::Surface& surface,Point p){
@@ -39,16 +68,12 @@ std::pair<TextCelData,timeline::Surface> renderPlacedText(TextCelData data,int x
  return {std::move(data),std::move(surface)};
 }
 }
-// Uses the same sheet alpha hit and handle priority as the text input path.
-std::string textBoxPointerHit(const Document& value,const Skin& skin,const VirtualCanvasRect& canvas,double scale,Point point,gfx::Point unrotated){
+std::string textBoxPointerHit(const Document& value,const VirtualCanvasRect& canvas,double scale,gfx::Point unrotated){
  if(!selectedTextBoxLayer(value,value.layer().id)||!value.layerEffectivelyVisible(value.layer())||value.layerEffectivelyLocked(value.layer()))return {};
  const auto* slot=value.timeline().findCel(value.layer().id,value.frame().id);if(!slot)return {};
- const auto resolved=value.timeline().resolveSurface(slot->id);if(!resolved.source||!resolved.surface||!resolved.source->text||!resolved.source->text->boxed)return {};
- const auto& text=*resolved.source->text;const int x=text.originX.value_or(resolved.surface->offsetX),y=text.originY.value_or(resolved.surface->offsetY);
- const auto border=uiPhysical(uiLogical(gfx::Rect(canvas.x+int(x*scale),canvas.y+int(y*scale),std::max(1,int(text.boxWidth*scale)),std::max(1,int(text.boxHeight*scale)))));
- if(skin.selectionContains(skin.selectionMaterialBounds(border),unrotated))return textBoxResizeHandle(border,unrotated);
- if(point.x>=x&&point.y>=y&&point.x<x+text.boxWidth&&point.y<y+text.boxHeight)return "inside";
- return {};
+ const auto resolved=value.timeline().resolveSurface(slot->id);
+ if(!resolved.source||!resolved.surface||!resolved.source->text||!resolved.source->text->boxed)return {};
+ return textBoxResizeHandle(textBoxRect(canvas,scale,textBox(*resolved.source->text,*resolved.surface)),unrotated);
 }
 // Shared legacy textLayerAt target for ordinary editing and Alt copy dragging.
 std::string textLayerAtPoint(const Document& value,Point p){
@@ -62,40 +87,227 @@ void Editor::useTextTool(){if(currentDocument().active()||hasCapture())return;cu
 void Editor::editText(TextCelData data,const std::string& id,bool smokeAccept){
  if(smoke_&&GetEnvironmentVariableW(L"MOONSPRITE_TEXT_CREATION_ACCEPT_SMOKE",nullptr,0)>0)smokeAccept=true;
  if(!textFonts_)textFonts_=std::make_unique<TextFontService>(palettePreferencePath().parent_path()/"text-fonts",assets_/"text-fonts",palettePreferencePath().parent_path()/"text-font-usage.txt");
- bool existing=!id.empty();std::string editingLayer;auto retired=[&]{if(editingLayer.empty())return false;return currentDocument().timeline().hasLayer(editingLayer)&&currentDocument().timeline().state().layers[currentDocument().timeline().layerIndex(editingLayer)].kind!="text";};auto render=[&](TextCelData d){int x=d.originX.value_or(0),y=d.originY.value_or(0);if(existing){const auto resolved=currentDocument().timeline().resolveSurface(id);if(resolved.surface){x=resolved.surface->offsetX;y=resolved.surface->offsetY;}else if(resolved.source&&resolved.source->text){x=resolved.source->text->originX.value_or(x);y=resolved.source->text->originY.value_or(y);}d.originX=x;d.originY=y;}return renderPlacedText(d,x,y,textFonts_->provider());};
- auto preview=[&](const TextCelData& d,bool live){if(retired())return;if(!live&&existing){currentDocument().cancelTextDraft();refresh();return;}if(d.text.empty()&&(existing||!currentDocument().textDraftActive())){currentDocument().cancelTextDraft();if(!existing)editingLayer.clear();refresh();return;}auto [value,surface]=render(d);if(currentDocument().textDraftActive())currentDocument().previewTextDraft(value,std::move(surface));else currentDocument().beginTextDraft(value,std::move(surface),id);if(currentDocument().textDraftActive())editingLayer=currentDocument().layer().id;refresh();};
- configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));TextToolDialog dialog(font_,skin_,toolIcons_,*textFonts_,data,preview,palettePreferencePath().parent_path()/"text-color-editor-size.txt",existing,preferencesLanguage(*this));dialog.setDisplay(display(),false);const auto r=uiLogical(bounds());const auto size=dialog.minimumDialogSize(0);dialog.setBounds(toDisplay({r.x+std::max(0,(r.w-size.w/uiScale)/2),r.y+std::max(0,(r.h-size.h/uiScale)/2),size.w/uiScale,size.h/uiScale}));if(!smoke_)dialog.configureGeometry(palettePreferencePath().parent_path()/"text-tool-geometry.json");ui::Timer verifyTimer(180,&dialog);if(smoke_){verifyTimer.Tick.connect([&]{verifyTimer.stop();const auto localHistory=currentDocument().historySize();dialog.smokeEditing();if(!existing&&currentDocument().textDraftActive()){
- const auto draftId=currentDocument().cel().id;const auto layerCount=currentDocument().timeline().state().layers.size();
- dialog.smokeClearAndRestore([&](bool empty){const auto current=currentDocument().timeline().resolveSurface(draftId);if(!currentDocument().textDraftActive()||currentDocument().cel().id!=draftId||currentDocument().timeline().state().layers.size()!=layerCount||!current.source||!current.source->text||current.source->text->text.empty()!=empty||currentDocument().historySize()!=localHistory)throw std::runtime_error("New empty text draft must retain layer identity and history");if(empty&&std::any_of(current.surface->pixels.begin(),current.surface->pixels.end(),[](Pixel p){return (p>>24)!=0;}))throw std::runtime_error("Empty text draft retains visible pixels");});
- }if(currentDocument().historySize()!=localHistory)throw std::runtime_error("Textarea local history changed document history");if(GetEnvironmentVariableW(L"MOONSPRITE_TEXT_RASTER_SMOKE",nullptr,0)==0){auto frame=dialog.smokeFrame();writeSmokeFrame(frame.get(),assets_.parent_path()/"text-tool-smoke.bmp");}if(GetEnvironmentVariableW(L"MOONSPRITE_TEXT_RASTER_SMOKE",nullptr,0)>0){const auto before=*currentDocument().timeline().resolveSurface(currentDocument().cel().id).surface;const auto layer=currentDocument().layer().id;if(!menuCommands_.enabled("convertLayerToRaster")||!menuCommands_.invoke("convertLayerToRaster"))throw std::runtime_error("Actual text conversion menu unavailable: open="+std::to_string(documentOpen_)+" home="+std::to_string(homeOpen_)+" pending="+std::to_string(int(pending_))+" busy="+std::to_string(historyGestureBusy())+" groups="+std::to_string(currentDocument().hasSelectedGroups())+" layers="+std::to_string(currentDocument().timelineSelection().layers.size())+" kind="+currentDocument().layer().kind);const auto after=currentDocument().timeline().resolveSurface(currentDocument().cel().id).surface;if(currentDocument().layer().id!=layer||!currentDocument().layer().kind.empty()||currentDocument().cel().text||!after||after->pixels!=before.pixels||after->offsetX!=before.offsetX||after->offsetY!=before.offsetY)throw std::runtime_error("Actual text conversion lost raster pixels or position");currentDocument().cancelTextDraft();}if(smokeAccept)dialog.smokeAccept();else dialog.closeWindow(nullptr);});verifyTimer.start();}try{preview(data,true);dialog.openWindowInForeground();verifyTimer.stop();if(dialog.accepted()&&!retired()){auto [value,surface]=render(dialog.value());if(currentDocument().textDraftActive())currentDocument().previewTextDraft(value,std::move(surface));else currentDocument().beginTextDraft(value,std::move(surface),id);currentDocument().commitTextDraft();textFonts_->recordUsage(value.fontFamily);}else currentDocument().cancelTextDraft();}catch(...){currentDocument().cancelTextDraft();refresh();throw;}refresh();requestFocus();
+ const bool existing=!id.empty();
+ if(hasProperty("moonsprite.text-dialog-open"))return;
+ setProperty(std::make_shared<ui::Property>("moonsprite.text-dialog-open"));
+ struct ResetDialogFlag {
+  Editor& editor;
+  ~ResetDialogFlag(){editor.textPlacementPreview_.reset();editor.removeProperty("moonsprite.text-dialog-open");}
+ } resetDialogFlag{*this};
+ const auto owner=activeDocument_;
+ auto& document=*owner;
+ const auto targetFrame=document.frame().id;
+ const auto targetLayer=document.layer().id;
+ const bool canInsert=!existing&&document.canInsertTextInCurrentCel();
+ const auto resolved=existing?document.timeline().resolveSurface(id):timeline::Resolution{};
+ if(resolved.surface){
+  data.originX=resolved.surface->offsetX;
+  data.originY=resolved.surface->offsetY;
+ }
+ std::string editingLayer;
+ auto retired=[&]{return !editingLayer.empty()&&document.timeline().hasLayer(editingLayer)&&
+  document.timeline().state().layers[document.timeline().layerIndex(editingLayer)].kind!="text";};
+ auto render=[&](const TextCelData& value){
+  return renderPlacedText(value,value.originX.value_or(0),value.originY.value_or(0),textFonts_->provider());
+ };
+ std::optional<gfx::Rect> draftRegion;
+ auto preview=[&](const TextCelData& d,bool live){
+  if(retired())return;
+  draftRegion.reset();
+  if(!live&&existing){document.cancelTextDraft();refresh();return;}
+  if(d.text.empty()&&!d.boxed&&!document.textDraftActive()){
+   textPlacementPreview_.reset();refresh(RefreshScope::Canvas);return;
+  }
+  auto show=d;
+  if(!live)show.text.clear();
+  auto [value,surface]=render(show);
+  draftRegion=gfx::Rect(surface.offsetX,surface.offsetY,surface.width,surface.height);
+  if(existing){
+   if(document.textDraftActive())document.previewTextDraft(value,std::move(surface));
+   else if(!document.beginTextDraft(value,std::move(surface),id))throw std::runtime_error("Cannot preview text in this layer");
+   editingLayer=document.layer().id;
+  }else{
+   TextPlacementPreview placement{document.identity(),targetFrame,{surface.offsetX,surface.offsetY}};
+   if(value.boxed)placement.box=textBox(value,surface);
+   if(live&&!value.text.empty()){
+    placement.image=os::instance()->makeRgbaSurface(surface.width,surface.height);
+    uploadRgbaRegion(*placement.image,surface.pixels.data(),surface.width,surface.height,surface.width);
+    placement.image->setImmutable();
+   }
+   textPlacementPreview_=std::move(placement);
+  }
+  refresh(RefreshScope::Canvas);
+ };
+ configurePreferencesLanguage(*this,assets_,runtimePreferences_.index("general.language.Select"));
+ TextToolDialog dialog(font_,skin_,toolIcons_,*textFonts_,data,preview,
+  palettePreferencePath().parent_path()/"text-color-editor-size.txt",existing,preferencesLanguage(*this),canInsert);
+ dialog.setDisplay(display(),false);
+ const auto size=dialog.minimumDialogSize(0);
+ const auto cv=canvasViewport();
+ const auto position=canvasDocumentToDisplay({double(data.originX.value_or(0)),double(data.originY.value_or(0))});
+ // Start on the side farther from the text being edited.
+ const int x=position.x<cv.center().x?bounds().x2()-size.w:bounds().x;
+ dialog.setBounds({std::clamp(x,bounds().x,std::max(bounds().x,bounds().x2()-size.w)),
+                   bounds().y+std::max(0,(bounds().h-size.h)/2),size.w,size.h});
+ if(!smoke_)dialog.configureGeometry(palettePreferencePath().parent_path()/"text-tool-geometry.json");
+
+ struct DraftDrag {SelectionTransform box;Point start;std::string handle;};
+ std::optional<DraftDrag> drag;
+ auto draftHit=[&](gfx::Point point){
+  if(activeDocument_!=owner||homeOpen_||!documentOpen_||document.frame().id!=targetFrame||pending_!=Pending::None||!canvasViewport().contains(point)||dialog.bounds().contains(point)||!draftRegion||frontWidgetAt(point,false)!=this)return std::string{};
+  const auto& value=dialog.value();
+  if(value.boxed){
+   const SelectionTransform box{double(value.originX.value_or(0)),double(value.originY.value_or(0)),
+                                double(value.boxWidth),double(value.boxHeight)};
+   return textBoxResizeHandle(textBoxRect(currentView().canvas,canvasScale(),box),textBoxDisplayPoint(point));
+  }
+  if(value.text.empty())return std::string{};
+  const int padding=std::max(2,(value.fontSize+1)/2);
+  auto region=*draftRegion;region.enlarge(padding);
+  const auto at=canvasPoint(point);
+  return region.contains(at.x,at.y)?std::string("inside"):std::string{};
+ };
+ dialog.canvasTextCursor=[&](gfx::Point point){
+  const auto hit=drag?drag->handle:draftHit(point);
+  if(hit=="inside")return "move";
+  if(hit.empty())return "default";
+  auto direction=currentView().rotation.forward({hit.find('w')!=std::string::npos?-1.:hit.find('e')!=std::string::npos?1.:0.,
+   hit.find('n')!=std::string::npos?-1.:hit.find('s')!=std::string::npos?1.:0.},{0,0});
+  switch((int(std::floor(std::atan2(direction.y,direction.x)*4/3.141592653589793+.5))%4+4)%4){
+   case 0:return "ew-resize";case 1:return "nwse-resize";case 2:return "ns-resize";default:return "nesw-resize";
+  }
+ };
+ dialog.canvasTextInput=[&](ui::MouseMessage& mouse){
+  if(drag&&!dialog.hasCapture())drag.reset();
+  const auto screen=mouse.screenPosition();
+  const auto point=mouse.positionForDisplay(display());
+  const auto at=canvasPoint(point);
+  if(mouse.type()==ui::kMouseDownMessage){
+   if(!mouse.left()||spaceHeld_||currentTools().handTool||currentTools().zoomTool||currentTools().rotateTool||manager()->getCapture()||canvasCursorPopup(*manager(),screen))return false;
+   auto hit=draftHit(point);
+   if(hit.empty())return false;
+   const auto& value=dialog.value();
+   drag=DraftDrag{{double(value.originX.value_or(0)),double(value.originY.value_or(0)),
+                   double(value.boxWidth),double(value.boxHeight)},at,std::move(hit)};
+   dialog.captureMouse();
+   updateNavigationCursor();
+   return true;
+  }
+  if(!drag)return false;
+  const TransformPoint delta{double(at.x-drag->start.x),double(at.y-drag->start.y)};
+  auto next=drag->box;
+  if(drag->handle=="inside"){next.x+=delta.x;next.y+=delta.y;}
+  else next=resizeSelectionTransform(next,delta,drag->handle,moveModifierHeld("proportionalSelectionTransform",mouse),false,mouse.altPressed());
+  const auto& current=dialog.value();
+  const SelectionTransform currentBox{double(current.originX.value_or(0)),double(current.originY.value_or(0)),
+                                      double(current.boxWidth),double(current.boxHeight)};
+  if(!sameTextBoxPreview(currentBox,next))dialog.placeText(next);
+  if(mouse.type()==ui::kMouseUpMessage){drag.reset();dialog.releaseMouse();updateNavigationCursor();}
+  return true;
+ };
+ ui::Timer verifyTimer(180,&dialog);std::exception_ptr interactionError;
+ if(smoke_){verifyTimer.Tick.connect([&]{verifyTimer.stop();
+ if(GetEnvironmentVariableW(L"MOONSPRITE_TEXT_PLACEMENT_SMOKE",nullptr,0)>0){
+  try{
+   if(!manager()->isWidgetClickable(this)||dialog.isForeground())throw std::runtime_error("Text dialog blocked the canvas");
+   if(!textPlacementPreview_||!textPlacementPreview_->image||document.textDraftActive()||document.layer().id!=targetLayer)throw std::runtime_error("Initial text preview modified the timeline");
+   const auto initial=textPlacementPreview_->image;
+   bool visible=false;
+   {os::SurfaceLock lock(initial.get());
+    for(int y=0;y<initial->height()&&!visible;++y)for(int x=0;x<initial->width()&&!visible;++x)
+     visible=gfx::geta(initial->getPixel(x,y))!=0;}
+   if(!visible)throw std::runtime_error("Text is missing before the first edit");
+   const auto viewBeforeNavigation=currentView();
+   const auto canvasPointBeforeNavigation=canvasDocumentToDisplay({8,12});
+   auto dispatchCanvas=[&](ui::MessageType type,ui::MouseButton button,gfx::Point point,gfx::Point wheel={}){
+    auto* event=new ui::MouseMessage(type,os::PointerType::Mouse,button,ui::kKeyNoneModifier,point,wheel);
+    event->setDisplay(display());event->setRecipient(this);
+    manager()->enqueueMessage(event);manager()->dispatchMessages();
+   };
+   dispatchCanvas(ui::kMouseWheelMessage,ui::kButtonNone,canvasPointBeforeNavigation,{0,-1});
+   if(currentView().zoom==viewBeforeNavigation.zoom)throw std::runtime_error("Text draft blocked canvas wheel zoom");
+   dispatchCanvas(ui::kMouseDownMessage,ui::kButtonMiddle,canvasPointBeforeNavigation);
+   if(!navigation_.pan_.active||!hasCapture())throw std::runtime_error("Text draft blocked middle-button pan");
+   dispatchCanvas(ui::kMouseUpMessage,ui::kButtonMiddle,canvasPointBeforeNavigation+gfx::Point(10,6));
+   if(navigation_.pan_.active||hasCapture())throw std::runtime_error("Canvas did not release the pan while editing text");
+   currentView()=viewBeforeNavigation;
+   refresh();
+   const auto old=dialog.value();
+   const auto history=document.historyPosition();
+   const auto at=canvasDocumentToDisplay({double(old.originX.value_or(0))+old.boxWidth/2.,double(old.originY.value_or(0))+old.boxHeight/2.});
+   const auto target=at+gfx::Point(int(3*canvasScale()),int(2*canvasScale()));
+   auto send=[&](auto type,gfx::Point point){
+    auto* event=new ui::MouseMessage(type,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,point);
+    event->setDisplay(display());event->setRecipient(&dialog);
+    manager()->enqueueMessage(event);manager()->dispatchMessages();
+   };
+   if(std::string(dialog.geometryCursor(at))!="move")throw std::runtime_error("Text dialog draft lacks its move cursor");
+   send(ui::kMouseDownMessage,at);
+   if(!dialog.hasCapture())throw std::runtime_error("Text dialog canvas filter did not capture the draft");
+   send(ui::kMouseMoveMessage,target);send(ui::kMouseUpMessage,target);
+   if(dialog.value().originX!=old.originX.value_or(0)+3||dialog.value().originY!=old.originY.value_or(0)+2||
+      dialog.hasCapture()||document.historyPosition()!=history)throw std::runtime_error("Text draft movement lost placement or created history");
+   const auto moved=dialog.value();
+   const auto edge=canvasDocumentToDisplay({double(moved.originX.value_or(0)+moved.boxWidth),
+                                            double(moved.originY.value_or(0))+moved.boxHeight/2.});
+   const auto wider=edge+gfx::Point(int(2*canvasScale()),0);
+   if(std::string(dialog.geometryCursor(edge))!="ew-resize")throw std::runtime_error("Text draft handle lacks its resize cursor");
+   send(ui::kMouseDownMessage,edge);send(ui::kMouseMoveMessage,wider);send(ui::kMouseUpMessage,wider);
+   if(dialog.value().boxWidth!=moved.boxWidth+2||dialog.hasCapture()||document.historyPosition()!=history)
+    throw std::runtime_error("Text draft resize lost dimensions or created history");
+   if(smokeAccept){
+    manager()->invalidate();manager()->flushRedraw();manager()->dispatchMessages();manager()->flipAllDisplays();
+    writeSmokeFrame(display()->nativeSurface().get(),assets_.parent_path()/"text-draft-placement.bmp");
+    dialog.smokeAccept(GetEnvironmentVariableW(L"MOONSPRITE_TEXT_INSERT_SMOKE",nullptr,0)>0);
+   }
+   else dialog.closeWindow(nullptr);
+  }catch(...){interactionError=std::current_exception();dialog.closeWindow(nullptr);}
+  return;
+ }
+ const auto localHistory=currentDocument().historySize();dialog.smokeEditing();if(!existing){
+ const auto draftId=document.cel().id;
+ const auto layerCount=document.timeline().state().layers.size();
+ dialog.smokeClearAndRestore([&](bool empty){
+  const bool hasPreview=textPlacementPreview_&&bool(textPlacementPreview_->image);
+  if(document.textDraftActive()||document.cel().id!=draftId||
+     document.timeline().state().layers.size()!=layerCount||document.historySize()!=localHistory||hasPreview==empty)
+   throw std::runtime_error("Standalone text preview changed the timeline or failed to clear and restore");
+ });
+ }if(currentDocument().historySize()!=localHistory)throw std::runtime_error("Textarea local history changed document history");if(GetEnvironmentVariableW(L"MOONSPRITE_TEXT_RASTER_SMOKE",nullptr,0)==0){auto frame=dialog.smokeFrame();writeSmokeFrame(frame.get(),assets_.parent_path()/"text-tool-smoke.bmp");}if(GetEnvironmentVariableW(L"MOONSPRITE_TEXT_RASTER_SMOKE",nullptr,0)>0){const auto before=*currentDocument().timeline().resolveSurface(currentDocument().cel().id).surface;const auto layer=currentDocument().layer().id;if(!menuCommands_.enabled("convertLayerToRaster")||!menuCommands_.invoke("convertLayerToRaster"))throw std::runtime_error("Actual text conversion menu unavailable: open="+std::to_string(documentOpen_)+" home="+std::to_string(homeOpen_)+" pending="+std::to_string(int(pending_))+" busy="+std::to_string(historyGestureBusy())+" groups="+std::to_string(currentDocument().hasSelectedGroups())+" layers="+std::to_string(currentDocument().timelineSelection().layers.size())+" kind="+currentDocument().layer().kind);const auto after=currentDocument().timeline().resolveSurface(currentDocument().cel().id).surface;if(currentDocument().layer().id!=layer||!currentDocument().layer().kind.empty()||currentDocument().cel().text||!after||after->pixels!=before.pixels||after->offsetX!=before.offsetX||after->offsetY!=before.offsetY)throw std::runtime_error("Actual text conversion lost raster pixels or position");currentDocument().cancelTextDraft();}if(smokeAccept)dialog.smokeAccept();else dialog.closeWindow(nullptr);});verifyTimer.start();}
+ try{
+  dialog.startCanvasInteraction();
+  dialog.setOnTop(true);
+  preview(dialog.value(),true);
+  dialog.openWindow();
+  refresh(RefreshScope::Canvas);
+  ui::MessageLoop loop(manager());
+  while(dialog.isVisible()&&activeDocument_==owner&&documentOpen_&&!homeOpen_&&document.frame().id==targetFrame)
+   loop.pumpMessages();
+  if(dialog.isVisible())dialog.closeWindow(nullptr);
+  verifyTimer.stop();
+  if(interactionError)std::rethrow_exception(interactionError);
+  if(dialog.accepted()&&activeDocument_==owner&&document.frame().id==targetFrame&&!retired()){
+   auto [value,surface]=render(dialog.value());
+   if(dialog.insertsIntoLayer()){
+    if(document.layer().id!=targetLayer||!document.insertTextInCurrentCel(value,std::move(surface)))status_=U"无法插入当前单元格。";
+   }else{
+    if(document.textDraftActive())document.previewTextDraft(value,std::move(surface));
+    else if(!document.beginTextDraft(value,std::move(surface),id))throw std::runtime_error("Cannot create or edit a text layer here");
+    document.commitTextDraft();
+   }
+   textFonts_->recordUsage(value.fontFamily);
+  }else document.cancelTextDraft();
+ }catch(...){document.cancelTextDraft();textPlacementPreview_.reset();refresh();throw;}
+ textPlacementPreview_.reset();refresh();requestFocus();
 }
-// Rotated image edge coverage is defined by the renderer, including its
-// nearest-neighbor corner rules. Cache the actual overlay alpha until geometry changes.
+// Map to the same physical coordinates used by the painted outline and handles.
 gfx::Point Editor::textBoxDisplayPoint(gfx::Point pointer)const{
  auto at=currentView().rotation.inverse({pointer.x+.5,pointer.y+.5},canvasRotationPivot());
- if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({(at.x-currentView().canvas.x)/canvasScale(),(at.y-currentView().canvas.y)/canvasScale()},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);if(mapped){at.x-=mapped->offset.x*currentView().canvas.w;at.y-=mapped->offset.y*currentView().canvas.h;}}
- gfx::Point local{int(std::floor(at.x)),int(std::floor(at.y))};
- if(!currentView().rotation.active())return local;
- const auto& document=currentDocument();
- const auto* slot=document.timeline().findCel(document.layer().id,document.frame().id);
- if(!slot)return local;
- const auto resolved=document.timeline().resolveSurface(slot->id);if(!resolved.source||!resolved.source->text)return local;
- const auto& d=*resolved.source->text;const SelectionTransform box=textCreating_?textTransformStart_:SelectionTransform{double(d.originX.value_or(0)),double(d.originY.value_or(0)),double(d.boxWidth),double(d.boxHeight)};
- const auto border=uiPhysical(uiLogical(gfx::Rect(currentView().canvas.x+int(box.x*canvasScale()),currentView().canvas.y+int(box.y*canvasScale()),std::max(1,int(box.width*canvasScale())),std::max(1,int(box.height*canvasScale())))));
- const auto material=skin_.selectionMaterialBounds(border);const auto patch=skin_.assets.patches.find("selection.normal");if(patch==skin_.assets.patches.end())return local;
- const auto v=canvasViewport();const std::array<double,22> key{double(currentView().canvas.x),double(currentView().canvas.y),double(currentView().canvas.w),double(currentView().canvas.h),double(v.x),double(v.y),double(v.w),double(v.h),double(bounds().x),double(bounds().y),double(border.x),double(border.y),double(border.w),double(border.h),currentView().rotation.degrees,double(currentView().rotation.mirrorX),double(currentView().rotation.mirrorY),double(int(tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off)),canvasScale(),double(runtimePreferences_.index("editing.rotationIndicatorPosition.Select")),double(patch->second.left),double(patch->second.top)};
- struct AlphaCache{std::array<double,22> key{};std::shared_ptr<const SkinBitmap> bitmap;os::SurfaceRef image;};static AlphaCache cache;
- if(!cache.image||cache.key!=key||cache.bitmap!=patch->second.bitmap){
-  auto image=os::instance()->makeRgbaSurface(std::max(bounds().x2(),v.x2()),std::max(bounds().y2(),v.y2()));image->clear();
-  {ui::Graphics g(image);g.concat(canvasRotationMatrix());const_cast<Editor*>(this)->paintTextBox(g,currentView().canvas);}
-  cache={key,patch->second.bitmap,std::move(image)};
+ if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){
+  const auto mapped=repeat::map({(at.x-currentView().canvas.x)/canvasScale(),(at.y-currentView().canvas.y)/canvasScale()},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);
+  if(mapped){at.x-=mapped->offset.x*currentView().canvas.w;at.y-=mapped->offset.y*currentView().canvas.h;}
  }
- bool visible=false;if(pointer.x>=0&&pointer.y>=0&&pointer.x<cache.image->width()&&pointer.y<cache.image->height()){os::SurfaceLock lock(cache.image.get());visible=gfx::geta(cache.image->getPixel(pointer.x,pointer.y))!=0;}
- if(!visible)return {material.x-1,material.y-1};
- if(skin_.selectionContains(material,local))return local;
- // Only renderer boundary pixels differ; retain the nearest material handle.
- for(int radius=1;radius<=uiScale*2;++radius)for(int y=-radius;y<=radius;++y)for(int x=-radius;x<=radius;++x){const auto candidate=local+gfx::Point(x,y);if(skin_.selectionContains(material,candidate))return candidate;}
- return local;
+ return {int(std::floor(at.x)),int(std::floor(at.y))};
 }
 bool Editor::processTextInput(ui::Message* msg){
  auto textPoint=[&](gfx::Point pointer,bool outside){auto at=canvasPoint(pointer);if(tileRepeatIdentity_==currentDocument().identity()&&currentView().tileRepeat!=repeat::Mode::Off){const auto mapped=repeat::map({double(at.x),double(at.y)},currentDocument().width(),currentDocument().height(),currentView().tileRepeat);if(mapped)return std::optional<Point>{{int(mapped->local.x),int(mapped->local.y)}};if(!outside)return std::optional<Point>{};}return std::optional<Point>{at};};
@@ -147,39 +359,119 @@ bool Editor::processTextInput(ui::Message* msg){
  // Legacy temporary movement precedes text edit/create and owns its continuation.
  if(moveDragging_||(currentTools().textTool&&moveModifierHeld("tool.move.quick",*mouse)))return false;
  if(currentTools().textTool&&mouse->altPressed()&&mouse->left()&&msg->type()==ui::kMouseDownMessage&&!spaceHeld_&&!moveModifierHeld("tool.move.quick",*mouse)&&textPoint(mouse->position(),false)&&!textLayerAtPoint(currentDocument(),*textPoint(mouse->position(),false)).empty())return false;
- if(!currentTools().textTool||spaceHeld_||pending_!=Pending::None||homeOpen_||!documentOpen_||msg->type()!=ui::kMouseDownMessage||!mouse->left()||!canvasOwnsPointer(mouse->position())||!canvasViewport().contains(mouse->position())||currentDocument().active())return false;const auto mappedPoint=textPoint(mouse->position(),false);if(!mappedPoint)return true;auto p=*mappedPoint;const auto editHit=textLayerAtPoint(currentDocument(),p);auto order=timeline::compositeLayerOrder(currentDocument().timeline(),currentDocument().frame().id);
+ if(hasProperty("moonsprite.text-dialog-open")||!currentTools().textTool||spaceHeld_||pending_!=Pending::None||homeOpen_||!documentOpen_||msg->type()!=ui::kMouseDownMessage||!mouse->left()||!canvasOwnsPointer(mouse->position())||!canvasViewport().contains(mouse->position())||currentDocument().active())return false;const auto mappedPoint=textPoint(mouse->position(),false);if(!mappedPoint)return true;auto p=*mappedPoint;const auto editHit=textLayerAtPoint(currentDocument(),p);auto order=timeline::compositeLayerOrder(currentDocument().timeline(),currentDocument().frame().id);
  // The selected box gesture precedes stack hit testing in canvas-pointer-down.ts.
  const auto& document=currentDocument();
  const auto* selectedSlot=document.timeline().findCel(document.layer().id,document.frame().id);
  const auto selectedSource=selectedSlot?document.timeline().resolveSurface(selectedSlot->id):timeline::Resolution{};
  if(selectedTextBoxLayer(currentDocument(),currentDocument().layer().id)&&selectedSource.source&&selectedSource.source->text&&selectedSource.source->text->boxed){const auto index=currentDocument().timeline().layerIndex(currentDocument().layer().id);order.erase(std::remove(order.begin(),order.end(),index),order.end());order.push_back(index);}
- for(auto it=order.rbegin();it!=order.rend();++it){const auto& l=currentDocument().timeline().state().layers[*it];if(!currentDocument().layerEffectivelyVisible(l)||currentDocument().layerEffectivelyLocked(l))continue;const auto* c=currentDocument().timeline().findCel(l.id,currentDocument().frame().id);if(!c)continue;const auto r=currentDocument().timeline().resolveSurface(c->id);if(!r.source||!r.surface)continue;if(l.kind!="text"){const RasterColorContext colors(currentDocument().palette().entries,currentDocument().palette().order(),currentDocument().colorMode(),currentDocument().pixelFormat());auto alpha=layerToolColorAt(currentDocument(),l,*r.surface,p.x,p.y,colors)>>24;if(alpha)break;continue;}if(!r.source->text)continue;const auto& d=*r.source->text;const bool hit=editHit==l.id;const auto border=uiPhysical(uiLogical(gfx::Rect(currentView().canvas.x+int(d.originX.value_or(r.surface->offsetX)*canvasScale()),currentView().canvas.y+int(d.originY.value_or(r.surface->offsetY)*canvasScale()),std::max(1,int(d.boxWidth*canvasScale())),std::max(1,int(d.boxHeight*canvasScale())))));const bool selected=selectedTextBoxLayer(currentDocument(),l.id)&&d.boxed;const bool edge=selected&&skin_.selectionContains(skin_.selectionMaterialBounds(border),textDisplayPoint(mouse->position()));if(selected&&((p.x>=d.originX.value_or(r.surface->offsetX)&&p.y>=d.originY.value_or(r.surface->offsetY)&&p.x<d.originX.value_or(r.surface->offsetX)+d.boxWidth&&p.y<d.originY.value_or(r.surface->offsetY)+d.boxHeight)||edge)){if(!textFonts_)textFonts_=std::make_unique<TextFontService>(palettePreferencePath().parent_path()/"text-fonts",assets_/"text-fonts",palettePreferencePath().parent_path()/"text-font-usage.txt");textTransformData_=d;textTransformId_=c->id;textTransformStart_.x=d.originX.value_or(r.surface->offsetX);textTransformStart_.y=d.originY.value_or(r.surface->offsetY);textTransformStart_.width=d.boxWidth;textTransformStart_.height=d.boxHeight;textStart_=p;textPointer_=mouse->position();textHandle_.clear();if(edge)textHandle_=textBoxResizeHandle(border,textDisplayPoint(mouse->position()));bool started=textHandle_.empty()?currentDocument().beginLayerMove({c->id},false,{},Document::LayerMoveScope::TextBox):currentDocument().beginTextDraft(d,*r.surface,c->id);if(started){textTransformPreview_=textTransformStart_;textTransforming_=true;textTransformMoved_=false;captureMouse();}return true;}if(hit){try{currentDocument().selectLayer(l.id);editText(d,c->id);}catch(const std::exception& e){status_=unicodeText(e.what());}return true;}}
+ for(auto it=order.rbegin();it!=order.rend();++it){const auto& l=currentDocument().timeline().state().layers[*it];if(!currentDocument().layerEffectivelyVisible(l)||currentDocument().layerEffectivelyLocked(l))continue;const auto* c=currentDocument().timeline().findCel(l.id,currentDocument().frame().id);if(!c)continue;const auto r=currentDocument().timeline().resolveSurface(c->id);if(!r.source||!r.surface)continue;if(l.kind!="text"){const RasterColorContext colors(currentDocument().palette().entries,currentDocument().palette().order(),currentDocument().colorMode(),currentDocument().pixelFormat());auto alpha=layerToolColorAt(currentDocument(),l,*r.surface,p.x,p.y,colors)>>24;if(alpha)break;continue;}if(!r.source->text)continue;const auto& d=*r.source->text;const bool hit=editHit==l.id;const bool selected=selectedTextBoxLayer(currentDocument(),l.id)&&d.boxed;const auto handle=selected?textBoxResizeHandle(textBoxRect(currentView().canvas,canvasScale(),textBox(d,*r.surface)),textDisplayPoint(mouse->position())):std::string{};if(!handle.empty()){if(!textFonts_)textFonts_=std::make_unique<TextFontService>(palettePreferencePath().parent_path()/"text-fonts",assets_/"text-fonts",palettePreferencePath().parent_path()/"text-font-usage.txt");textTransformData_=d;textTransformId_=c->id;textTransformStart_.x=d.originX.value_or(r.surface->offsetX);textTransformStart_.y=d.originY.value_or(r.surface->offsetY);textTransformStart_.width=d.boxWidth;textTransformStart_.height=d.boxHeight;textStart_=p;textPointer_=mouse->position();textHandle_=handle=="inside"?std::string{}:handle;bool started=textHandle_.empty()?currentDocument().beginLayerMove({c->id},false,{},Document::LayerMoveScope::TextBox):currentDocument().beginTextDraft(d,*r.surface,c->id);if(started){textTransformPreview_=textTransformStart_;textTransforming_=true;textTransformMoved_=false;captureMouse();}return true;}if(hit){try{currentDocument().selectLayer(l.id);editText(d,c->id);}catch(const std::exception& e){status_=unicodeText(e.what());}return true;}}
  textStart_=p;textPointer_=mouse->position();textTransformMoved_=false;textTransformStart_={double(p.x),double(p.y),1,1};textCreating_=true;captureMouse();invalidateRect(canvasViewport());return true;
 }
 }
 
-namespace moon::editor {void Editor::paintTextBox(ui::Graphics& g,const VirtualCanvasRect& cv){
+namespace moon::editor {
+void Editor::paintTextPlacement(ui::Graphics& g,const VirtualCanvasRect& cv){
+ if(!textPlacementPreview_||textPlacementPreview_->document!=currentDocument().identity()||
+    textPlacementPreview_->frame!=currentDocument().frame().id||!textPlacementPreview_->image)return;
+ const auto& preview=*textPlacementPreview_;
+ const auto& image=preview.image;
+ const double zoom=canvasScale();
+ const auto x=[&](int n){return canvasDrawingCoordinate(std::round(cv.x+n*zoom));};
+ const auto y=[&](int n){return canvasDrawingCoordinate(std::round(cv.y+n*zoom));};
+ const int left=x(preview.origin.x),top=y(preview.origin.y);
+ const gfx::Rect target(left,top,std::max(1,x(preview.origin.x+image->width())-left),
+                                 std::max(1,y(preview.origin.y+image->height())-top));
+ g.saveClip();
+ g.clipRect(projectCanvasDrawingBounds(cv));
+ ui::Paint paint;
+ paint.blendMode(os::BlendMode::SrcOver);
+ g.drawSurface(image.get(),{0,0,image->width(),image->height()},target,
+               os::Sampling(currentView().zoom<1?os::Sampling::Filter::Linear:os::Sampling::Filter::Nearest),&paint);
+ g.restoreClip();
+}
+void Editor::paintTextBox(ui::Graphics& g,const VirtualCanvasRect& cv){
  if(homeOpen_||(!currentTools().textTool&&!currentView().showSelectionOutline))return;
  SelectionTransform box;
  if(textCreating_)box=textTransformStart_;
+ else if(textPlacementPreview_&&textPlacementPreview_->document==currentDocument().identity()&&
+         textPlacementPreview_->frame==currentDocument().frame().id&&textPlacementPreview_->box)
+  box=*textPlacementPreview_->box;
  else{
   if(currentDocument().layer().kind!="text"||!selectedTextBoxLayer(currentDocument(),currentDocument().layer().id))return;
   const auto* slot=currentDocument().timeline().findCel(currentDocument().layer().id,currentDocument().frame().id);if(!slot)return;
   const auto r=currentDocument().timeline().resolveSurface(slot->id);if(!r.source||!r.source->text||!r.source->text->boxed)return;
-  const auto& d=*r.source->text;box={double(d.originX.value_or(0)),double(d.originY.value_or(0)),double(d.boxWidth),double(d.boxHeight)};
+  if(!r.surface)return;
+  box=textBox(*r.source->text,*r.surface);
  }
  const auto mode=tileRepeatIdentity_==currentDocument().identity()?currentView().tileRepeat:repeat::Mode::Off;
- UiPaintScale scale(g);
+ Pixel packed=0xffff0000;parsePaletteHex(runtimePreferences_.get("appearance.textBoxColor"),packed);
+ const auto color=gfx::rgba(packed&255,(packed>>8)&255,(packed>>16)&255,packed>>24);
  for(const auto copy:repeat::offsets(mode)){
-  const auto border=uiPhysical(uiLogical(gfx::Rect(cv.x+copy.x*cv.w+int(box.x*canvasScale()),cv.y+copy.y*cv.h+int(box.y*canvasScale()),std::max(1,int(box.width*canvasScale())),std::max(1,int(box.height*canvasScale())))));
-  if(currentTools().textTool||textCreating_)skin_.drawSelectionBorder(g,border,false);
-  else {Pixel packed=0xffff0000;parsePaletteHex(runtimePreferences_.get("appearance.textBoxColor"),packed);ui::Paint paint(gfx::rgba(packed&255,(packed>>8)&255,(packed>>16)&255,packed>>24));paint.style(ui::Paint::Stroke);paint.strokeWidth(1.f/uiScale);paint.antialias(true);gfx::Path path;path.skPath().addRect(SkRect::MakeXYWH(float(cv.x+copy.x*cv.w+box.x*canvasScale()+.5)/uiScale,float(cv.y+copy.y*cv.h+box.y*canvasScale()+.5)/uiScale,float(std::max(1.,box.width*canvasScale()))/uiScale,float(std::max(1.,box.height*canvasScale()))/uiScale));g.drawPath(path,paint);}
-
+  auto border=textBoxRect(cv,canvasScale(),box);
+  border.offset(copy.x*cv.w,copy.y*cv.h);
+  drawTextBoxOutline(g,border,color,currentTools().textTool&&!textCreating_);
  }
 }}
 
-namespace moon::editor {void Editor::smokeTextTool(){std::ofstream(assets_.parent_path()/"floating-text-ui-progress.txt")<<"start\n";smoke_=true;const bool priorPreview=previewPanelOpen_;previewPanelOpen_=false;struct RestorePreview{std::function<void()> done;~RestorePreview(){done();}}restorePreview{[&]{previewPanelOpen_=priorPreview;refresh();}};homeOpen_=false;documentOpen_=true;pending_=Pending::None;replaceDocumentForSmoke(Document(32,32));currentView().zoom=5;refresh();useTextTool();auto d=newTextToolData(0xff113355);d.text=u"MoonSprite 文字😀";d.boxed=true;d.originX=2;d.originY=3;d.boxWidth=20;d.boxHeight=16;editText(d);if(currentDocument().textDraftActive()||currentDocument().timeline().state().layers.size()!=1||currentDocument().dirty())throw std::runtime_error("Text dialog cancel restores document");if(!textFonts_)throw std::runtime_error("Text font service not initialized");{const int previous=runtimePreferences_.index("general.language.Select");for(int locale=0;locale<9;++locale){runtimePreferences_.set("general.language.Select",std::to_string(locale));configurePreferencesLanguage(*this,assets_,locale);for(bool editing:{false,true}){TextToolDialog translated(font_,skin_,toolIcons_,*textFonts_,d,[](const auto&,bool){},assets_.parent_path()/"text-language-color.txt",editing,preferencesLanguage(*this));translated.setDisplay(display(),false);const auto size=translated.minimumDialogSize(0);translated.setBounds({bounds().center().x-size.w/2,bounds().center().y-size.h/2,size.w,size.h});std::exception_ptr error;ui::Timer timer(40,&translated);timer.Tick.connect([&]{timer.stop();try{translated.smokeLanguage();}catch(...){error=std::current_exception();}translated.closeWindow(nullptr);});timer.start();translated.openWindowInForeground();if(error)std::rethrow_exception(error);}}runtimePreferences_.set("general.language.Select",std::to_string(previous));configurePreferencesLanguage(*this,assets_,previous);}
-const auto beforeConfirm=currentDocument().historySize();editText(d,{},true);if(currentDocument().textDraftActive()||currentDocument().timeline().state().layers.size()!=2||currentDocument().historySize()!=beforeConfirm+1||!currentDocument().cel().text)throw std::runtime_error("Text actual dialog confirm commits one history entry");refresh();const auto rect=gfx::Rect(currentView().canvas.x+int(2*canvasScale()),currentView().canvas.y+int(3*canvasScale()),int(20*canvasScale()),int(16*canvasScale()));auto mask=os::instance()->makeRgbaSurface(bounds().w,bounds().h);mask->clear();{ui::Graphics g(mask);UiPaintScale scale(g);skin_.drawSelectionBorder(g,rect,false);}const auto material=skin_.selectionMaterialBounds(rect);{os::SurfaceLock lock(mask.get());for(int y=std::max(0,material.y-1);y<std::min(mask->height(),material.y2()+1);++y)for(int x=std::max(0,material.x-1);x<std::min(mask->width(),material.x2()+1);++x)if(skin_.selectionContains(material,{x,y})!=(gfx::geta(mask->getPixel(x,y))!=0))throw std::runtime_error("Text selection material alpha/hit mismatch");}
+namespace moon::editor {void Editor::smokeTextTool(){
+ if(GetEnvironmentVariableW(L"MOONSPRITE_TEXT_PLACEMENT_SMOKE",nullptr,0)>0){
+  smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;
+  previewPanelOpen_=false;replaceDocumentForSmoke(Document(64,48));
+  currentDocument().addFrame(false);currentDocument().clearTimelineSelection();
+  fitCanvas();refresh();useTextTool();
+  auto data=newTextToolData(0xff123456,10);data.text=u"A";data.boxed=true;
+  data.originX=2;data.originY=5;data.boxWidth=14;data.boxHeight=16;
+  auto& doc=currentDocument();
+  const auto originalSelection=SelectionMask{0,0,2,2,{}};
+  doc.previewSelection(originalSelection);
+  const auto layer=doc.layer().id,frame=doc.frame().id;
+  const auto history=doc.historyPosition(),count=doc.timeline().state().layers.size();
+  editText(data);
+  if(doc.textDraftActive()||doc.historyPosition()!=history||doc.layer().id!=layer||doc.frame().id!=frame)
+   throw std::runtime_error("Cancel retained the moved text draft");
+  editText(data,{},true);
+  const bool inserted=GetEnvironmentVariableW(L"MOONSPRITE_TEXT_INSERT_SMOKE",nullptr,0)>0;
+  if(doc.historyPosition()!=history+1||doc.frame().id!=frame||!selectionEqual(doc.selection(),originalSelection)||
+     doc.timeline().state().layers.size()!=count+(inserted?0:1))
+   throw std::runtime_error("Text acceptance target mismatch: history="+std::to_string(doc.historyPosition()-history)+
+     " frame="+std::to_string(doc.frame().id==frame)+" selection="+std::to_string(selectionEqual(doc.selection(),originalSelection))+
+     " layers="+std::to_string(doc.timeline().state().layers.size())+" status="+utf8Text(status_));
+  if(inserted){
+   const auto pixels=doc.canvasPixels();
+   if(doc.layer().id!=layer||doc.cel().text||std::none_of(pixels.begin(),pixels.end(),[](Pixel p){return p>>24;}))
+    throw std::runtime_error("Insert did not write raster text to the current cel");
+  }else{
+   if(doc.layer().kind!="text"||!doc.cel().text||doc.cel().text->originX!=5||doc.cel().text->originY!=7)
+    throw std::runtime_error("Created text cel lost the moved draft");
+   for(const auto& other:doc.timeline().state().frames)if(other.id!=frame)
+    if(const auto* cel=doc.timeline().findCel(doc.layer().id,other.id);cel&&cel->text)
+     throw std::runtime_error("New text leaked into another frame");
+  }
+  doc.undo();if(doc.timeline().state().layers.size()!=count||doc.layer().id!=layer)
+   throw std::runtime_error("Text confirmation undo did not restore the original layer");
+  doc.redo();if(doc.historyPosition()!=history+1)
+   throw std::runtime_error("Text confirmation redo failed");
+  if(!inserted){
+   const auto textLayer=doc.layer().id;
+   const auto other=std::find_if(doc.timeline().state().frames.begin(),doc.timeline().state().frames.end(),
+                                [&](const auto& f){return f.id!=frame;})->id;
+   doc.selectFrame(other);
+   if(!doc.canInsertTextInCurrentCel())throw std::runtime_error("Empty text cel rejected insertion");
+   auto pixels=rasterizeText(data,2,5,textFonts_->provider());
+   if(!doc.insertTextInCurrentCel(data,pixels)||!doc.cel().text||doc.layer().id!=textLayer||
+      doc.timeline().state().layers.size()!=count+1||doc.canInsertTextInCurrentCel()||
+      doc.insertTextInCurrentCel(data,pixels))
+    throw std::runtime_error("Text cel insertion or protection failed");
+   const auto first=doc.timeline().findCel(textLayer,frame);
+   if(!first||!first->text||first->text->originX!=5)throw std::runtime_error("Text insertion changed another frame");
+   doc.undo();if(!doc.canInsertTextInCurrentCel())throw std::runtime_error("Text cel insertion undo failed");
+   doc.redo();if(!doc.cel().text)throw std::runtime_error("Text cel insertion redo failed");
+  }
+  return;
+ }
+ std::ofstream(assets_.parent_path()/"floating-text-ui-progress.txt")<<"start\n";smoke_=true;const bool priorPreview=previewPanelOpen_;previewPanelOpen_=false;struct RestorePreview{std::function<void()> done;~RestorePreview(){done();}}restorePreview{[&]{previewPanelOpen_=priorPreview;refresh();}};homeOpen_=false;documentOpen_=true;pending_=Pending::None;replaceDocumentForSmoke(Document(32,32));currentView().zoom=5;refresh();useTextTool();auto d=newTextToolData(0xff113355);d.text=u"MoonSprite 文字😀";d.boxed=true;d.originX=2;d.originY=3;d.boxWidth=20;d.boxHeight=16;editText(d);if(currentDocument().textDraftActive()||currentDocument().timeline().state().layers.size()!=1||currentDocument().dirty())throw std::runtime_error("Text dialog cancel restores document");if(!textFonts_)throw std::runtime_error("Text font service not initialized");{const int previous=runtimePreferences_.index("general.language.Select");for(int locale=0;locale<9;++locale){runtimePreferences_.set("general.language.Select",std::to_string(locale));configurePreferencesLanguage(*this,assets_,locale);for(bool editing:{false,true}){TextToolDialog translated(font_,skin_,toolIcons_,*textFonts_,d,[](const auto&,bool){},assets_.parent_path()/"text-language-color.txt",editing,preferencesLanguage(*this));translated.setDisplay(display(),false);const auto size=translated.minimumDialogSize(0);translated.setBounds({bounds().center().x-size.w/2,bounds().center().y-size.h/2,size.w,size.h});std::exception_ptr error;ui::Timer timer(40,&translated);timer.Tick.connect([&]{timer.stop();try{translated.smokeLanguage();}catch(...){error=std::current_exception();}translated.closeWindow(nullptr);});timer.start();translated.openWindowInForeground();if(error)std::rethrow_exception(error);}}runtimePreferences_.set("general.language.Select",std::to_string(previous));configurePreferencesLanguage(*this,assets_,previous);}
+const auto beforeConfirm=currentDocument().historySize();editText(d,{},true);if(currentDocument().textDraftActive()||currentDocument().timeline().state().layers.size()!=2||currentDocument().historySize()!=beforeConfirm+1||!currentDocument().cel().text)throw std::runtime_error("Text actual dialog confirm commits one history entry");refresh();const auto rect=gfx::Rect(currentView().canvas.x+int(2*canvasScale()),currentView().canvas.y+int(3*canvasScale()),int(20*canvasScale()),int(16*canvasScale()));
  // Real installed font provider and linked text owner exercise the same
  // selection entry/commit path used by the main canvas.
  {Document doc(48,32);doc.setTextRasterizer([this](const TextCelData& data,int x,int y){return rasterizeDocumentText(data,x,y);});auto text=newTextToolData(0xff113355);text.text=u"Text";text.boxed=true;text.originX=2;text.originY=3;text.boxWidth=24;text.boxHeight=16;auto surface=rasterizeDocumentText(text,2,3);if(!doc.beginTextDraft(text,surface)||!doc.commitTextDraft())throw std::runtime_error("Text floating fixture");doc.addLinkedFrame();doc.clearTimelineSelection();doc.previewSelection(SelectionMask{2,3,24,16,{}});const auto h=doc.historyPosition();if(!doc.beginSelectionContentMove(false,false,3,0)||!doc.commitFloatingPaste())throw std::runtime_error("Text floating real entry");const auto result=doc.timeline().resolveSurface(doc.cel().id);if(!result.source->text||result.source->text->transforms.size()!=1||doc.historyPosition()!=h+1||!doc.cel().linkedCelId)throw std::runtime_error("Text floating editable/link/history");const auto pixels=result.surface->pixels;doc.undo();if(!doc.timeline().resolveSurface(doc.cel().id).source->text->transforms.empty())throw std::runtime_error("Text floating undo");doc.redo();if(doc.timeline().resolveSurface(doc.cel().id).surface->pixels!=pixels)throw std::runtime_error("Text floating redo");}
@@ -228,7 +520,16 @@ ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLe
  replaceDocumentForSmoke(Document(64,64));currentView().zoom=1;useTextTool();refresh();const auto creationHistory=currentDocument().historyPosition();const auto creationLayers=currentDocument().timeline().state().layers.size();
  auto createPointer=[&](ui::MessageType type,int x,int y){ui::MouseMessage event(type,os::PointerType::Mouse,ui::kButtonLeft,ui::kKeyNoneModifier,gfx::Point(currentView().canvas.x+int(x*canvasScale()),currentView().canvas.y+int(y*canvasScale())));return processTextInput(&event);};
  require(createPointer(ui::kMouseDownMessage,20,20)&&textCreating_&&hasCapture(),"Text creation captures pointer");createPointer(ui::kMouseMoveMessage,8,11);const auto creationLayouts=panelFullRefreshes_;const auto creationRevision=currentDocument().contentRevision();createPointer(ui::kMouseMoveMessage,8,11);require(panelFullRefreshes_==creationLayouts&&currentDocument().contentRevision()==creationRevision,"Repeated text creation preview keeps layout and content unchanged");require(textTransformMoved_&&textTransformStart_.x==8&&textTransformStart_.y==11&&textTransformStart_.width==13&&textTransformStart_.height==10,"Reverse text creation tracks inclusive preview bounds");
- auto creationImage=os::instance()->makeRgbaSurface(bounds().w,bounds().h);auto expectedImage=os::instance()->makeRgbaSurface(bounds().w,bounds().h);creationImage->clear();expectedImage->clear();{ui::Graphics graphics(creationImage);paintTextBox(graphics,currentView().canvas);}{ui::Graphics graphics(expectedImage);UiPaintScale scale(graphics);skin_.drawSelectionBorder(graphics,gfx::Rect(currentView().canvas.x+int(8*canvasScale()),currentView().canvas.y+int(11*canvasScale()),int(13*canvasScale()),int(10*canvasScale())),false);}bool previewVisible=false,samePreview=true;{os::SurfaceLock left(creationImage.get()),right(expectedImage.get());for(int y=0;y<creationImage->height();++y)for(int x=0;x<creationImage->width();++x){const auto pixel=creationImage->getPixel(x,y);previewVisible|=gfx::geta(pixel)!=0;samePreview&=pixel==expectedImage->getPixel(x,y);}}require(samePreview,"Text creation preview reuses exact sheet border");require(previewVisible,"Text creation outline is visible");
+ auto creationImage=os::instance()->makeRgbaSurface(bounds().w,bounds().h);creationImage->clear();
+ {ui::Graphics graphics(creationImage);paintTextBox(graphics,currentView().canvas);}
+ const auto creationBox=textBoxRect(currentView().canvas,canvasScale(),textTransformStart_);
+ {os::SurfaceLock lock(creationImage.get());
+  Pixel packed=0xffff0000;parsePaletteHex(runtimePreferences_.get("appearance.textBoxColor"),packed);
+  const auto top=creationImage->getPixel(creationBox.center().x,creationBox.y);
+  require(top==gfx::rgba(packed&255,(packed>>8)&255,(packed>>16)&255,packed>>24),"Text creation uses the configured solid outline");
+  require(!gfx::geta(creationImage->getPixel(creationBox.x+2,creationBox.y+2)),"Text creation has no resize controls before release");
+ }
+
  createPointer(ui::kMouseMoveMessage,20,20);require(textTransformMoved_&&textTransformStart_.width==1&&textTransformStart_.height==1,"Out-and-back text gesture retains boxed creation intent");processTextInput(&cancel);require(!textCreating_&&!hasCapture()&&currentDocument().historyPosition()==creationHistory&&currentDocument().timeline().state().layers.size()==creationLayers,"Text creation Escape leaves document untouched");
  createPointer(ui::kMouseDownMessage,20,20);createPointer(ui::kMouseMoveMessage,8,11);ui::Message creationBlur(ui::kFocusLeaveMessage);processTextInput(&creationBlur);require(!textCreating_&&!hasCapture()&&!currentDocument().active(),"Text creation blur clears preview and capture");
  createPointer(ui::kMouseDownMessage,20,20);releaseMouse();ui::MouseMessage lost(ui::kMouseMoveMessage,os::PointerType::Mouse,ui::kButtonNone,ui::kKeyNoneModifier,gfx::Point(currentView().canvas.x,currentView().canvas.y));processTextInput(&lost);require(!textCreating_&&!currentDocument().active(),"Text creation capture loss cancels gesture");
@@ -263,7 +564,7 @@ ui::MouseMessage down(ui::kMouseDownMessage,os::PointerType::Mouse,ui::kButtonLe
  replaceDocumentForSmoke(Document());currentView().zoom=5;refresh();}}
 
 namespace moon::editor {
-void Editor::smokeTextRasterization(){smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;replaceDocumentForSmoke(Document(32,32));refresh();useTextTool();auto data=newTextToolData(0xff113355);data.text=u"MoonSprite 文字😀";data.boxed=true;data.originX=2;data.originY=3;data.boxWidth=20;data.boxHeight=16;const auto history=currentDocument().historySize();SetEnvironmentVariableW(L"MOONSPRITE_TEXT_RASTER_SMOKE",L"1");try{editText(data,{},false);}catch(...){SetEnvironmentVariableW(L"MOONSPRITE_TEXT_RASTER_SMOKE",nullptr);throw;}SetEnvironmentVariableW(L"MOONSPRITE_TEXT_RASTER_SMOKE",nullptr);if(currentDocument().textDraftActive()||currentDocument().timeline().state().layers.size()!=2||!currentDocument().layer().kind.empty()||currentDocument().cel().text||currentDocument().historySize()!=history+2)throw std::runtime_error("Text dialog stale cancellation restored converted draft");const auto layer=currentDocument().layer().id;currentDocument().undo();if(currentDocument().layer().kind!="text"||!currentDocument().cel().text)throw std::runtime_error("Text conversion menu undo failed");currentDocument().redo();if(currentDocument().layer().id!=layer||!currentDocument().layer().kind.empty()||currentDocument().cel().text)throw std::runtime_error("Text conversion menu redo failed");replaceDocumentForSmoke(Document());refresh();}
+void Editor::smokeTextRasterization(){smoke_=true;homeOpen_=false;documentOpen_=true;pending_=Pending::None;replaceDocumentForSmoke(Document(32,32));refresh();useTextTool();auto data=newTextToolData(0xff113355);data.text=u"MoonSprite 文字😀";data.boxed=true;data.originX=2;data.originY=3;data.boxWidth=20;data.boxHeight=16;const auto history=currentDocument().historySize();editText(data,{},true);SetEnvironmentVariableW(L"MOONSPRITE_TEXT_RASTER_SMOKE",L"1");try{editText(data,currentDocument().cel().id,false);}catch(...){SetEnvironmentVariableW(L"MOONSPRITE_TEXT_RASTER_SMOKE",nullptr);throw;}SetEnvironmentVariableW(L"MOONSPRITE_TEXT_RASTER_SMOKE",nullptr);if(currentDocument().textDraftActive()||currentDocument().timeline().state().layers.size()!=2||!currentDocument().layer().kind.empty()||currentDocument().cel().text||currentDocument().historySize()!=history+3)throw std::runtime_error("Text dialog stale cancellation restored converted draft");const auto layer=currentDocument().layer().id;currentDocument().undo();if(currentDocument().layer().kind!="text"||!currentDocument().cel().text)throw std::runtime_error("Text conversion menu undo failed");currentDocument().redo();if(currentDocument().layer().id!=layer||!currentDocument().layer().kind.empty()||currentDocument().cel().text)throw std::runtime_error("Text conversion menu redo failed");replaceDocumentForSmoke(Document());refresh();}
 }
 
 namespace moon::editor {

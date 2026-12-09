@@ -1,9 +1,9 @@
 <meta charset="utf-8">
 <script>
 // Uses shared native FormWindow / PixelDialog and native image controls.
-const coverSize=220, spacing=2, minimumContentWidth=176;
+const coverSize=300, spacing=2, minimumContentWidth=176;
 let current=null,cover='',coverSource='',coverTask=null;
-const fit={customFooter:true,fitContent:true,minimumContentSize:true,padding:spacing};
+const fit={centerOnOpen:true,customFooter:true,fitContent:true,minimumContentSize:true,padding:spacing};
 const done=(label='完成')=>({id:'done',type:'button',compact:true,tooltip:false,label,gapAfter:0,action:{type:'close-daily'}});
 const layout=(id,type,label,gapAfter=spacing)=>({id,type,compact:true,align:'center',label,gapAfter});
 async function render(requestId) {
@@ -13,11 +13,12 @@ async function render(requestId) {
       {id:'preview',type:'image',src:cover,label:a.title,tooltip:false,width:coverSize,height:coverSize,gapAfter:spacing}
     ]},
     layout('title','heading',a.title),
-    layout('meta','text',a.author+' · '+(a.time||current.date)),
+    {...layout('meta','text','作者：'+a.author+' · '+(a.time||current.date)),muted:true},
+    {id:'rule',type:'separator',compact:true,gapAfter:spacing},
     ...(current.status?[layout('status','text',current.status)]:[]),
     {id:'actions',type:'row',compact:true,align:'center',children:[
       {id:'link',type:'button',compact:true,tooltip:false,label:'作品链接',gapAfter:0,action:{type:'open-link'}},
-      {id:'open',type:'button',compact:true,tooltip:false,label:'在画布中打开',gapAfter:0,action:{type:'open-artwork'}},
+      ...(a.downloadAllowed?[{id:'open',type:'button',compact:true,tooltip:false,label:'在画布中打开',gapAfter:0,action:{type:'open-artwork'}}]:[]),
       done()
     ]}
   ];
@@ -26,11 +27,12 @@ async function render(requestId) {
 }
 async function loadingView(message) {
   await moonsprite.window.postMessage({type:'ui-state',...fit,contentWidth:minimumContentWidth,nodes:[
-    layout('loading','text',message.status||'加载中…'),
-    {id:'cancel-row',type:'row',compact:true,align:'center',children:[done('关闭')]}
+    layout('loading',message.retry?'message':'text',message.status||'加载中…'),
+    {id:'cancel-row',type:'row',compact:true,align:'center',children:[done('关闭'),...(message.retry?[{id:'retry',type:'button',compact:true,tooltip:false,label:'重试',gapAfter:0,action:{type:'daily-retry'}}]:[])]}
   ],...(message.requestId?{result:{requestId:message.requestId}}:{})});
 }
 moonsprite.window.onMessage(async message=>{
+  if(message.type==='daily-retry'){await moonsprite.window.postMessage({type:'daily-retry'});return;}
   if(message.type==='daily-ping'){await moonsprite.window.postMessage({type:'daily-ready'});return;}
   if(message.type==='daily-model'){
     if(!message.artwork){current=message;await loadingView(message);return;}
@@ -43,7 +45,7 @@ moonsprite.window.onMessage(async message=>{
         if(coverTask?.source!==source){
           const prepare=async()=>{
             const src=message.coverData?(await moonsprite.images.decode(message.coverData,false)).src:message.src;
-            return moonsprite.images.cover({src,size:coverSize});
+            return moonsprite.images.cover({src,size:coverSize*2,fit:'cover'});
           };
           coverTask={source,promise:prepare()};
         }
@@ -65,7 +67,7 @@ moonsprite.window.onMessage(async message=>{
   }
   if(message.type==='open-link'&&current){try{await moonsprite.window.openExternal(current.artwork.url);await render(message.requestId);}catch(error){current.status='打开链接失败：'+String(error.message||error);await render(message.requestId);}return;}
   if(message.type==='close-daily'){await moonsprite.window.close();return;}
-  if(message.type==='open-artwork'&&current)await moonsprite.window.postMessage({type:'daily-import',token:current.token,requestId:message.requestId});
+  if(message.type==='open-artwork'&&current?.artwork.downloadAllowed)await moonsprite.window.postMessage({type:'daily-import',token:current.token,requestId:message.requestId});
 });
 moonsprite.window.postMessage({type:'daily-ready'});
 </script>

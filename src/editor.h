@@ -79,7 +79,8 @@
 #include "menu_catalog.h"
 #include "project_encode.h"
 #include "cel_thumbnail_pipeline.h"
-namespace moon::extension {struct WorkspaceServices;struct EditorSnapshot;}
+namespace moon {class FolderBrowserPanel;}
+namespace moon::extension {struct WorkspaceServices;struct EditorSnapshot;struct ExportDialogOption;}
 namespace moon::script {struct PlaybackRequest;}
 namespace moon {class RecentProjectsPane;class HomeBannerPane;class PixelTextArea;class LegacyCursors;class FreeTileInstancesPanel;class SheetImportTask;class ImageResizeTask;}
 
@@ -301,6 +302,7 @@ private:
   PixelEntry* paletteInput_=nullptr;
 
   std::u32string paletteSaveName_;
+  std::vector<Pixel> paletteSaveSnapshot_;
 
   std::vector<PixelButton*> paletteSavePreview_;
 
@@ -482,7 +484,7 @@ private:
 
   PixelEntry* extractNameInput_=nullptr;
 
-  PixelButton* extractModeButton_=nullptr;
+  std::array<PixelButton*,3> extractModeButtons_{};
 
   int extractMode_=0,extractLimit_=32;
 
@@ -846,9 +848,7 @@ private:
 
   void useGradientTool();
 
-  void sortGradientStops(GradientStop selected);
 
-  void addGradientStop();
 
   std::optional<SelectionTransform> selectionTransformTarget() const;
 
@@ -1056,6 +1056,7 @@ private:
 
   bool modifierBrushSupported() const;
 
+  int modifierBrushSize() const;
   void setModifierBrushSize(int value);
 
   void finishModifierBrushSize();
@@ -1682,7 +1683,7 @@ public:
   void showAbout();
   void showLatestRelease(std::size_t index=0,bool verify=false);bool releaseNotesVerify_=false,releaseNoticeHandled_=false;
   void showProjectInformation(bool verify=false);bool projectInformationVerify_=false;
-  void showHelp(bool tips,bool verify=false);bool helpVerify_=false;
+  void showUsageTips();bool helpVerify_=false;
 
   bool pasteAsNewDocument();
 
@@ -2108,7 +2109,8 @@ private:
 
   gfx::Rect changedCanvasPixels() const;
 
-  void invalidateStrokePixels(std::uint64_t before);
+  void invalidateStrokePixels(std::uint64_t before,bool trackColor=true);
+  void finishBrushStrokeUi(bool changed,bool wasDirty);
 
   void fitCanvas();
 
@@ -2190,16 +2192,18 @@ private:
   bool smoothDragging_=false;
 
 
-  std::uint64_t smoothIdentity_=0,smoothContent_=0;
+  std::uint64_t smoothIdentity_=0,smoothContent_=0,smoothSelectionRevision_=0;
   std::string smoothLayer_,smoothFrame_;
   SmoothBrushArea smoothArea_;
   std::chrono::steady_clock::time_point smoothStarted_;
   SelectionPoint smoothLast_;
-  std::optional<SelectionMask> smoothSelection_;
-  std::optional<gfx::Point> smoothPointer_;
   std::vector<std::pair<ui::Widget*,int>> smoothControls_;
+  PixelDropdown* universalBrushSelect_=nullptr;
+  PixelDropdown* universalSampleSelect_=nullptr;
+  PixelButton* universalOutlineSettings_=nullptr;
+  PixelEntry* universalRadiusInput_=nullptr;
   PixelEntry *smoothStrengthInput_=nullptr,*smoothAngleInput_=nullptr;
-  void useSmoothTool();bool processSmoothInput(ui::Message*);void createSmoothOptions();void saveSmoothPreferences();void paintSmoothCoverage(ui::Graphics&,const VirtualCanvasRect&);
+  void useSmoothTool();bool processSmoothInput(ui::Message*);void createSmoothOptions();void saveSmoothPreferences();
 
   dynamics::Input dynamicsInput_;std::optional<dynamics::SpeedState> dynamicsSpeed_;std::optional<double> dynamicsPreviousPressure_;bool dynamicsPressureProved_=false,dynamicsStroke_=false;dynamics::Resolved dynamicsLast_;double dynamicsRasterDistance_=1;std::filesystem::path dynamicsPreferenceOverride_;PixelButton* dynamicsButton_=nullptr;std::unique_ptr<ToolPropertyPopup> dynamicsPopup_;ui::Widget* dynamicsChart_=nullptr;int dynamicsEffect_=0;std::array<std::array<PixelButton*,2>,4> dynamicsMatrix_{};std::array<PixelEntry*,4> dynamicsFields_{};std::array<PixelButton*,3> dynamicsCurveButtons_{};std::array<PixelButton*,2> dynamicsDirectionButtons_{};PixelButton* dynamicsDitherButton_=nullptr;
   void loadDynamicsPreferences();void saveDynamicsPreferences();void showDynamicsOptions(bool smokeOnly=false);void syncDynamicsOptions();void observeDynamicsInput(ui::Message*);dynamics::Resolved resolveDynamics(bool initial=false);void beginDynamicBrush(ui::MouseMessage*,Point,const std::unordered_map<std::size_t,Pixel>* baseline=nullptr,bool initial=true);void updateDynamicBrush(ui::MouseMessage*,Point);void smokeBrushDynamics();
@@ -2216,7 +2220,7 @@ private:
   std::vector<std::pair<ui::Widget*,int>> airbrushControls_;
   std::array<PixelEntry*,5> airbrushFields_{};
   PixelButton* airbrushShapeButton_=nullptr;
-  void paintAirbrushPreview(ui::Graphics&,const VirtualCanvasRect&);void useAirbrushTool();void sprayAirbrush();void createAirbrushOptions();void layoutAirbrushOptions();void saveAirbrushPreferences();void smokeAirbrush();void smokeSmoothBrush();
+  void paintAirbrushPreview(ui::Graphics&,const VirtualCanvasRect&);void useAirbrushTool();void sprayAirbrush();void createAirbrushOptions();void layoutAirbrushOptions();void saveAirbrushPreferences();void smokeAirbrush();
   bool processAirbrushInput(ui::Message*);
 
   void commitBrushField(bool opacity);
@@ -2540,6 +2544,8 @@ private:
   PixelDropdown* exportDropdown(PixelButton*& previous);
 
   std::wstring exportExtension()const;
+  std::vector<extension::ExportDialogOption> contributedExportOptions()const;
+  int contributedExportHeight()const;
 
   std::filesystem::path exportFormPath()const;
 
@@ -2845,6 +2851,7 @@ private:
 public:
 private:
   void openOutline(int verify=0);
+  void openUniversalOutlineSettings(int verify=0);
   OutlineSettings savedOutlineSettings()const;
   void saveOutlineDefaults(const OutlineSettings&);
   void quickOutline(bool boundary=false);
@@ -2885,11 +2892,13 @@ public:
   sk_sp<SkShader> artworkContrastShader(const VirtualCanvasRect&,bool screen=false);
   gfx::Color pointerContrastBackground(gfx::Point)const;
   PaintingCursorPlan paintingPointerPlan(gfx::Point,const char*)const;
+  std::optional<gfx::Point> popupClickCursorPoint;
   void paintPaintingPointer(ui::Graphics&);
   double preferredCursorScale()const{return std::array<double,6>{1,2,3,4,1.25,1.5}.at(runtimePreferences_.index("cursor.cursorScale.Select"));}
   bool preferredLocalCursors()const{return runtimePreferences_.flag("cursor.useLocalCursors");}
 
   gfx::Rect brushPreviewDamage(std::optional<gfx::Point> position);
+  gfx::Rect canvasPixelDamage(raster::Rect64,gfx::Point copy={}) const;
 
   void updatePaletteMouse(std::optional<gfx::Point> position);
 
@@ -3002,6 +3011,11 @@ public:
   void smokeLayerColorPresets();
   void smokeDocumentSizePresets();
   void smokeReferenceImages();
+  FolderBrowserPanel* folderBrowser_=nullptr;
+  bool folderBrowserOpen()const;
+  void initializeFolderBrowser();
+  void layoutFolderBrowser();
+  void smokeFolderBrowser();
   ReferenceImagePanel* referencePanel_=nullptr;
   bool referencePanelOpen_=false;
   std::unordered_map<std::uint64_t,ReferenceSession> referenceSessions_;
@@ -3097,6 +3111,15 @@ public:
   std::set<std::string> moveHeldKeys_;
   bool moveModifierHeld(const std::string&,const ui::Message&)const;
   bool textCreating_=false,textTransforming_=false,textTransformMoved_=false;std::string textTransformId_,textHandle_;TextCelData textTransformData_;SelectionTransform textTransformStart_,textTransformPreview_;Point textStart_;gfx::Point textPointer_;std::unique_ptr<TextFontService> textFonts_;
+  struct TextPlacementPreview {
+    std::uint64_t document;
+    std::string frame;
+    gfx::Point origin;
+    std::optional<SelectionTransform> box;
+    os::SurfaceRef image;
+  };
+  std::optional<TextPlacementPreview> textPlacementPreview_;
+  void paintTextPlacement(ui::Graphics&,const VirtualCanvasRect&);
   void useTextTool();void editText(TextCelData,const std::string& id={},bool smokeAccept=false);bool processTextInput(ui::Message*);void paintTextBox(ui::Graphics&,const VirtualCanvasRect&);void smokeTextTool();void smokeTextRasterization();void smokeLinkedLayers();
   void useMoveTool();void createMoveOptions();void layoutMoveOptions();
   const DocumentLayer* moveLayerAt(Point)const;
@@ -3494,6 +3517,7 @@ public:
   void smokeHitTestingPerformance();
 
   void smokeDrawingPanPerformance();
+  void smokeSmoothBrush();
 
   void smokeNavigation();
 
@@ -3512,6 +3536,7 @@ public:
   std::u32string modalHint() const;
 
   int paletteSaveDialogWidth()const;
+  int paletteSaveFooter(gfx::Rect modal,bool place);
   int modalPreferredWidth() const;
 
   // TextBox::onSizeHint reflows against the available viewport. Fusion BDF

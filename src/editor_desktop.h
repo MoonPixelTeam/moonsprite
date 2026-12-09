@@ -161,6 +161,14 @@ public:
       return false;
     }
 
+    if(msg->fromFilter() && (msg->type()==ui::kMouseDownMessage||msg->type()==ui::kMouseUpMessage) &&
+       msg->display()&&desktop&&desktop->editor&&desktop->editor->display()){
+      const auto& mouse=*static_cast<ui::MouseMessage*>(msg);
+      auto* popup=canvasCursorPopup(*this,mouse.screenPosition());
+      if(popup)desktop->editor->popupClickCursorPoint=mouse.positionForDisplay(desktop->editor->display());
+      else if(msg->type()==ui::kMouseDownMessage)desktop->editor->popupClickCursorPoint.reset();
+    }
+
     if(msg->fromFilter() && msg->type()==ui::kMouseDownMessage){
       const auto mouse=static_cast<ui::MouseMessage*>(msg);
       // Legacy device router gives an active eyedropper intent first refusal
@@ -198,6 +206,8 @@ public:
 
         }
 
+        if(msg->type()==ui::kMouseMoveMessage&&position&&desktop->editor->popupClickCursorPoint!=position)
+          desktop->editor->popupClickCursorPoint.reset();
         desktop->editor->updatePaletteMouse(position);
 
       }

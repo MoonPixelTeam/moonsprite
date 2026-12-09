@@ -15,7 +15,7 @@ public:
  void smokeChoose(int choice){if(choice<0)close_->Click();else actions_.at(std::size_t(choice))->Click();}
  gfx::Size initialSize()const{return {width()*uiScale,height(width())*uiScale};}
  gfx::Size minimumDialogSize(int physicalWidth)const override{const int w=std::max(width(),physicalWidth/uiScale);return {width()*uiScale,height(w)*uiScale};}
- void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());auto r=bounds();int x=r.x+6*uiScale,y=r.y2()-(6+textControlHeight)*uiScale;for(auto b:actions_){const int w=(font_.measure(b->caption)+12)*uiScale;b->setBounds({x,y,w,textControlHeight*uiScale});x+=w+2*uiScale;}layoutHeaderButton(close_);}
+ void onResize(ui::ResizeEvent& ev)override{setBoundsQuietly(ev.bounds());auto r=bounds();int x=r.x+6*uiScale,y=r.y+DialogLayout::footer(r.h/uiScale)*uiScale;for(auto b:actions_){const int w=(font_.measure(b->caption)+12)*uiScale;b->setBounds({x,y,w,textControlHeight*uiScale});x+=w+2*uiScale;}layoutHeaderButton(close_);}
  void paintDialogContents(ui::PaintEvent& ev)override{auto& g=*ev.graphics();UiPaintScale scale(g);const auto r=uiLogical(clientBounds());drawDialogTitle(font_,g,r,U"渐变待确认");int y=r.y+DialogLayout::bodyTop;for(const auto& line:lines(r.w-12)){font_.draw(g,line,r.x+6,y,skin_["text"]);y+=12;}}
  bool onProcessMessage(ui::Message* msg)override{if(msg->type()==ui::kKeyDownMessage){const auto key=static_cast<ui::KeyMessage*>(msg)->scancode();if(key==ui::kKeyEsc){choose(0);return true;}}return PixelDialog::onProcessMessage(msg);}
 };
